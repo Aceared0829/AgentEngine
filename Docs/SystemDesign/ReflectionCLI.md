@@ -61,7 +61,7 @@ std::expected<std::string, std::string> ImportAssetTo(
     AAsset* Asset, const std::string& To, ImportMode Mode, unsigned Retries);
 ```
 
-字符串使用 JSON 字符串转义，因此可包含逗号、空格和换行。生成期拒绝未知参数、重复默认项、错误类型、超范围整数和未知枚举名称。整数范围来自 Clang 目标信息，因此 Windows 的 32 位 `long` 与 Linux 的 64 位 `long` 分别校验；`char` 和 `wchar_t` 的有符号性与宽度也跟随目标。浮点默认值拒绝溢出和非零下溢。`long double` 默认值目前限制在 `double` 的有限范围内，完整范围验证留待按目标 `LDBL_MAX`、`LDBL_MIN` 和舍入规则实现。运行期省略带默认值的选项时填入默认文本；帮助中该参数为 `required:false` 并包含 `default`。没有默认值的参数仍为 `required:true`，省略时返回 `MISSING_PARAMETER`。
+字符串使用 JSON 字符串转义，因此可包含逗号、空格和换行。生成期拒绝未知参数、重复默认项、错误类型、超范围整数和未知枚举名称。整数范围来自 Clang 目标信息，因此 Windows 的 32 位 `long` 与 Linux 的 64 位 `long` 分别校验；`char` 和 `wchar_t` 的有符号性与宽度也跟随目标。浮点默认值拒绝溢出和非零下溢。`long double` 默认值目前限制在 `double` 的有限范围内，完整范围验证留待按目标 `LDBL_MAX`、`LDBL_MIN` 和舍入规则实现。记录对象指针的默认值按外部 ID 文本处理，由调用时的 `ObjectResolver<T>` 解析。运行期省略带默认值的选项时填入默认文本；帮助中该参数为 `required:false` 并包含 `default`。没有默认值的参数仍为 `required:true`，省略时返回 `MISSING_PARAMETER`。
 
 ### 成员方法
 
@@ -182,7 +182,7 @@ app asset import --asset textures/brick --to "Project Assets, Imported" --mode M
 | `4` | 参数值无法转换或无法解析为宿主对象 | `INVALID_VALUE`、`OBJECT_NOT_FOUND` |
 | `5` | 命令进入业务调用后报告失败 | `COMMAND_FAILED` |
 
-`INVALID_VALUE` 覆盖整数、数值、布尔和枚举等转换失败；`OBJECT_NOT_FOUND` 覆盖 `ObjectResolver<T>::Resolve` 未找到对象。两者都携带对应选项名。`std::expected<T, std::string>` 的错误映射为 `COMMAND_FAILED`，不要求带参数名。
+`INVALID_VALUE` 覆盖整数、数值、布尔和枚举等转换失败；`OBJECT_NOT_FOUND` 覆盖 `ObjectResolver<T>::Resolve` 未找到对象。两者都携带对应选项名。`std::expected<T, std::string>` 的错误映射为 `COMMAND_FAILED`，不要求带参数名。为兼容旧宿主，`CommandError` 未设置 `Kind` 但带有选项名时，仍按 `OBJECT_NOT_FOUND`（退出码 4）处理；新代码应显式设置 `CommandErrorKind`。
 
 ### Skill 的配合方式
 

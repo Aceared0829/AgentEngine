@@ -32,6 +32,14 @@ namespace Demo
     AGENT_FUNCTION(CLIImport, CLICategory = "test", CLIName = "expected-mode")
     std::expected<Mode, std::string> ExpectedMode(Mode Value);
 
+    /** Return the selected mode through a const reference. */
+    AGENT_FUNCTION(CLIImport, CLICategory = "test", CLIName = "mode-ref")
+    Mode ModeRef(const Mode& Value);
+
+    /** Add integers through const references. */
+    AGENT_FUNCTION(CLIImport, CLICategory = "test", CLIName = "add-ref")
+    int AddRef(const int& Left, const int& Right);
+
     /** Repeat text using CLI defaults. */
     AGENT_FUNCTION(CLIImport, CLICategory = "test", CLIName = "repeat",
                    CLIDefault(Text = "a,b", Count = "3"))

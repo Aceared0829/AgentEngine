@@ -164,12 +164,12 @@ namespace AgentEngine.ReflectionCodeGen
                 case FValueKind.Enum:
                     return Parameter.EnumValues.Contains(Value, StringComparer.Ordinal);
                 case FValueKind.Integer:
-                    if (Value.StartsWith('+') ||
-                        !BigInteger.TryParse(Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var Integer))
-                        return false;
                     bool bUnsigned = Parameter.NativeKind is CXTypeKind.CXType_UChar or CXTypeKind.CXType_UShort or
                         CXTypeKind.CXType_UInt or CXTypeKind.CXType_ULong or CXTypeKind.CXType_ULongLong or
                         CXTypeKind.CXType_Char_U || (Parameter.NativeKind == CXTypeKind.CXType_WChar && Parameter.TypeSize == 2);
+                    if (Value.StartsWith('+') || (bUnsigned && Value.StartsWith('-')) ||
+                        !BigInteger.TryParse(Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var Integer))
+                        return false;
                     int Bits = Parameter.TypeSize * 8;
                     if (Bits <= 0)
                         return false;
@@ -180,11 +180,36 @@ namespace AgentEngine.ReflectionCodeGen
             return false;
         }
 
+        /// <summary>按值传递或 const 左值引用可以安全转换为 CLI 文本，其他引用形式不支持。</summary>
+        private static unsafe bool TryUnwrapValueType(CXType Native, out CXType ValueType)
+        {
+            var CanonicalType = clang.getCanonicalType(Native);
+            if (CanonicalType.kind == CXTypeKind.CXType_LValueReference)
+            {
+                var Pointee = clang.getCanonicalType(clang.getPointeeType(CanonicalType));
+                if (clang.isConstQualifiedType(Pointee) == 0)
+                {
+                    ValueType = default;
+                    return false;
+                }
+                CanonicalType = Pointee;
+            }
+            else if (CanonicalType.kind == CXTypeKind.CXType_RValueReference)
+            {
+                ValueType = default;
+                return false;
+            }
+            ValueType = clang.getCanonicalType(CanonicalType);
+            return true;
+        }
+
         /// <summary>将 CLI 支持的标量和枚举映射到稳定的机器类型，并保留枚举名称。</summary>
         private static unsafe bool ClassifyValue(CXType Native, string Origin, out FValueKind Kind, out string[] EnumValues)
         {
             EnumValues = [];
-            var CanonicalType = clang.getCanonicalType(Native);
+            Kind = FValueKind.Object;
+            if (!TryUnwrapValueType(Native, out var CanonicalType))
+                return false;
             string Name = StripValueQualifications(Canonical(CanonicalType));
             Kind = Name == "std::string" ? FValueKind.String : CanonicalType.kind switch
             {
@@ -464,6 +489,8 @@ namespace AgentEngine.ReflectionCodeGen
                     Parameters.Add(Parameter);
                     NativeParameters.Add(ObjectType == null ? NativeType : ObjectType + "*");
                     var CanonicalParameter = clang.getCanonicalType(ArgumentType);
+                    if (CanonicalParameter.kind == CXTypeKind.CXType_LValueReference)
+                        CanonicalParameter = clang.getCanonicalType(clang.getPointeeType(CanonicalParameter));
                     ParameterInfo.Add(new(Parameter, NativeType, ObjectType, Kind, EnumValues, null,
                         CanonicalParameter.kind, (int)clang.Type_getSizeOf(CanonicalParameter)));
                 }

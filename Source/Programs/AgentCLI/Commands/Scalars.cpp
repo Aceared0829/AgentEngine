@@ -44,3 +44,13 @@ Demo::Mode Demo::DefaultMode(Mode Value)
 {
     return Value;
 }
+
+Demo::Mode Demo::ModeRef(const Mode& Value)
+{
+    return Value;
+}
+
+int Demo::AddRef(const int& Left, const int& Right)
+{
+    return Left + Right;
+}
