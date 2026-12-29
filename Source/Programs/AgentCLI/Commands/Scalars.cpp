@@ -31,3 +31,16 @@ std::expected<Demo::Mode, std::string> Demo::ExpectedMode(Mode Value)
 {
     return Value;
 }
+
+std::string Demo::Repeat(const std::string& Text, int Count)
+{
+    std::string Result;
+    for (int Index = 0; Index < Count; ++Index)
+        Result += Text;
+    return Result;
+}
+
+Demo::Mode Demo::DefaultMode(Mode Value)
+{
+    return Value;
+}

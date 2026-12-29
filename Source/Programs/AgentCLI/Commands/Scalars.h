@@ -31,4 +31,14 @@ namespace Demo
     /** Return an enum through the expected error channel. */
     AGENT_FUNCTION(CLIImport, CLICategory = "test", CLIName = "expected-mode")
     std::expected<Mode, std::string> ExpectedMode(Mode Value);
+
+    /** Repeat text using CLI defaults. */
+    AGENT_FUNCTION(CLIImport, CLICategory = "test", CLIName = "repeat",
+                   CLIDefault(Text = "a,b", Count = "3"))
+    std::string Repeat(const std::string& Text, int Count);
+
+    /** Select a mode when the option is omitted. */
+    AGENT_FUNCTION(CLIImport, CLICategory = "test", CLIName = "default-mode",
+                   CLIDefault(Value = "Slow"))
+    Mode DefaultMode(Mode Value);
 }

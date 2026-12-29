@@ -155,6 +155,8 @@ namespace AgentEngine
         std::string Format{};
         ValueType Type = ValueType::String;
         std::vector<std::string> EnumValues{};
+        bool Required = true;
+        std::string Default{};
     };
 
     /** 单条命令的生成描述。Category 与 Name 组成唯一键，Function 和 Origin 用于定位原生声明。 */

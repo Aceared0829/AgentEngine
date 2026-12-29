@@ -218,7 +218,7 @@ namespace AgentEngine.ReflectionCodeGen
                     var Parameter = Entry.ParameterInfo[Index];
                     // Format 是字段值而不是初始化列表，因此对象格式在此单独展开。
                     string FormatValue = Parameter.ObjectType is string ObjectType ? $"::AgentEngine::ObjectResolver<{ObjectType}>::Format" : "\"\"";
-                    CppSource.AppendLine($"            {{{MakeLiteral(Flags[Index])}, {MakeLiteral(Entry.Parameters[Index])}, {FormatValue}, {CppValueType(Parameter.Kind)}, {CppStringList(Parameter.EnumValues)}}},");
+                    CppSource.AppendLine($"            {{{MakeLiteral(Flags[Index])}, {MakeLiteral(Entry.Parameters[Index])}, {FormatValue}, {CppValueType(Parameter.Kind)}, {CppStringList(Parameter.EnumValues)}, {(Parameter.DefaultValue == null ? "true" : "false")}, {MakeLiteral(Parameter.DefaultValue ?? "")}}},");
                 }
                 CppSource.AppendLine($"        }}, {(Entry.bReturnsVoid ? "true" : "false")},");
                 CppSource.AppendLine("        [](const AgentEngine::CommandContext& Context, std::span<const std::string> Args) -> AgentEngine::InvocationResult {");

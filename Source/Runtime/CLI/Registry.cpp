@@ -69,11 +69,14 @@ namespace
             if (Result.back() != '[')
                 Result += ',';
             Result += R"({"flag":)" + Quote(Param.Flag) + R"(,"parameter":)" + Quote(Param.Name) +
-                      R"(,"type":)" + Quote(TypeName(Param.Type)) + R"(,"required":true)";
+                      R"(,"type":)" + Quote(TypeName(Param.Type)) + R"(,"required":)" +
+                      (Param.Required ? "true" : "false");
             if (!Param.Format.empty())
                 Result += R"(,"format":)" + Quote(Param.Format);
             if (Param.Type == AgentEngine::ValueType::Enum)
                 Result += R"(,"enum":)" + EnumList(Param.EnumValues);
+            if (!Param.Required)
+                Result += R"(,"default":)" + Quote(Param.Default);
             Result += '}';
         }
         Result += R"(],"resultSchema":{"type":)" + Quote(Entry.ReturnsVoid ? "null" : TypeName(Entry.ResultType));
@@ -199,7 +202,7 @@ namespace AgentEngine
                 return Success(Help(Entry), AgentEngine::ValueType::String, false, true);
             auto Usage = Entry.Category + " " + Entry.Name;
             for (const auto &Param : Entry.Parameters)
-                Usage += " " + Param.Flag + " <string>";
+                Usage += Param.Required ? " " + Param.Flag + " <string>" : " [" + Param.Flag + " <string>]";
             return Success(Usage + "\n" + Entry.Description, AgentEngine::ValueType::String, false, true);
         }
 
@@ -219,8 +222,13 @@ namespace AgentEngine
             Values[Index] = Args[I + 1];
         }
         for (size_t I = 0; I < Seen.size(); ++I)
-            if (!Seen[I])
+        {
+            if (Seen[I])
+                continue;
+            if (Entry.Parameters[I].Required)
                 return Fail(2, "MISSING_PARAMETER", "Missing required option", Entry.Parameters[I].Flag);
+            Values[I] = Entry.Parameters[I].Default;
+        }
 
         auto Result = Entry.Invoke(Context, Values);
         if (!Result)

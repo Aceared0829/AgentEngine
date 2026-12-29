@@ -1,4 +1,7 @@
+using System.Globalization;
+using System.Numerics;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using ClangSharp.Interop;
 using static ClangSharp.Interop.CXCursorKind;
@@ -10,7 +13,7 @@ namespace AgentEngine.ReflectionCodeGen
     internal enum FValueKind { String, Boolean, Integer, Number, Enum, Object }
 
     internal sealed record FParameter(string Name, string NativeType, string? ObjectType,
-                                      FValueKind Kind, string[] EnumValues);
+                                      FValueKind Kind, string[] EnumValues, string? DefaultValue = null);
 
     internal sealed record FResult(string NativeType, FValueKind Kind, string[] EnumValues, bool bReturnsVoid);
 
@@ -90,6 +93,81 @@ namespace AgentEngine.ReflectionCodeGen
             if (Name.EndsWith('&'))
                 Name = Name[..^1].TrimEnd();
             return Name;
+        }
+
+        /// <summary>按引号和括号切分宏选项，允许默认字符串中包含逗号。</summary>
+        private static string[]? SplitOptions(string Content)
+        {
+            var Options = new List<string>();
+            int Start = 0, Depth = 0;
+            bool bQuoted = false, bEscaped = false;
+            for (int Index = 0; Index < Content.Length; ++Index)
+            {
+                char Character = Content[Index];
+                if (bQuoted)
+                {
+                    if (bEscaped)
+                        bEscaped = false;
+                    else if (Character == '\\')
+                        bEscaped = true;
+                    else if (Character == '"')
+                        bQuoted = false;
+                    continue;
+                }
+                if (Character == '"')
+                    bQuoted = true;
+                else if (Character == '(')
+                    ++Depth;
+                else if (Character == ')')
+                    --Depth;
+                else if (Character == ',' && Depth == 0)
+                {
+                    Options.Add(Content[Start..Index].Trim());
+                    Start = Index + 1;
+                }
+            }
+            if (bQuoted || Depth != 0)
+                return null;
+            Options.Add(Content[Start..].Trim());
+            return Options.ToArray();
+        }
+
+        private static bool ValidDefault(FParameter Parameter, string Value)
+        {
+            switch (Parameter.Kind)
+            {
+                case FValueKind.String:
+                case FValueKind.Object:
+                    return true;
+                case FValueKind.Boolean:
+                    return Value is "true" or "false";
+                case FValueKind.Number:
+                    return double.TryParse(Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double Number) &&
+                           double.IsFinite(Number);
+                case FValueKind.Enum:
+                    return Parameter.EnumValues.Contains(Value, StringComparer.Ordinal);
+                case FValueKind.Integer:
+                    if (!BigInteger.TryParse(Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var Integer))
+                        return false;
+                    string Type = StripValueQualifications(Parameter.NativeType);
+                    var Range = Type switch
+                    {
+                        "signed char" or "char" => (BigInteger.Parse("-128"), BigInteger.Parse("127")),
+                        "unsigned char" => (BigInteger.Zero, BigInteger.Parse("255")),
+                        "short" => (BigInteger.Parse(short.MinValue.ToString()), BigInteger.Parse(short.MaxValue.ToString())),
+                        "unsigned short" => (BigInteger.Zero, BigInteger.Parse(ushort.MaxValue.ToString())),
+                        "int" => (BigInteger.Parse(int.MinValue.ToString()), BigInteger.Parse(int.MaxValue.ToString())),
+                        "unsigned" or "unsigned int" => (BigInteger.Zero, BigInteger.Parse(uint.MaxValue.ToString())),
+                        "long" => (BigInteger.Parse(long.MinValue.ToString()), BigInteger.Parse(long.MaxValue.ToString())),
+                        "unsigned long" => (BigInteger.Zero, BigInteger.Parse(ulong.MaxValue.ToString())),
+                        "long long" => (BigInteger.Parse(long.MinValue.ToString()), BigInteger.Parse(long.MaxValue.ToString())),
+                        "unsigned long long" => (BigInteger.Zero, BigInteger.Parse(ulong.MaxValue.ToString())),
+                        "wchar_t" => (BigInteger.Zero, BigInteger.Parse("65535")),
+                        _ => (BigInteger.Parse(int.MinValue.ToString()), BigInteger.Parse(int.MaxValue.ToString()))
+                    };
+                    return Integer >= Range.Item1 && Integer <= Range.Item2;
+            }
+            return false;
         }
 
         /// <summary>将 CLI 支持的标量和枚举映射到稳定的机器类型，并保留枚举名称。</summary>
@@ -263,20 +341,34 @@ namespace AgentEngine.ReflectionCodeGen
                 {
                     continue;
                 }
-                var Options = Content.Split(',').Select(Value => Value.Trim()).ToArray();
-                if (Options.Count(Value => Value == "CLIImport") != 1)
-                {
+                var Options = SplitOptions(Content);
+                if (Options == null || Options.Count(Value => Value == "CLIImport") != 1)
                     return Error<List<FCommand>>($"{Origin}: invalid AGENT_FUNCTION options '{Content}'");
-                }
 
                 var Values = new Dictionary<string, string>();
+                var Defaults = new Dictionary<string, string>(StringComparer.Ordinal);
                 foreach (string Option in Options.Where(Value => Value != "CLIImport"))
                 {
+                    var DefaultMatch = Regex.Match(Option, @"^CLIDefault\((.*)\)$");
+                    if (DefaultMatch.Success)
+                    {
+                        var Assignments = SplitOptions(DefaultMatch.Groups[1].Value);
+                        if (Assignments == null || Assignments.Length == 0)
+                            return Error<List<FCommand>>($"{Origin}: invalid CLI option {Option}");
+                        foreach (string Assignment in Assignments)
+                        {
+                            var AssignmentMatch = Regex.Match(Assignment, """^([A-Za-z_]\w*)\s*=\s*("(?:[^"\\]|\\.)*")$""");
+                            if (!AssignmentMatch.Success)
+                                return Error<List<FCommand>>($"{Origin}: invalid CLI default {Assignment}");
+                            string? Default = JsonSerializer.Deserialize<string>(AssignmentMatch.Groups[2].Value);
+                            if (Default == null || !Defaults.TryAdd(AssignmentMatch.Groups[1].Value, Default))
+                                return Error<List<FCommand>>($"{Origin}: duplicate or invalid CLI default {Assignment}");
+                        }
+                        continue;
+                    }
                     var Match = Regex.Match(Option, """^(CLICategory|CLIName)\s*=\s*"([a-z][a-z0-9-]*)"$""");
                     if (!Match.Success || !Values.TryAdd(Match.Groups[1].Value, Match.Groups[2].Value))
-                    {
                         return Error<List<FCommand>>($"{Origin}: invalid CLI option {Option}");
-                    }
                 }
                 if (!Values.TryGetValue("CLICategory", out var Category) || Category == "commands" ||
                     !Values.TryGetValue("CLIName", out var Name))
@@ -322,6 +414,15 @@ namespace AgentEngine.ReflectionCodeGen
                     Parameters.Add(Parameter);
                     NativeParameters.Add(ObjectType == null ? NativeType : ObjectType + "*");
                     ParameterInfo.Add(new(Parameter, NativeType, ObjectType, Kind, EnumValues));
+                }
+                foreach (var (ParameterName, Default) in Defaults)
+                {
+                    int Index = ParameterInfo.FindIndex(Parameter => Parameter.Name == ParameterName);
+                    if (Index < 0)
+                        return Error<List<FCommand>>($"{Origin}: CLI default refers to unknown parameter '{ParameterName}'");
+                    if (!ValidDefault(ParameterInfo[Index], Default))
+                        return Error<List<FCommand>>($"{Origin}: invalid CLI default for parameter '{ParameterName}'");
+                    ParameterInfo[Index] = ParameterInfo[Index] with { DefaultValue = Default };
                 }
                 string Result = Canonical(clang.getCursorResultType(Function));
                 bool bReturnsVoid = Result == "void";
