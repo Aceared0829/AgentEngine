@@ -1,0 +1,285 @@
+using ClangSharp.Interop;
+using static ClangSharp.Interop.CXCursorKind;
+using static ClangSharp.Interop.CXChildVisitResult;
+
+namespace AgentEngine.ReflectionCodeGen
+{
+    /// <summary>展示签名保留源码拼写，重载绑定另存编译器解析出的完整成员指针类型。</summary>
+    internal sealed record FMethod(string Name, string Type, string? PointerType, bool bStatic, int Defaults, string[] DefaultValues, int Arity, string Description);
+
+    /// <summary>构造函数没有成员指针，按参数类型生成具体类型的工厂。</summary>
+    internal sealed record FConstructor(string Signature, List<string> Parameters, int Defaults, string[] DefaultValues);
+
+    /// <summary>只保留托管数据，翻译单元释放后生成器仍可使用这些描述。</summary>
+    internal sealed record FReflectedType(
+        string Name,
+        string Kind,
+        uint BodyLine,
+        string[] Bases,
+        List<(string Name, string Type, bool bReadOnly, string Description)> Properties,
+        List<FMethod> Methods,
+        List<FConstructor> Constructors,
+        List<(string Name, string Value)> Values);
+
+    internal static partial class Scanner
+    {
+        /// <summary>将宏与紧随其后的声明按 UTF-8 字节偏移匹配，避免中文注释导致位置偏移。</summary>
+        private static uint GetDeclarationOffset(CXCursor Marker, byte[] Source,
+            Dictionary<uint, uint> Expansions, IEnumerable<uint> Starts)
+        {
+            uint Offset = GetOffset(Marker.Extent.End);
+            while (Offset < Source.Length)
+            {
+                if (Starts.Contains(Offset))
+                {
+                    break;
+                }
+                if (Expansions.TryGetValue(Offset, out uint End) && End > Offset)
+                {
+                    Offset = End;
+                    continue;
+                }
+                var Remaining = Source.AsSpan((int)Offset);
+                if (char.IsWhiteSpace((char)Source[Offset]))
+                {
+                    ++Offset;
+                    continue;
+                }
+                int Length = Remaining.StartsWith("//"u8) ? Remaining.IndexOf((byte)'\n') :
+                    Remaining.StartsWith("/*"u8) ? Remaining.IndexOf("*/"u8) + 2 :
+                    Remaining.StartsWith("[["u8) ? Remaining.IndexOf("]]"u8) + 2 : 0;
+                if (Length <= 0)
+                {
+                    break;
+                }
+                Offset += (uint)Length;
+            }
+            return Offset;
+        }
+
+        private static uint GetLine(CXCursor Cursor)
+        {
+            Cursor.Location.GetFileLocation(out _, out uint Line, out _, out _);
+            return Line;
+        }
+
+        /// <summary>用规范化类型消除别名和命名空间差异，显式选择标记的那一个重载。</summary>
+        private static string GetMethodPointerType(CXCursor Method, string Owner)
+        {
+            string Result = GetSpelling(clang.getCanonicalType(clang.getCursorResultType(Method)).Spelling);
+            var Parameters = new List<string>();
+            for (uint Index = 0; Index < clang.Cursor_getNumArguments(Method); ++Index)
+            {
+                var Argument = clang.Cursor_getArgument(Method, Index);
+                Parameters.Add(GetSpelling(clang.getCanonicalType(clang.getCursorType(Argument)).Spelling));
+            }
+            if (clang.CXXMethod_isStatic(Method) != 0)
+            {
+                return $"std::type_identity_t<{Result}> (*)({string.Join(", ", Parameters)})";
+            }
+            string Qualifier = clang.CXXMethod_isConst(Method) != 0 ? " const" : "";
+            var Ref = clang.Type_getCXXRefQualifier(clang.getCursorType(Method));
+            if (Ref == CXRefQualifierKind.CXRefQualifier_LValue)
+            {
+                Qualifier += " &";
+            }
+            return $"std::type_identity_t<{Result}> (::{Owner}::*)({string.Join(", ", Parameters)}){Qualifier}";
+        }
+
+        // 同名重载省略参数后可能改选另一声明。只为能安全重放的字面量生成精确调用。
+        private static string[]? LiteralDefaults(CXCursor Target, int Count, byte[] Source)
+        {
+            var Values = new List<string>();
+            int Total = clang.Cursor_getNumArguments(Target);
+            for (int Index = Total - Count; Index < Total; ++Index)
+            {
+                var Range = clang.Cursor_getArgument(Target, (uint)Index).Extent;
+                int Start = (int)GetOffset(Range.Start);
+                string Text = System.Text.Encoding.UTF8.GetString(Source, Start, (int)GetOffset(Range.End) - Start);
+                int Equal = Text.IndexOf('=');
+                string Value = Text[(Equal + 1)..].Trim();
+                if (Equal < 0 || !System.Text.RegularExpressions.Regex.IsMatch(Value,
+                    """^(?:true|false|nullptr|[+-]?[0-9]+(?:[.][0-9]+)?[fFlLuU]*|"[^"\\]*")$"""))
+                {
+                    return null;
+                }
+                Values.Add(Value);
+            }
+            return Values.ToArray();
+        }
+
+        private static unsafe int CountDefaults(CXCursor Target)
+        {
+            int Defaults = 0;
+            // 参数节点的直接表达式子节点对应默认实参，实际求值留给原生编译器。
+            for (int Index = clang.Cursor_getNumArguments(Target) - 1; Index >= 0; --Index)
+            {
+                var Parameter = clang.Cursor_getArgument(Target, (uint)Index);
+                bool bDefault = false;
+                Parameter.VisitChildren((Child, _, _) =>
+                {
+                    if (clang.isExpression(Child.Kind) != 0)
+                    {
+                        bDefault = true;
+                    }
+                    return CXChildVisit_Continue;
+                }, default);
+                if (!bDefault)
+                {
+                    break;
+                }
+                ++Defaults;
+            }
+            return Defaults;
+        }
+
+        /// <summary>枚举收集所有枚举项，类和结构体仅收集显式标记的成员。</summary>
+        private static unsafe FReflectedType? ReadType(CXCursor NativeType, string Macro, List<CXCursor> Markers,
+                                            byte[] Source, string Origin, bool bHasHeader, Dictionary<uint, uint> Expansions)
+        {
+            var Kind = (Macro, NativeType.Kind) switch
+            {
+                ("AGENT_CLASS", CXCursor_ClassDecl) => "Class",
+                ("AGENT_STRUCT", CXCursor_StructDecl) => "Struct",
+                ("AGENT_ENUM", CXCursor_EnumDecl) => "Enum",
+                _ => null
+            };
+            if (Kind == null)
+            {
+                return Error<FReflectedType>($"{Origin}: incompatible {Macro} declaration");
+            }
+
+            var Name = GetQualifiedName(NativeType, Origin);
+            if (Name == null)
+            {
+                return null;
+            }
+
+            if (clang.isCursorDefinition(NativeType) == 0)
+            {
+                return Error<FReflectedType>($"{Origin}: expected a definition for {Name}");
+            }
+
+            var Members = new List<CXCursor>();
+            NativeType.VisitChildren((Child, _, _) =>
+            {
+                Members.Add(Child);
+                return CXChildVisit_Continue;
+            }, default);
+
+            // 保留声明顺序。每条直接继承边由生成代码完成真实的 C++ 指针调整。
+            var Bases = Members.Where(Member => Member.Kind == CXCursor_CXXBaseSpecifier)
+                .Select(Member => GetSpelling(clang.getCanonicalType(clang.getCursorType(Member)).Spelling))
+                .ToArray();
+
+            var Fields = new List<(string, string, bool, string)>();
+            var Methods = new List<FMethod>();
+            var Constructors = new List<FConstructor>();
+            var Values = new List<(string, string)>();
+            uint BodyLine = 0;
+            if (Kind == "Enum")
+            {
+                var Underlying = clang.getCanonicalType(clang.getEnumDeclIntegerType(NativeType)).kind;
+                bool bIsUnsigned = Underlying is CXTypeKind.CXType_UChar or CXTypeKind.CXType_UShort
+                    or CXTypeKind.CXType_UInt or CXTypeKind.CXType_ULong or CXTypeKind.CXType_ULongLong;
+                foreach (var Item in Members.Where(Candidate => Candidate.Kind == CXCursor_EnumConstantDecl))
+                {
+                    string Value = bIsUnsigned ? clang.getEnumConstantDeclUnsignedValue(Item).ToString()
+                                            : clang.getEnumConstantDeclValue(Item).ToString();
+                    Values.Add((GetSpelling(Item.Spelling), Value));
+                }
+            }
+            uint Begin = GetOffset(NativeType.Extent.Start), End = GetOffset(NativeType.Extent.End);
+            foreach (var Marker in Markers.Where(Member => GetOffset(Member.Location) > Begin && GetOffset(Member.Location) < End))
+            {
+                if (Members.Any(Member => Member.Kind is CXCursor_ClassDecl or CXCursor_StructDecl or CXCursor_EnumDecl &&
+                    GetOffset(Marker.Location) >= GetOffset(Member.Extent.Start) &&
+                    GetOffset(Marker.Location) < GetOffset(Member.Extent.End)))
+                {
+                    continue;
+                }
+                string Annotation = GetSpelling(Marker.Spelling);
+                if (Annotation == "AGENT_GENERATED_BODY")
+                {
+                    if (BodyLine != 0 || !bHasHeader)
+                    {
+                        return Error<FReflectedType>($"{Origin}: duplicate body or missing BODY_HEADERS entry");
+                    }
+
+                    BodyLine = GetLine(Marker);
+                    continue;
+                }
+                uint StartOffset = GetDeclarationOffset(Marker, Source, Expansions, Members.Select(Member => GetOffset(Member.Extent.Start)));
+                var Target = Members.FirstOrDefault(Member => GetOffset(Member.Extent.Start) == StartOffset);
+                if (Annotation is "AGENT_ENUM" or "AGENT_CLASS" or "AGENT_STRUCT")
+                {
+                    continue;
+                }
+                if (Target.Kind is CXCursor_FieldDecl or CXCursor_VarDecl or CXCursor_CXXMethod or CXCursor_Constructor &&
+                    clang.getCXXAccessSpecifier(Target) is CX_CXXAccessSpecifier.CX_CXXPrivate or CX_CXXAccessSpecifier.CX_CXXProtected &&
+                    BodyLine == 0)
+                {
+                    return Error<FReflectedType>($"{Origin}: non-public member at line {GetLine(Marker)} requires AGENT_GENERATED_BODY() before members");
+                }
+
+                string Description = GetDocumentation(System.Text.Encoding.UTF8.GetString(Source, 0, (int)GetOffset(Marker.Location)));
+                if (Annotation == "AGENT_PROPERTY" && Target.Kind is CXCursor_FieldDecl or CXCursor_VarDecl)
+                {
+                    // ReadOnly 是宿主对脚本和运行时反射的写入限制，原生 const 由 C++ 模板检查。
+                    int Start = (int)GetOffset(Marker.Extent.Start);
+                    int Length = (int)GetOffset(Marker.Extent.End) - Start;
+                    string Options = System.Text.Encoding.UTF8.GetString(Source, Start, Length);
+                    bool bReadOnly = System.Text.RegularExpressions.Regex.IsMatch(Options, @"\bReadOnly\b");
+                    Fields.Add((GetSpelling(Target.Spelling), GetSpelling(clang.getCursorType(Target).Spelling), bReadOnly, Description));
+                }
+                else if (Annotation == "AGENT_CONSTRUCTOR" && Target.Kind == CXCursor_Constructor)
+                {
+                    var Parameters = new List<string>();
+                    for (uint Index = 0; Index < clang.Cursor_getNumArguments(Target); ++Index)
+                    {
+                        var Argument = clang.Cursor_getArgument(Target, Index);
+                        Parameters.Add(GetSpelling(clang.getCanonicalType(clang.getCursorType(Argument)).Spelling));
+                    }
+                    int Defaults = CountDefaults(Target);
+                    bool bMultiple = Members.Count(Member => Member.Kind == CXCursor_Constructor) > 1;
+                    var ValuesForCall = bMultiple ? LiteralDefaults(Target, Defaults, Source) : [];
+                    if (ValuesForCall == null)
+                    {
+                        return Error<FReflectedType>($"{Origin}: overloaded constructor requires literal defaults");
+                    }
+                    Constructors.Add(new FConstructor(GetSpelling(Target.DisplayName), Parameters, Defaults, ValuesForCall));
+                }
+                else if (Annotation == "AGENT_FUNCTION" && Target.Kind == CXCursor_CXXMethod)
+                {
+                    string MethodName = GetSpelling(Target.Spelling);
+                    bool bStatic = clang.CXXMethod_isStatic(Target) != 0;
+                    int Defaults = CountDefaults(Target);
+                    // 未标记的同名方法也会影响 C++ 取地址，但不会进入运行时重载集。
+                    bool bOverloaded = Members.Count(Member => Member.Kind is CXCursor_CXXMethod or CXCursor_FunctionTemplate &&
+                        GetSpelling(Member.Spelling) == MethodName) > 1;
+                    if (clang.Type_getCXXRefQualifier(clang.getCursorType(Target)) == CXRefQualifierKind.CXRefQualifier_RValue)
+                    {
+                        return Error<FReflectedType>($"{Origin}: rvalue-qualified method {MethodName} requires ownership transfer");
+                    }
+                    var ValuesForCall = bOverloaded ? LiteralDefaults(Target, Defaults, Source) : [];
+                    if (ValuesForCall == null)
+                    {
+                        return Error<FReflectedType>($"{Origin}: overloaded method {MethodName} requires literal defaults");
+                    }
+                    Methods.Add(new FMethod(MethodName, GetSpelling(clang.getCursorType(Target).Spelling),
+                        bOverloaded ? GetMethodPointerType(Target, Name) : null, bStatic, Defaults, ValuesForCall, clang.Cursor_getNumArguments(Target), Description));
+                }
+                else
+                {
+                    return Error<FReflectedType>($"{Origin}: misplaced {Annotation} at line {GetLine(Marker)}");
+                }
+            }
+            if (Bases.Length > 0 && BodyLine == 0)
+            {
+                return Error<FReflectedType>($"{Origin}: derived type needs AGENT_GENERATED_BODY()");
+            }
+
+            return new(Name, Kind, BodyLine, Bases, Fields, Methods, Constructors, Values);
+        }
+    }
+}

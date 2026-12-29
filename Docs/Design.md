@@ -1,0 +1,92 @@
+# AgentEngine 设计
+
+## 项目定位
+
+AgentEngine 是一个跨平台的 C++23 通用内核库。Agent 应用、游戏引擎、编辑器、命令行工具和其他 C++ 项目都可以嵌入它，并按需使用反射、跨语言调用和 CLI 导出能力。宿主项目负责定义自己的业务类型、操作和运行方式。
+
+内核大量使用 C++ 标准库。集合、字符串、视图和智能指针等基础能力直接使用 STL。项目自行实现声明式反射、元数据生成、运行时查询和调用适配。
+
+## 内核目录与模块边界
+
+C++ 运行时、示例和测试放在 `Source/`，C# 工具和生成模块统一放在仓库根目录的 `Programs/`。
+
+```text
+AgentEngine/
+├── Programs/
+│   ├── AgentHeaderTool/         # C# 工具入口和工程文件
+│   └── ReflectionCodeGen/       # C# 扫描与生成模块
+└── Source/
+    ├── Runtime/
+    │   ├── Core/Version/
+    │   ├── Reflection/
+    │   ├── CLI/
+    │   └── Interop/
+    ├── Programs/AgentCLI/       # C++ 示例宿主
+    └── Tests/
+```
+
+`Runtime/` 面向宿主应用。`Core` 收纳运行时模块确实需要共享的基础设施，继续使用 C++23 标准库。`Reflection` 提供元数据与调用能力，`CLI` 和 `Interop` 分别在其上接入命令行和其他语言，两者可以按宿主需要独立使用。
+
+`Core/Version/` 集中管理 AgentEngine 内核的版本查询。根 `CMakeLists.txt` 中的项目版本是唯一来源，采用 `major.minor.patch` 三段数字格式。`GetVersion()` 返回版本文本，`GetVersionInfo()` 返回可按主版本、次版本、修订版本顺序比较的数值结构。
+
+`Programs/ReflectionCodeGen` 和 `Programs/AgentHeaderTool` 属于构建环节。生成工具读取宿主声明，产物随宿主编译并接入运行时。发布的宿主程序只需携带运行时及所需的生成产物。`Runtime/` 无需依赖源码扫描工具或独立程序。`Source/Programs/AgentCLI` 预留给可选的独立命令入口，宿主也可以把 CLI 接到自己的程序里。
+
+`Source/Runtime/CMakeLists.txt` 统一构建 `AgentEngine::AgentEngine` 静态库，模块源码直接放在各自目录中。`CMake/Reflection.cmake` 管理构建时的代码生成。`Programs/AgentHeaderTool/` 提供 C# 工具入口，扫描和生成逻辑位于 `Programs/ReflectionCodeGen/`。CLI 示例命令集中在 `Source/Programs/AgentCLI/Commands/`，测试位于 `Source/Tests/`。
+
+## 声明式反射与 CLI 导出
+
+构建期扫描、宏与多行注释的关联，以及 CLI 查询表生成的详细草案见 [Reflection 层设计](SystemDesign/Reflection.md)。
+
+主要声明标记为 `AGENT_ENUM`、`AGENT_STRUCT`、`AGENT_CLASS`、`AGENT_PROPERTY` 和 `AGENT_FUNCTION`，分别对应枚举、结构体、类、变量或字段、函数或方法。[基础反射宏](SystemDesign/Reflection.md#基础反射宏) 中列出了放置位置和生成的信息。
+
+反射系统参考 Unreal Engine 的开发方式。开发者在 C++ 声明附近使用标记表达反射和导出意图。构建过程收集声明与元数据，生成可随程序编译链接的注册信息。运行时可按名称查询元数据，并通过相应的适配入口调用已导出的功能。
+
+以资源导入为例，开发者可以在函数旁声明 CLI 分类、命令名和说明。以下是讨论中的写法，宏参数和注释格式仍待确定。
+
+```cpp
+/**
+ * 将资源导入到目标位置。
+ * 目标位置使用宿主应用所定义的路径格式。
+ *
+ * @param Asset 要导入的资源。
+ * @param To 导入的目标位置。
+ */
+AGENT_FUNCTION(CLIImport, CLICategory="asset", CLIName="import")
+void ImportAssetTo(AAsset* Asset, const std::string& To);
+```
+
+在这个例子中，C++ 函数仍名为 `ImportAssetTo`，CLI 以分类 `asset` 和命令名 `import` 公开它。`@param` 之前的多行正文作为函数和命令说明进入查询表，供 Agent 查阅。`@param` 段落及其续行仅保留在源码注释中。参数名和类型从 C++ 签名取得。CLI 如何拼接分类和命令名、如何显示多行说明，以及如何将参数映射为位置参数或命名选项，都有待定稿。
+
+同一份已标记的函数元数据可供反射查询、CLI 帮助和 TypeScript 绑定使用。CLI 与跨语言导出分别声明，让宿主选择每项能力的公开范围。
+
+## 构建期生成与运行时查询
+
+1. **扫描源码。** 在宿主项目的构建流程中扫描纳入反射处理的 C++ 文件，收集标记、函数签名和关联注释。
+2. **生成注册信息。** 为参与反射的声明生成元数据，为标记导出到 CLI 的函数生成命令条目及调用适配代码。生成产物随宿主编译链接。
+3. **查询命令。** 宿主在运行时提供 CLI 查询入口。条目包含命令分类、命令名、对应的 C++ 函数、参数签名和函数兼命令说明。
+4. **分派调用。** 当用户或 Agent 执行命令时，CLI 按命令标识查表，将输入转换为对应的参数，再通过适配入口调用宿主函数。
+
+生成头文件和构建依赖见 [Reflection 构建与代码生成](SystemDesign/ReflectionBuild.md)。查询表的字段、注册方式和 Agent 接口见 [Reflection CLI 导出设计](SystemDesign/ReflectionCLI.md)。命令列举、帮助和调用使用当前宿主发布的同一份查询表。
+
+## Agent 如何使用 CLI
+
+宿主开发者为自己的软件编写配套 Skill，指导 Agent 在什么场景使用软件、怎样列举命令和查看帮助，以及如何组合多个命令完成任务。运行时 CLI 查询表提供当前构建实际公开的命令、参数和说明。Skill 提供领域知识、工作流和示例，两者一起帮助 Agent 找到正确的命令并调用宿主功能。
+
+一种典型流程是 Agent 按 Skill 的指引查询 `asset` 分类，找到 `import`，读取命令说明和参数要求，随后通过宿主的 CLI 入口发起导入。命令是否在新进程执行，或者需要转交给已经运行的编辑器、引擎或其他应用实例，由宿主接入方式决定。
+
+## 跨语言交互与待定事项
+
+初期的跨语言绑定仅支持 **TypeScript**。反射的导出范围包括 C++ 函数、变量、类、枚举和结构体。TypeScript 可以调用已导出的函数与方法、访问公开的变量与字段、使用枚举和结构体，并继承明确开放继承的 C++ 类。生成 TypeScript 类型声明与生成可执行绑定是两个产物，详见 [Reflection 层设计中的 TypeScript 导出](SystemDesign/ReflectionTypeScript.md#typescript-导出)。
+
+[五个宏的用法示例](SystemDesign/ReflectionTypeScript.md#五个宏的用法示例) 给出了配套的 C++ 声明和 TypeScript 调用。草案将类的导出、开放继承和虚函数重写分别声明，属性也分别声明只读或可写。
+
+派生类调用原生基类实现时，C++ 沿用 UE 风格的 `Super::Method()`，TypeScript 使用 `super.method()`。C++ 的 `Super` 是直接基类的类型别名。见 [C++ 派生类的 Super](SystemDesign/Reflection.md#c-派生类的-super)。
+
+跨语言绑定与 CLI 共享反射元数据，各自转换输入和输出。以 `AAsset*` 为例，CLI 可以接收宿主可解析的资源 ID 或路径，TypeScript 绑定可以使用宿主提供的对象句柄。具体的标识、对象所有权和错误传递方式随绑定设计确定。
+
+后续讨论还需要确定以下事项。
+
+- 五个基础宏接受哪些选项，以及是否需要额外的生成代码、接口或回调标记。
+- 构建期扫描采用哪种解析方案，如何划定扫描范围并支持增量构建。
+- 验证 CLI 查询表和机器可读输出草案，确定资源解析适配与宿主实例接入方式。
+- TypeScript 绑定运行在哪种 JavaScript 宿主中。

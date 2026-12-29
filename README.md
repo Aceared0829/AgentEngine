@@ -1,6 +1,6 @@
 # AgentEngine
 
-跨平台 C++23 Agent 运行时基础内核库。当前骨架提供静态库和版本查询接口。
+跨平台 C++23 内核库，提供声明式反射、动态对象访问和可选 CLI 导出。
 
 ## 构建与测试
 
@@ -23,6 +23,142 @@ add_subdirectory(AgentEngine)
 target_link_libraries(MyApp PRIVATE AgentEngine::AgentEngine)
 ```
 
-将 `MyApp` 换成宿主目标名。包含 `<AgentEngine/Version.h>` 后即可调用 `AgentEngine::GetVersion()`。
+将 `MyApp` 换成宿主目标名。包含 `<AgentEngine/Version.h>` 后，可以用 `AgentEngine::GetVersion()` 读取版本字符串，也可以用 `AgentEngine::GetVersionInfo()` 获取可比较的主版本、次版本和修订版本。
 
-公共头文件放在 `Source/AgentEngine/Public/AgentEngine/`，内部实现放在 `Source/AgentEngine/Private/`，测试放在 `Source/Tests/`。
+版本查询代码位于 `Source/Runtime/Core/Version/`，测试位于 `Source/Tests/`。修改版本时只需更新根 `CMakeLists.txt` 中的 `project(AgentEngine VERSION ...)`。
+
+## 首次扫描与 CLI 示例
+
+顶层构建默认启用 `AGENT_BUILD_CLI` 和 `AGENT_BUILD_TOOLS`。构建机需安装 .NET 10 SDK、Clang 和可加载的 libclang，首次还原需要 ClangSharp.Interop 23.1.5。已验证 Linux、Clang 23 和 Ninja。嵌入静态库时工具默认关闭，单独构建内核也可在配置时传入 `-DAGENT_BUILD_CLI=OFF -DAGENT_BUILD_TOOLS=OFF`。已有构建机上的工具时，可设置 `-DAGENT_HOST_TOOL=/path/to/AgentHeaderTool` 跳过源码构建。该路径指向可执行程序，需要提供与其发布方式匹配的运行时、Clang 和 libclang。
+
+完成 Debug 构建后，在仓库根目录执行以下命令。
+
+```sh
+build/debug/Source/Programs/AgentCLI/AgentCLI commands list --json
+build/debug/Source/Programs/AgentCLI/AgentCLI commands help text join --json
+build/debug/Source/Programs/AgentCLI/AgentCLI text join --left "Hello " --right "世界" --json
+```
+
+`Source/Programs/AgentCLI/Commands/Text.h` 演示如何标记外部自由函数。用 `agent_enable_reflection(AgentCLICommands HEADERS Commands/Text.h Commands/Assets.h)` 登记扫描范围，宿主链接 `AgentEngine::CLI`，在启动时调用 `RegisterAgentCLICommandsCLI(CommandRegistry&)`。纯类型注册使用 `Register<目标名>Types(TypeRegistry&)` 并链接 `AgentEngine::AgentEngine`。首版接受具名的 `std::string`、`const std::string&` 和带宿主解析器的对象指针参数，返回类型支持 `std::string`、`void` 及以 `std::string` 表达错误的这两种 `std::expected`。业务失败返回退出码 5。选项名从形参名生成，所有参数必填。`--json` 可放在命令前或末尾的选项位置。选项后面紧跟的值允许以 `--` 开头。
+
+`AgentEngine.FirstScan` 测试使用虚拟生成头验证首次扫描。生成器为 `BODY_HEADERS` 的每个输入生成同名 `.generated.h`。参考 `Source/Tests/Reflection/Types.h`，将 `#include "AgentTypeTests/Reflection/Types.generated.h"` 放在最后一个包含位置，再在反射类型体内写 `AGENT_GENERATED_BODY()`。派生类可使用 `Super::Run()` 调用首个直接基类实现。
+
+类型测试注册后可用 `Types.Find("Test::ImportTask")` 查询类型描述。CLI 仅注册导出的命令。示例的 `ObjectResolver<Demo::Asset>` 将外部 ID 解析为宿主持有的对象。以下命令查询示例资源，未知 ID 返回退出码 4。
+
+```sh
+build/debug/Source/Programs/AgentCLI/AgentCLI asset name --asset textures/brick --json
+```
+
+## C++ 动态属性与方法
+
+完成模块注册后，可通过 `AgentEngine::TypeRegistry` 按名称操作已有对象。以下片段使用 `Source/Tests/Reflection/Dynamic.h` 中的测试类型。
+
+```cpp
+Test::DoubleCounter Counter;
+// Types 是已经完成注册的 AgentEngine::TypeRegistry。
+auto Written = Types.SetProperty(Counter, "Count", 3);
+std::array<std::any, 1> Args{4};
+auto Result = Types.Invoke(Counter, "Add", Args);
+auto Count = Types.GetProperty(Counter, "Count");
+if (Written && Result && Count)
+{
+    const int* Value = std::any_cast<int>(&*Count); // 11，派生类将增量翻倍
+}
+```
+
+多态对象优先从已注册的动态类型开始查询，实际类型未注册时使用静态类型。调用成员指针保留虚分派。对象由调用者持有，反射操作在当前线程同步完成。属性和方法结果通过 `std::any` 按值传递，成功的 `void` 调用返回空值。字符串使用 `std::string` 传递。失败通过 `std::expected` 返回 `ReflectionError`。
+
+当前版本使用 C++ RTTI，支持可取地址的字段与普通实例方法。只读对象只允许读属性及调用常量方法。`AGENT_PROPERTY(ReadOnly)` 和原生常量字段均禁用动态写入。业务函数自身应遵循项目的显式错误返回约定。
+
+### 私有成员与函数重载
+
+在 `BODY_HEADERS` 登记的头文件中，将 `AGENT_GENERATED_BODY()` 放在类型体开头。生成器会为该类型声明专属的友元访问器。只有显式标记的 `AGENT_PROPERTY`、`AGENT_FUNCTION` 进入反射表，包括 `private` 和 `protected` 成员。原生 C++ 访问权限照常生效。示例见 `Source/Tests/Reflection/Dynamic.h` 的 `Test::Vault`。
+
+`Invoke` 先根据参数数量和对象可写性筛选候选，再依次优先选择需要转换的参数更少、继承距离更近、可写对象上的非 const 方法。若同一层存在多个同等匹配的候选，返回 `ReflectionError::AmbiguousOverload`，所有候选均不会执行。
+
+```cpp
+Test::Vault Vault;
+std::array<std::any, 1> Args{4};
+auto Updated = Types.Invoke(Vault, "Update", Args);
+auto Chosen = Types.InvokeExact(Vault, "Choose", "int (const int &)", Args);
+```
+
+`InvokeExact` 的签名取自 `Types.Find("Test::Vault")->Methods` 中对应的 `MethodInfo::Type`。这能区分 `int` 与 `const int&` 等动态值相同的签名。自由函数的 CLI 重载应分配不同的分类和命令名组合，生成器按声明签名绑定。
+
+### 静态方法、默认参数和引用写回
+
+C# 工具入口位于 `Programs/AgentHeaderTool/`，扫描和生成模块位于 `Programs/ReflectionCodeGen/`。运行时的 `InvokeStatic` 接受限定类型名、方法名、参数和可选的精确签名。实例方法使用 `Invoke`。两者均可省略尾部默认实参，生成的适配器会在调用时通过原生声明求值。重载存在时生成器只接受能够安全补入的简单字面量默认值。默认实参必须在扫描的头文件中可见。若省略参数导致调用歧义，请传齐实参。
+
+```cpp
+int Number = 10;
+std::array<std::any, 1> Args{std::ref(Number)};
+auto Result = Types.InvokeStatic("Test::Vault", "Increment", Args);
+// 成功时调用 Increment(int& Number, int Step = 2)，Number 变为 12。
+```
+
+可写左值引用用 `std::ref` 显式借用，原变量需在同步调用期间有效。数值自动转换只应用于普通值和只读引用。CLI 参数规则独立于原生成员方法的默认参数。
+
+### 数值转换与多继承
+
+`SetProperty`、`Invoke`、`InvokeExact` 和 `InvokeStatic` 支持标准有符号和无符号整数、浮点数之间的无损转换。例如 `7.0` 可以写入 `unsigned`，负数、带小数的值和超范围值会返回 `TypeMismatch`。浮点转换要求往返后数值相同。布尔值、普通字符、枚举、可写引用保持精确类型匹配。转换失败时不写入对象，不调用方法。
+
+`TypeInfo::Bases` 按声明顺序保存直接基类，`Base` 和 `Super` 取第一项。虚继承路径共享同一个基类子对象时只查询一次。非虚继承保留各个独立子对象，不同继承路径上的同名属性返回 `AmbiguousMember`，同等匹配的方法返回 `AmbiguousOverload`。可将对象显式转换为目标基类引用后再调用，例如 `Types.Invoke(static_cast<Test::Right&>(Both), "Read")`。参见 `Source/Tests/Reflection/Multiple.h`。
+
+### 按需反射与动态对象
+
+在启用反射的类或结构体内，使用 `AGENT_CONSTRUCTOR()` 逐个标记允许动态创建的构造函数。普通类和未标记的成员不会自动入表。已标记的基类虚函数仍遵循 C++ 虚分派。CLI 命令单独通过 `CLIImport` 选择。
+
+```cpp
+std::array<std::any, 2> Args{std::string("Brick"), 5};
+auto Object = Types.Create("Test::Resource", Args);
+if (Object)
+{
+    auto Result = Types.Invoke(*Object, "Read");
+    Object->Reset();
+}
+```
+
+`TypeInfo::Constructors` 提供候选签名和参数信息，`Create` 可用第三个参数指定签名。成功时返回可移动的独占句柄，离开作用域或调用 `Reset()` 时由具体类型的删除器释放实例。移动后或释放后再次访问会返回 `InvalidObject`。通过 `Get<T>()` 借用的指针只在实例存活期间有效。加载生成代码的模块必须存活到所有实例释放为止。测试样例见 `Source/Tests/Reflection/Lifetime.h`。
+
+### STL 容器属性
+
+为字段添加 `AGENT_PROPERTY()` 后，`PropertyInfo::Container` 提供容器类别、键类型与元素类型。普通属性的这个指针为空。通过 `AccessContainer` 操作现有对象或动态句柄，读取返回副本，修改直接写入原生字段。下面使用 [Inventory 测试类型](Source/Tests/Reflection/Collections.h)。
+
+```cpp
+using enum AgentEngine::ContainerOperation;
+Test::Inventory Inventory;
+auto Added = Types.AccessContainer(Inventory, "Numbers", Add, 12);
+auto First = Types.AccessContainer(Inventory, "Numbers", Get, 0);
+auto Updated = Types.AccessContainer(Inventory, "Names", Set, 7, std::string("Brick"));
+```
+
+| 容器 | 键 | 支持的修改 |
+| --- | --- | --- |
+| `vector`、`deque`、`list` | 从零开始的索引 | `Add, Value` 追加，`Set, Index, Value` 替换，`Erase, Index` 删除，`Clear` 清空 |
+| `array` | 从零开始的索引 | `Set, Index, Value` 替换，长度固定 |
+| `map`、`unordered_map` | 原生键 | `Add, Key, Value` 仅新增，`Set, Key, Value` 插入或更新，`Erase, Key` 删除，`Clear` 清空 |
+| `set`、`unordered_set` | 元素本身 | `Add, Value` 插入，`Erase, Value` 删除，`Clear` 清空 |
+
+所有容器支持 `Size`、`Keys` 和 `Get, Key`，分别返回 `std::size_t`、`std::vector<std::any>` 和元素副本。无序容器的键顺序取决于原生遍历顺序。键和值需可复制，数值支持无损转换。用 `std::string` 传递字符串。只读对象和 `ReadOnly` 字段禁止修改。
+
+### 枚举名称映射
+
+使用 `AGENT_ENUM()` 登记枚举。按名称精确匹配枚举项，大小写敏感。同值别名均可解析，反查时选用源码中第一个名称。
+
+```cpp
+auto State = Types.EnumFromString<Test::State>("Ready");
+auto Dynamic = Types.EnumFromString("Test::State", "Alias");
+if (Dynamic)
+{
+    auto Name = Types.EnumToString(*Dynamic); // Ready
+    auto Written = Types.SetProperty(Inventory, "Status", *Dynamic);
+}
+```
+
+模板接口返回原生枚举，动态接口返回装有原生枚举的 `std::any`。未知名称和值分别返回 `UnknownEnumName` 和 `UnknownEnumValue`。枚举转换显式调用，字符串不会自动替换枚举参数。
+
+### 宿主接入边界
+
+- `CommandContext::Bind(Service)` 为本次调用借用宿主服务。`ObjectResolver<T>::Resolve(Context, Id)` 可通过 `Context.Find<ServiceType>()` 获取实例。服务和借用对象应覆盖调用期间。嵌入场景可用 `Commands.Run(Args, Context, Out, Err)` 指定输出流。
+- 使用 `GetStaticProperty(TypeName, Name)` 和 `SetStaticProperty(TypeName, Name, Value)` 访问静态字段。属性查询按继承路径应用名字隐藏。方法仍合并已登记的候选并优先精确匹配，因此基类精确匹配可以优先于需要转换的派生重载。
+- 不可复制的普通字段读取为 `std::cref` 借用，非复制类型的常量引用参数同样用 `std::cref` 传入。借用不得超出原对象寿命。动态调用没有隐式转移所有权，右值限定成员会在生成期报告诊断。

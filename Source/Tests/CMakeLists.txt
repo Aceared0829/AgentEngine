@@ -2,3 +2,53 @@ add_executable(AgentEngineTests VersionTest.cpp)
 target_link_libraries(AgentEngineTests PRIVATE AgentEngine::AgentEngine)
 target_compile_definitions(AgentEngineTests PRIVATE EXPECTED_VERSION="${PROJECT_VERSION}")
 add_test(NAME AgentEngine.Version COMMAND AgentEngineTests)
+
+if(TARGET AgentCLI)
+    add_test(NAME AgentEngine.FirstScan COMMAND "${CMAKE_COMMAND}"
+        -DTEST_SCAN=ON "-DDOTNET=${AGENT_TOOL_RUNNER}" "-DTOOL=${AGENT_HEADER_TOOL}"
+        "-DRESOURCE=${AGENT_CLANG_RESOURCE_DIR}" "-DINCLUDE=${PROJECT_BINARY_DIR}/Source/Runtime/include"
+        "-DHEADER=${PROJECT_SOURCE_DIR}/Source/Programs/AgentCLI/Commands/Text.h"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/Reflection/Check.cmake")
+    add_test(NAME AgentEngine.CLI COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:AgentCLI>" -P "${CMAKE_CURRENT_SOURCE_DIR}/Reflection/Check.cmake")
+endif()
+
+if(TARGET AgentHeaderTool)
+    add_executable(AgentTypeTests Reflection/TypesTest.cpp Reflection/Types.h)
+    target_link_libraries(AgentTypeTests PRIVATE AgentEngine::AgentEngine)
+    agent_enable_reflection(AgentTypeTests BODY_HEADERS Reflection/Types.h)
+    add_test(NAME AgentEngine.Types COMMAND AgentTypeTests)
+endif()
+
+if(TARGET AgentHeaderTool)
+    add_executable(AgentDynamicTests Reflection/DynamicTest.cpp Reflection/Dynamic.h)
+    target_link_libraries(AgentDynamicTests PRIVATE AgentEngine::AgentEngine)
+    agent_enable_reflection(AgentDynamicTests BODY_HEADERS Reflection/Dynamic.h Reflection/Multiple.h)
+    add_test(NAME AgentEngine.Dynamic COMMAND AgentDynamicTests)
+
+endif()
+
+if(TARGET AgentHeaderTool)
+    add_executable(AgentLifetimeTests Reflection/LifetimeTest.cpp Reflection/Lifetime.h)
+    target_link_libraries(AgentLifetimeTests PRIVATE AgentEngine::AgentEngine)
+    agent_enable_reflection(AgentLifetimeTests BODY_HEADERS Reflection/Lifetime.h)
+    add_test(NAME AgentEngine.Lifetime COMMAND AgentLifetimeTests)
+endif()
+
+if(TARGET AgentHeaderTool)
+    add_executable(AgentCollectionTests Reflection/CollectionsTest.cpp Reflection/Collections.h)
+    target_link_libraries(AgentCollectionTests PRIVATE AgentEngine::AgentEngine)
+    agent_enable_reflection(AgentCollectionTests BODY_HEADERS Reflection/Collections.h)
+    add_test(NAME AgentEngine.Collections COMMAND AgentCollectionTests)
+endif()
+
+if(TARGET AgentCLICommands)
+    add_executable(AgentHostTests Reflection/HostIntegrationTest.cpp Reflection/HostIntegration.h)
+    target_link_libraries(AgentHostTests PRIVATE AgentCLICommands)
+    agent_enable_reflection(AgentHostTests BODY_HEADERS Reflection/HostIntegration.h)
+    add_test(NAME AgentEngine.HostIntegration COMMAND AgentHostTests)
+    foreach(mode IN ITEMS value reference)
+        add_test(NAME AgentEngine.Overload.${mode} COMMAND AgentHostTests test ${mode} --input example)
+        set_tests_properties(AgentEngine.Overload.${mode} PROPERTIES PASS_REGULAR_EXPRESSION "${mode}:example")
+    endforeach()
+endif()

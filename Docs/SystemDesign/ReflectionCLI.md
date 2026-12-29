@@ -1,0 +1,141 @@
+# Reflection CLI 导出设计
+
+[返回 Reflection 设计索引](Reflection.md)
+
+CLI 将已声明导出的 C++ 函数公开为宿主命令。Agent 通过同一个 CLI 入口列举命令、读帮助、提交参数和读取结果。本篇的命令拼写、字段和返回格式是供讨论的首版草案。
+
+## 查询表与字段
+
+反射函数表记录 C++ 声明，CLI 查询表记录该函数怎样从命令行找到和调用。CLI 条目引用反射函数记录，帮助文本从反射记录读取，参数入口和外部类型从 CLI 条目读取。
+
+| CLI 条目字段 | 内容 |
+| --- | --- |
+| `category`、`name` | 命令键，例如 `("asset", "import")`。两个字段分别来自 `CLICategory` 和 `CLIName` |
+| `functionRef` | 对所属模块内反射函数记录的引用。注册发布后解析为运行时句柄 |
+| `parameters` | CLI 参数描述列表，包含选项名、对应形参和输入转换规则 |
+| `resultSchema` | Agent 可读取的结果结构。根据原生返回类型和选用的结果转换规则生成 |
+| `invoke` | 内部调用适配入口。接收完成转换的参数，通过生成代码调用原生函数 |
+| `origin` | 所属模块、C++ 限定函数名和源码位置，供生成与注册诊断使用 |
+
+`category` 和 `name` 建议采用小写 ASCII 字母、数字与连字符，必须以字母开头，按原值匹配。命令行写作 `<category> <name>`。`commands` 保留给内置的查询入口。一个宿主当前公开的命令中，同一键只能有一个条目。多个 C++ 重载可以导出为不同命令名。
+
+反射函数记录保留限定名、C++ 签名、返回类型、形参名及类型、函数说明。CLI 对外投影包含命令键、简述、完整说明、参数和结果结构。简述取函数说明第一条非空行，完整说明保留多行正文。**`@param` 段落与续行只留在源码注释中**。形参名和类型依然来自 C++ 声明，选项名和外部值格式来自 CLI 映射。函数指针、内部句柄与源码位置无需出现在 Agent 查询结果中。
+
+### 参数与结果描述
+
+| 参数字段 | 内容 |
+| --- | --- |
+| `flag` | CLI 选项名，例如 `--asset`。首版使用命名参数，每个选项最多出现一次 |
+| `parameter` | 对应的 C++ 形参名，例如 `Asset`，内部通过形参序号绑定 |
+| `type` | Agent 可以提交的外部值类型，例如字符串或整数。它可以与 C++ 类型不同 |
+| `format` | 可选的语义格式，例如 `asset-id` 或 `path`。由类型适配或显式配置提供 |
+| `required`、`default` | 参数是否必填，以及明确配置的 CLI 默认值。未配置默认值时表中不写 `default` |
+| `converter` | 内部转换入口或转换器标识，将外部输入转换为目标 C++ 类型 |
+
+首版可以从常规形参名生成 kebab-case 选项名，特殊名称或冲突通过显式映射解决。参数映射须覆盖调用需要的全部形参。C++ 默认实参不会自动成为 CLI 默认值。CLI 在调用生成的适配函数之前完成参数解析、缺项和重复检查、类型转换与必要的对象解析。
+
+以 `ImportAssetTo(AAsset* Asset, const std::string& To)` 为例，`--asset` 接收外部字符串，使用宿主提供的资源解析器取出在调用期间有效的 `AAsset*`。`--to` 接收目标路径字符串。资源未找到、类型不符或缺少适配器时，在调用前报错。生成阶段能确认签名缺少可用映射时，应报告函数和形参位置。需要宿主运行期提供服务的适配器可以声明服务依赖，实际对象解析由宿主完成。
+
+首版对 `void` 返回的命令使用 `null` 结果，对其他返回值使用已声明的外部结果转换。如果命令需要报告业务失败，业务函数或绑定适配器应通过明确的结果约定上报，CLI 不从日志推断成功与否。
+
+## 生成后的注册与发布
+
+1. **生成目标级注册单元。** `AgentHeaderTool` 为同一目标生成反射记录、CLI 描述和相应的调用适配函数。目标的 `.reflection.generated.cpp` 提供类型注册入口 `RegisterAssetToolsTypes(TypeRegistry&)`，有命令时另生成 `RegisterAssetToolsCLI(CommandRegistry&)`。生成器在可见的输入范围内检查重复命令键、重复选项和不支持的签名。
+2. **宿主显式汇总。** 宿主在 CLI 开始接受请求前，直接调用所启用模块的注册入口，收集到宿主自己的注册表中。静态库由这条显式符号引用拉入链接。注册时机有明确的宿主入口，无需依赖静态对象初始化顺序。
+3. **校验并发布。** 收集阶段先解析 CLI 到反射记录的引用，再校验跨目标的重复键等冲突。冲突诊断带上两个条目的模块及源码位置。整批校验通过后一次性发布可查询表。失败时返回初始化错误，调用方不会看到只注册了一部分的命令。
+4. **运行时使用同一份表。** 首版在初始化结束后保持查询表只读。按键建立索引用于查找，列举视图按分类、命令名稳定排序。列举、帮助和调用均访问已发布的同一份表。插件在初始化阶段可以作为注册来源，运行中增删模块及如何刷新表留待后续设计。
+
+如果宿主的 CLI 进程只是转发给已运行的编辑器或引擎实例，列举、帮助和调用都应面向该实例的注册表，确保查到的命令运行在同一目标上。会话选择和进程间传输由宿主接入设计确定。
+
+## Agent 如何列举、查帮助和调用
+
+下面的 `app` 代表宿主公开的可执行入口。`--json` 请求机器可读输出，适用于 Agent。人类可省略它以获取文本帮助或结果。例子中的分类和命令名沿用 [函数标记示例](Reflection.md#函数标记和注释)。
+
+### 1. 列举命令
+
+```bash
+app commands list --json
+app commands list --category asset --json
+```
+
+列举结果包含命令键和简述。调用方可用 `--category` 缩小范围，未匹配到条目时返回空数组。示例返回如下。
+
+```json
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "result": [
+    {
+      "category": "asset",
+      "name": "import",
+      "summary": "将资源导入到目标位置。"
+    }
+  ]
+}
+```
+
+### 2. 读取某个命令的帮助
+
+```bash
+app commands help asset import --json
+```
+
+帮助返回完整多行说明、参数和结果结构，Agent 可用它构造调用。首版可采用下面的 JSON 字段，`schemaVersion` 用于区分机器接口版本。
+
+```json
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "result": {
+    "category": "asset",
+    "name": "import",
+    "description": "将资源导入到目标位置。\n目标位置遵循当前项目的资源目录规则。",
+    "parameters": [
+      {"flag": "--asset", "parameter": "Asset", "type": "string", "format": "asset-id", "required": true},
+      {"flag": "--to", "parameter": "To", "type": "string", "format": "path", "required": true}
+    ],
+    "resultSchema": {"type": "null"}
+  }
+}
+```
+
+### 3. 提交参数并读取结果
+
+```bash
+app asset import --asset textures/brick --to "Project Assets/Imported" --json
+```
+
+Agent 如果使用进程调用工具，应将每个命令词、选项和值作为独立的参数传给宿主，例如路径值 `Project Assets/Imported` 是一个参数。分派器解析命令键和选项，然后执行参数校验、原生类型转换和原生调用，最后适配返回值。JSON 模式下 stdout 只输出一条 JSON 响应，日志和调试信息走 stderr。
+
+```json
+{"schemaVersion":1,"ok":true,"result":null}
+```
+
+缺少参数时可以返回如下错误。Agent 可根据稳定的 `error.code` 和 `error.parameter` 补齐输入。错误的 `message` 面向阅读，可以调整措辞。
+
+```json
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "error": {
+    "code": "MISSING_PARAMETER",
+    "parameter": "--asset",
+    "message": "缺少必填参数 --asset。"
+  }
+}
+```
+
+首版进程退出码草案如下。未知命令包括帮助或调用时查不到命令键。
+
+| 退出码 | 含义 | 错误码示例 |
+| --- | --- | --- |
+| `0` | 成功 | 无 |
+| `1` | 注册初始化、宿主通信或其他内部故障 | `HOST_UNAVAILABLE` |
+| `2` | 命令行语法或参数不符合约定 | `MISSING_PARAMETER`、`UNKNOWN_OPTION` |
+| `3` | 未找到命令 | `UNKNOWN_COMMAND` |
+| `4` | 参数值无法转换或无法解析为宿主对象 | `INVALID_VALUE`、`ASSET_NOT_FOUND` |
+| `5` | 命令进入业务调用后报告失败 | `COMMAND_FAILED` |
+
+### Skill 的配合方式
+
+开发者编写的 Skill 记录宿主入口、如何选择目标实例、业务场景和命令组合示例。Agent 先根据任务列举相关分类，再对选中的命令查帮助，最后按该实例返回的参数约定发起调用。查询表是当前构建可调用命令及其签名的来源。Skill 可以解释用途和工作流，避免把整个命令表复制进文档后逐渐过时。

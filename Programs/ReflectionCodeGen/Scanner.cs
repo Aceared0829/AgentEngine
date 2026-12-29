@@ -1,0 +1,283 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using ClangSharp.Interop;
+using static ClangSharp.Interop.CXCursorKind;
+using static ClangSharp.Interop.CXChildVisitResult;
+using static ClangSharp.Interop.CXTranslationUnit_Flags;
+
+namespace AgentEngine.ReflectionCodeGen
+{
+    /// <summary>描述 CLI 命令的来源、参数顺序、原生对象类型和返回约定。</summary>
+    internal sealed record FCommand(
+        string Category,
+        string Name,
+        string Function,
+        string Description,
+        string[] Parameters,
+        string Origin,
+        [property: System.Text.Json.Serialization.JsonPropertyName("ReturnsVoid")] bool bReturnsVoid,
+        string?[] Objects,
+        [property: System.Text.Json.Serialization.JsonIgnore] string[] NativeParameters,
+        [property: System.Text.Json.Serialization.JsonIgnore] string ReturnType);
+
+    /// <summary>从入口头文件提取显式标记的反射声明，按源码位置关联预处理记录与语法树。</summary>
+    internal static partial class Scanner
+    {
+        // 访问原生游标必须在翻译单元释放前结束，失败时由调用方停止发布产物。
+        private static T? Error<T>(string Message) where T : class
+        {
+            Console.Error.WriteLine($"AgentHeaderTool: {Message}");
+            return null;
+        }
+
+        private static uint GetOffset(CXSourceLocation Location)
+        {
+            Location.GetFileLocation(out _, out _, out _, out uint Offset);
+            return Offset;
+        }
+
+        /// <summary>保留紧邻标记的文档正文。首个参数标签及后续说明只供源码阅读。</summary>
+        private static string GetDocumentation(string Prefix)
+        {
+            Prefix = Prefix.TrimEnd();
+            if (!Prefix.EndsWith("*/"))
+            {
+                return "";
+            }
+
+            int Start = Prefix.LastIndexOf("/**", StringComparison.Ordinal);
+            if (Start < 0 || Start + 5 > Prefix.Length || Prefix.IndexOf("*/", Start, StringComparison.Ordinal) != Prefix.Length - 2)
+            {
+                return "";
+            }
+
+            var Lines = Prefix[(Start + 3)..^2].Split('\n')
+                .Select(Line => Regex.Replace(Line.TrimEnd(), @"^\s*\* ?", ""))
+                .TakeWhile(Line => !Regex.IsMatch(Line, @"^\s*@param\b", RegexOptions.IgnoreCase));
+            return string.Join("\n", Lines).Trim();
+        }
+
+        private static string GetSpelling(CXString Value)
+        {
+            using (Value)
+            {
+                return Value.ToString();
+            }
+        }
+
+        /// <summary>将类型别名解析为规范类型，并统一常见标准库的字符串类型拼写。</summary>
+        private static string Canonical(CXType Native)
+        {
+            var Name = GetSpelling(clang.getCanonicalType(Native).Spelling);
+            Name = Regex.Replace(Name, @"std::(__1|__cxx11)::", "std::");
+            return Regex.Replace(Name, @"std::basic_string<char(?:, std::char_traits<char>, std::allocator<char>)?>", "std::string");
+        }
+
+        private static string? GetQualifiedName(CXCursor Function, string Origin)
+        {
+            var Name = GetSpelling(Function.Spelling);
+            var Parent = clang.getCursorSemanticParent(Function);
+            while (Parent.Kind is CXCursor_Namespace or CXCursor_ClassDecl or CXCursor_StructDecl)
+            {
+                string Scope = GetSpelling(Parent.Spelling);
+                if (Scope.Length == 0)
+                {
+                    return Error<string>($"{Origin}: anonymous namespace");
+                }
+
+                Name = Scope + "::" + Name;
+                Parent = clang.getCursorSemanticParent(Parent);
+            }
+            if (Parent.Kind != CXCursor_TranslationUnit || Function.Linkage != CXLinkageKind.CXLinkage_External)
+            {
+                return Error<string>($"{Origin}: expected a declaration with external linkage");
+            }
+
+            return Name;
+        }
+
+        /// <summary>在同一个翻译单元中关联活动分支的宏和 AST，依赖头只用于解析。</summary>
+        public static unsafe List<FCommand>? Scan(
+            string Header, string[] Flags, CXUnsavedFile[] Overlay,
+            HashSet<string> Dependencies, List<FReflectedType> Types, string? Body)
+        {
+            using var ClangIndex = CXIndex.Create(false, false);
+            using var Unit = CXTranslationUnit.Parse(ClangIndex, Header, Flags, Overlay,
+                CXTranslationUnit_DetailedPreprocessingRecord | CXTranslationUnit_SkipFunctionBodies);
+            for (uint Index = 0; Index < Unit.NumDiagnostics; ++Index)
+            {
+                using var Diagnostic = Unit.GetDiagnostic(Index);
+                if (Diagnostic.Severity >= CXDiagnosticSeverity.CXDiagnostic_Error)
+                {
+                    return Error<List<FCommand>>($"{Diagnostic.Location}: {Diagnostic}");
+                }
+            }
+
+            var Expansions = new Dictionary<uint, uint>();
+            var Markers = new List<CXCursor>();
+            var Includes = new List<string>();
+            var Declarations = new Dictionary<uint, CXCursor>();
+            Unit.Cursor.VisitChildren((Cursor, Parent, ClientData) =>
+            {
+                if (Cursor.Kind == CXCursor_InclusionDirective)
+                {
+                    var IncludedFile = Cursor.IncludedFile;
+                    if (IncludedFile.Handle != 0)
+                    {
+                        var FilePath = GetSpelling(clang.File_tryGetRealPathName(IncludedFile));
+                        if (FilePath.Length > 0)
+                        {
+                            Dependencies.Add(FilePath);
+                        }
+                    }
+                }
+                if (!Cursor.Location.IsFromMainFile)
+                {
+                    return CXChildVisit_Continue;
+                }
+
+                if (Cursor.Kind == CXCursor_InclusionDirective)
+                {
+                    Includes.Add(GetSpelling(Cursor.Spelling));
+                }
+
+                if (Cursor.Kind == CXCursor_MacroExpansion)
+                {
+                    Expansions[GetOffset(Cursor.Extent.Start)] = GetOffset(Cursor.Extent.End);
+                }
+                if (Cursor.Kind == CXCursor_MacroExpansion && GetSpelling(Cursor.Spelling) is
+                    "AGENT_CONSTRUCTOR" or "AGENT_FUNCTION" or "AGENT_CLASS" or "AGENT_STRUCT" or "AGENT_ENUM" or
+                    "AGENT_PROPERTY" or "AGENT_GENERATED_BODY")
+                {
+                    Markers.Add(Cursor);
+                }
+
+                if (Cursor.Kind is CXCursor_FunctionDecl or CXCursor_ClassDecl or CXCursor_EnumDecl or CXCursor_StructDecl)
+                {
+                    Declarations[GetOffset(Cursor.Extent.Start)] = Cursor;
+                }
+
+                return Cursor.Kind is CXCursor_Namespace or CXCursor_StructDecl or CXCursor_ClassDecl ? CXChildVisit_Recurse : CXChildVisit_Continue;
+            }, default);
+
+            if (Body != null && (Includes.Count == 0 ||
+                !Body.Replace('\\', '/').EndsWith("/" + Includes[^1], StringComparison.Ordinal)))
+            {
+                return Error<List<FCommand>>($"{Header}: expected {Body} as the last include");
+            }
+
+            var Source = File.ReadAllBytes(Header);
+            var Commands = new List<FCommand>();
+            foreach (var Marker in Markers)
+            {
+                Marker.Location.GetFileLocation(out _, out uint Line, out _, out uint Start);
+                uint End = GetOffset(Marker.Extent.End);
+                string Origin = $"{Header}:{Line}";
+                string Annotation = GetSpelling(Marker.Spelling);
+                string Macro = Encoding.UTF8.GetString(Source.AsSpan((int)Start, (int)(End - Start)));
+                string Content = Macro[(Macro.IndexOf('(') + 1)..^1].Trim();
+                if (Annotation != "AGENT_FUNCTION" && Content.Length > 0 &&
+                    !(Annotation == "AGENT_PROPERTY" && Content == "ReadOnly"))
+                {
+                    return Error<List<FCommand>>($"{Origin}: invalid {Annotation} option '{Content}'");
+                }
+                if (Annotation is "AGENT_ENUM" or "AGENT_CLASS" or "AGENT_STRUCT")
+                {
+                    if (!Declarations.TryGetValue(GetDeclarationOffset(Marker, Source, Expansions, Declarations.Keys), out var NativeType))
+                    {
+                        return Error<List<FCommand>>($"{Origin}: missing type after {Annotation}");
+                    }
+
+                    var Info = ReadType(NativeType, Annotation, Markers, Source, Origin, Body != null, Expansions);
+                    if (Info == null)
+                    {
+                        return null;
+                    }
+
+                    Types.Add(Info);
+                    continue;
+                }
+                if (Annotation != "AGENT_FUNCTION")
+                {
+                    continue;
+                }
+
+                if (Content.Length == 0)
+                {
+                    continue;
+                }
+                var Options = Content.Split(',').Select(Value => Value.Trim()).ToArray();
+                if (Options.Count(Value => Value == "CLIImport") != 1)
+                {
+                    return Error<List<FCommand>>($"{Origin}: invalid AGENT_FUNCTION options '{Content}'");
+                }
+
+                var Values = new Dictionary<string, string>();
+                foreach (string Option in Options.Where(Value => Value != "CLIImport"))
+                {
+                    var Match = Regex.Match(Option, """^(CLICategory|CLIName)\s*=\s*"([a-z][a-z0-9-]*)"$""");
+                    if (!Match.Success || !Values.TryAdd(Match.Groups[1].Value, Match.Groups[2].Value))
+                    {
+                        return Error<List<FCommand>>($"{Origin}: invalid CLI option {Option}");
+                    }
+                }
+                if (!Values.TryGetValue("CLICategory", out var Category) || Category == "commands" ||
+                    !Values.TryGetValue("CLIName", out var Name))
+                {
+                    return Error<List<FCommand>>($"{Origin}: expected CLIName and non-reserved CLICategory");
+                }
+
+                End = GetDeclarationOffset(Marker, Source, Expansions, Declarations.Keys);
+                if (!Declarations.TryGetValue(End, out var Function) || Function.Kind != CXCursor_FunctionDecl || clang.Cursor_isVariadic(Function) != 0)
+                {
+                    return Error<List<FCommand>>($"{Origin}: expected a non-variadic free function after AGENT_FUNCTION");
+                }
+
+                var Parameters = new List<string>();
+                var Objects = new List<string?>();
+                var NativeParameters = new List<string>();
+                for (uint Index = 0; Index < clang.Cursor_getNumArguments(Function); ++Index)
+                {
+                    var Argument = clang.Cursor_getArgument(Function, Index);
+                    string Parameter = GetSpelling(Argument.Spelling);
+                    string NativeType = Canonical(clang.getCursorType(Argument));
+                    // 指针参数只支持记录类型，实际对象由宿主的 ObjectResolver 特化提供。
+                    var ArgumentType = clang.getCursorType(Argument);
+                    string? ObjectType = null;
+                    if (ArgumentType.kind == CXTypeKind.CXType_Pointer)
+                    {
+                        var Pointee = clang.getCanonicalType(clang.getPointeeType(ArgumentType));
+                        if (Pointee.kind == CXTypeKind.CXType_Record)
+                        {
+                            ObjectType = GetSpelling(Pointee.Spelling);
+                        }
+                    }
+                    Objects.Add(ObjectType);
+                    if (Parameter.Length == 0 || ObjectType == null && NativeType is not ("std::string" or "const std::string &"))
+                    {
+                        return Error<List<FCommand>>($"{Origin}: unsupported parameter '{NativeType} {Parameter}', expected named std::string or const std::string&");
+                    }
+
+                    Parameters.Add(Parameter);
+                    NativeParameters.Add(ObjectType == null ? NativeType : ObjectType + "*");
+                }
+                string Result = Canonical(clang.getCursorResultType(Function));
+                if (Result is not ("void" or "std::string" or "std::expected<std::string, std::string>" or "std::expected<void, std::string>"))
+                {
+                    return Error<List<FCommand>>($"{Origin}: unsupported return type {Result}");
+                }
+
+                var Qualified = GetQualifiedName(Function, Origin);
+                if (Qualified == null)
+                {
+                    return null;
+                }
+
+                Commands.Add(new(Category, Name, Qualified,
+                    GetDocumentation(Encoding.UTF8.GetString(Source, 0, (int)Start)), Parameters.ToArray(),
+                    Origin, Result is "void" or "std::expected<void, std::string>", Objects.ToArray(), NativeParameters.ToArray(), Result));
+            }
+            return Commands;
+        }
+    }
+}
