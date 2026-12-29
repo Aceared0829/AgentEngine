@@ -1,12 +1,19 @@
 #pragma once
 
 #include <AgentEngine/Reflection/Types.h>
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <limits>
 #include <ostream>
 #include <typeindex>
 #include <map>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace AgentEngine
@@ -33,11 +40,17 @@ namespace AgentEngine
     template<class T>
     struct ObjectResolver;
 
+    /** 命令的机器可读值类型。枚举对外仍使用字符串名称。 */
+    enum class ValueType { String, Boolean, Integer, Number, Enum, Object };
+
+    enum class CommandErrorKind { Business, InvalidValue, ObjectNotFound };
+
     /** 参数解析错误带有选项名，业务错误提供可显示的失败原因。 */
     struct CommandError
     {
         std::string Flag;
         std::string Message;
+        CommandErrorKind Kind = CommandErrorKind::Business;
     };
 
     using InvocationResult = std::expected<std::string, CommandError>;
@@ -53,12 +66,95 @@ namespace AgentEngine
             return std::move(*Result);
     }
 
+    template<class T, class Formatter>
+    InvocationResult AdaptResult(std::expected<T, std::string> Result, Formatter Format)
+    {
+        if (!Result)
+            return std::unexpected(CommandError{{}, std::move(Result.error())});
+        if constexpr (std::is_void_v<T>)
+            return std::string{};
+        else
+            return Format(*Result);
+    }
+
+    namespace Detail
+    {
+        inline CommandError InvalidValue(std::string_view Flag, std::string_view Message)
+        {
+            return {std::string(Flag), std::string(Message), CommandErrorKind::InvalidValue};
+        }
+
+        template<std::integral T>
+        std::expected<T, CommandError> ParseInteger(std::string_view Text, std::string_view Flag)
+        {
+            T Value{};
+            const auto* Begin = Text.data();
+            const auto* End = Begin + Text.size();
+            const auto [Ptr, Error] = std::from_chars(Begin, End, Value, 10);
+            if (Error != std::errc{} || Ptr != End)
+                return std::unexpected(InvalidValue(Flag, "Invalid integer value"));
+            return Value;
+        }
+
+        template<std::floating_point T>
+        std::expected<T, CommandError> ParseNumber(std::string_view Text, std::string_view Flag)
+        {
+            T Value{};
+            const auto* Begin = Text.data();
+            const auto* End = Begin + Text.size();
+            const auto [Ptr, Error] = std::from_chars(Begin, End, Value, std::chars_format::general);
+            if (Error != std::errc{} || Ptr != End || !std::isfinite(Value))
+                return std::unexpected(InvalidValue(Flag, "Invalid number value"));
+            return Value;
+        }
+
+        inline std::expected<bool, CommandError> ParseBoolean(std::string_view Text, std::string_view Flag)
+        {
+            if (Text == "true")
+                return true;
+            if (Text == "false")
+                return false;
+            return std::unexpected(InvalidValue(Flag, "Invalid boolean value"));
+        }
+
+        template<class T, std::size_t N>
+        std::expected<T, CommandError> ParseEnum(std::string_view Text, std::string_view Flag,
+                                                 const std::array<std::pair<std::string_view, T>, N>& Values)
+        {
+            for (const auto& [Name, Value] : Values)
+                if (Name == Text)
+                    return Value;
+            return std::unexpected(InvalidValue(Flag, "Invalid enum value"));
+        }
+
+        template<std::integral T>
+        std::string FormatInteger(T Value)
+        {
+            std::array<char, 64> Buffer{};
+            const auto [End, Error] = std::to_chars(Buffer.data(), Buffer.data() + Buffer.size(), Value);
+            return Error == std::errc{} ? std::string(Buffer.data(), End) : "null";
+        }
+
+        template<std::floating_point T>
+        std::string FormatNumber(T Value)
+        {
+            if (!std::isfinite(Value))
+                return "null";
+            std::array<char, 128> Buffer{};
+            const auto [End, Error] = std::to_chars(Buffer.data(), Buffer.data() + Buffer.size(), Value,
+                                                    std::chars_format::general, std::numeric_limits<T>::max_digits10);
+            return Error == std::errc{} ? std::string(Buffer.data(), End) : "null";
+        }
+    }
+
     /** 命令参数。Flag 面向命令行，Name 对应原生形参，Format 可指定资源 ID 等输入格式。 */
     struct Parameter
     {
         std::string Flag;
         std::string Name;
         std::string Format{};
+        ValueType Type = ValueType::String;
+        std::vector<std::string> EnumValues{};
     };
 
     /** 单条命令的生成描述。Category 与 Name 组成唯一键，Function 和 Origin 用于定位原生声明。 */
@@ -74,6 +170,8 @@ namespace AgentEngine
         bool ReturnsVoid;
         /** 生成的适配入口按原生声明顺序接收参数。ReturnsVoid 为真时忽略返回字符串。 */
         InvocationResult (*Invoke)(const CommandContext&, std::span<const std::string>);
+        ValueType ResultType = ValueType::String;
+        std::vector<std::string> ResultEnumValues{};
     };
 
     /** 每个宿主创建自己的注册表，启动时完成模块注册，随后用于列举、查询和执行。 */

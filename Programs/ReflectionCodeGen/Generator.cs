@@ -13,6 +13,54 @@ namespace AgentEngine.ReflectionCodeGen
         private static string MakeFlag(string Name) =>
             "--" + Regex.Replace(Name, "([a-z0-9])([A-Z])", "$1-$2").ToLowerInvariant();
 
+        private static string CppValueType(FValueKind Kind) => Kind switch
+        {
+            FValueKind.Boolean => "AgentEngine::ValueType::Boolean",
+            FValueKind.Integer => "AgentEngine::ValueType::Integer",
+            FValueKind.Number => "AgentEngine::ValueType::Number",
+            FValueKind.Enum => "AgentEngine::ValueType::Enum",
+            FValueKind.Object => "AgentEngine::ValueType::Object",
+            _ => "AgentEngine::ValueType::String"
+        };
+
+        private static string ValueTypeName(string NativeType)
+        {
+            string Result = NativeType.Trim();
+            if (Result.StartsWith("const ", StringComparison.Ordinal))
+                Result = Result[6..].TrimStart();
+            if (Result.EndsWith('&'))
+                Result = Result[..^1].TrimEnd();
+            return Result;
+        }
+
+        private static string CppStringList(IEnumerable<string> Values) =>
+            "{" + string.Join(", ", Values.Select(MakeLiteral)) + "}";
+
+        private static string CppEnumValues(string NativeType, IEnumerable<string> Values)
+        {
+            string Type = "::" + ValueTypeName(NativeType);
+            var Items = Values.Select(Name => $"{{{MakeLiteral(Name)}, {Type}::{Name}}}");
+            return $"std::array<std::pair<std::string_view, {Type}>, {Values.Count()}>{{{{{string.Join(", ", Items)}}}}}";
+        }
+
+        private static string ResultFormatter(FResult Result)
+        {
+            if (Result.bReturnsVoid || Result.Kind == FValueKind.String)
+                return "";
+            if (Result.Kind is FValueKind.Integer or FValueKind.Number)
+            {
+                string Function = Result.Kind == FValueKind.Integer ? "FormatInteger" : "FormatNumber";
+                return $", [](auto Value) {{ return AgentEngine::Detail::{Function}(Value); }}";
+            }
+            if (Result.Kind == FValueKind.Boolean)
+                return ", [](bool Value) { return Value ? \"true\" : \"false\"; }";
+            string Type = "::" + ValueTypeName(Result.NativeType);
+            var Cases = new StringBuilder();
+            foreach (string Name in Result.EnumValues)
+                Cases.Append($"if (Value == {Type}::{Name}) return {MakeLiteral(Name)}; ");
+            return $", [](auto Value) {{ {Cases}return \"null\"; }}";
+        }
+
         // 每个头文件独立选择文件标识，行号使同一头中的多个类型获得各自的展开内容。
         public static string GenerateBody(string Identifier, List<FReflectedType> Types)
         {
@@ -167,8 +215,10 @@ namespace AgentEngine.ReflectionCodeGen
                 CppSource.AppendLine($"        {MakeLiteral(Entry.Description)}, {MakeLiteral(Entry.Function)}, {MakeLiteral(Entry.Origin)}, {{");
                 for (int Index = 0; Index < Flags.Length; Index++)
                 {
-                    string Format = Entry.Objects[Index] is string NativeType ? $", ::AgentEngine::ObjectResolver<{NativeType}>::Format" : "";
-                    CppSource.AppendLine($"            {{{MakeLiteral(Flags[Index])}, {MakeLiteral(Entry.Parameters[Index])}{Format}}},");
+                    var Parameter = Entry.ParameterInfo[Index];
+                    // Format 是字段值而不是初始化列表，因此对象格式在此单独展开。
+                    string FormatValue = Parameter.ObjectType is string ObjectType ? $"::AgentEngine::ObjectResolver<{ObjectType}>::Format" : "\"\"";
+                    CppSource.AppendLine($"            {{{MakeLiteral(Flags[Index])}, {MakeLiteral(Entry.Parameters[Index])}, {FormatValue}, {CppValueType(Parameter.Kind)}, {CppStringList(Parameter.EnumValues)}}},");
                 }
                 CppSource.AppendLine($"        }}, {(Entry.bReturnsVoid ? "true" : "false")},");
                 CppSource.AppendLine("        [](const AgentEngine::CommandContext& Context, std::span<const std::string> Args) -> AgentEngine::InvocationResult {");
@@ -176,30 +226,57 @@ namespace AgentEngine.ReflectionCodeGen
                 var Arguments = new List<string>();
                 for (int Index = 0; Index < Flags.Length; Index++)
                 {
-                    if (Entry.Objects[Index] is string NativeType)
+                    var Parameter = Entry.ParameterInfo[Index];
+                    if (Parameter.ObjectType is string NativeType)
                     {
                         CppSource.AppendLine($"            auto* Object{Index} = ::AgentEngine::ObjectResolver<{NativeType}>::Resolve(Context, Args[{Index}]);");
-                        CppSource.AppendLine($"            if (!Object{Index}) return std::unexpected(AgentEngine::CommandError{{{MakeLiteral(Flags[Index])}, \"Unknown object identifier\"}});");
+                        CppSource.AppendLine($"            if (!Object{Index}) return std::unexpected(AgentEngine::CommandError{{{MakeLiteral(Flags[Index])}, \"Unknown object identifier\", AgentEngine::CommandErrorKind::ObjectNotFound}});");
                         Arguments.Add($"Object{Index}");
+                    }
+                    else if (Parameter.Kind == FValueKind.String)
+                    {
+                        Arguments.Add($"Args[{Index}]");
                     }
                     else
                     {
-                        Arguments.Add($"Args[{Index}]");
+                        string Parser = Parameter.Kind switch
+                        {
+                            FValueKind.Boolean => $"AgentEngine::Detail::ParseBoolean(Args[{Index}], {MakeLiteral(Flags[Index])})",
+                            FValueKind.Integer => $"AgentEngine::Detail::ParseInteger<{ValueTypeName(Parameter.NativeType)}>(Args[{Index}], {MakeLiteral(Flags[Index])})",
+                            FValueKind.Number => $"AgentEngine::Detail::ParseNumber<{ValueTypeName(Parameter.NativeType)}>(Args[{Index}], {MakeLiteral(Flags[Index])})",
+                            FValueKind.Enum => $"AgentEngine::Detail::ParseEnum(Args[{Index}], {MakeLiteral(Flags[Index])}, {CppEnumValues(Parameter.NativeType, Parameter.EnumValues)})",
+                            _ => throw new InvalidOperationException("Unsupported CLI parameter")
+                        };
+                        CppSource.AppendLine($"            auto Value{Index} = {Parser};");
+                        CppSource.AppendLine($"            if (!Value{Index}) return std::unexpected(Value{Index}.error());");
+                        Arguments.Add($"*Value{Index}");
                     }
                 }
                 // CLI 名字选择的是特定声明，即使同名函数可以接受相同的外部输入也要精确取址。
                 string ReturnType = Entry.ReturnType;
                 string Signature = $"{ReturnType} (*)({string.Join(", ", Entry.NativeParameters)})";
-                string Call = $"static_cast<{Signature}>(&::{Entry.Function})({string.Join(", ", Arguments)});";
+                string Call = $"static_cast<{Signature}>(&::{Entry.Function})({string.Join(", ", Arguments)})";
+                string Formatter = ResultFormatter(Entry.ResultInfo);
                 if (ReturnType.StartsWith("std::expected", StringComparison.Ordinal))
                 {
-                    CppSource.AppendLine($"            return AgentEngine::AdaptResult({Call[..^1]});");
+                    CppSource.AppendLine(Formatter.Length == 0
+                        ? $"            return AgentEngine::AdaptResult({Call});"
+                        : $"            return AgentEngine::AdaptResult({Call}{Formatter});");
+                }
+                else if (Entry.bReturnsVoid)
+                {
+                    CppSource.AppendLine($"            {Call};\n            return {{}};");
+                }
+                else if (Formatter.Length == 0)
+                {
+                    CppSource.AppendLine($"            return {Call};");
                 }
                 else
                 {
-                    CppSource.AppendLine(Entry.bReturnsVoid ? $"            {Call}\n            return {{}};" : $"            return {Call}");
+                    CppSource.AppendLine($"            return {Formatter[2..]}({Call});");
                 }
-                CppSource.AppendLine("        }});");
+                CppSource.AppendLine("        }, " + CppValueType(Entry.ResultInfo.Kind) + ", " +
+                                     CppStringList(Entry.ResultInfo.EnumValues) + "});");
             }
             return CppSource.AppendLine("    return Registry.Add(Entries);\n}").ToString();
         }

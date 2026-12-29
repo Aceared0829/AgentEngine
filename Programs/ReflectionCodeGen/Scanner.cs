@@ -7,6 +7,13 @@ using static ClangSharp.Interop.CXTranslationUnit_Flags;
 
 namespace AgentEngine.ReflectionCodeGen
 {
+    internal enum FValueKind { String, Boolean, Integer, Number, Enum, Object }
+
+    internal sealed record FParameter(string Name, string NativeType, string? ObjectType,
+                                      FValueKind Kind, string[] EnumValues);
+
+    internal sealed record FResult(string NativeType, FValueKind Kind, string[] EnumValues, bool bReturnsVoid);
+
     /// <summary>描述 CLI 命令的来源、参数顺序、原生对象类型和返回约定。</summary>
     internal sealed record FCommand(
         string Category,
@@ -18,7 +25,9 @@ namespace AgentEngine.ReflectionCodeGen
         [property: System.Text.Json.Serialization.JsonPropertyName("ReturnsVoid")] bool bReturnsVoid,
         string?[] Objects,
         [property: System.Text.Json.Serialization.JsonIgnore] string[] NativeParameters,
-        [property: System.Text.Json.Serialization.JsonIgnore] string ReturnType);
+        [property: System.Text.Json.Serialization.JsonIgnore] string ReturnType,
+        [property: System.Text.Json.Serialization.JsonIgnore] FParameter[] ParameterInfo,
+        [property: System.Text.Json.Serialization.JsonIgnore] FResult ResultInfo);
 
     /// <summary>从入口头文件提取显式标记的反射声明，按源码位置关联预处理记录与语法树。</summary>
     internal static partial class Scanner
@@ -71,6 +80,54 @@ namespace AgentEngine.ReflectionCodeGen
             var Name = GetSpelling(clang.getCanonicalType(Native).Spelling);
             Name = Regex.Replace(Name, @"std::(__1|__cxx11)::", "std::");
             return Regex.Replace(Name, @"std::basic_string<char(?:, std::char_traits<char>, std::allocator<char>)?>", "std::string");
+        }
+
+        private static string StripValueQualifications(string Name)
+        {
+            Name = Name.Trim();
+            if (Name.StartsWith("const ", StringComparison.Ordinal))
+                Name = Name[6..].TrimStart();
+            if (Name.EndsWith('&'))
+                Name = Name[..^1].TrimEnd();
+            return Name;
+        }
+
+        /// <summary>将 CLI 支持的标量和枚举映射到稳定的机器类型，并保留枚举名称。</summary>
+        private static unsafe bool ClassifyValue(CXType Native, string Origin, out FValueKind Kind, out string[] EnumValues)
+        {
+            EnumValues = [];
+            var CanonicalType = clang.getCanonicalType(Native);
+            string Name = StripValueQualifications(Canonical(CanonicalType));
+            Kind = Name == "std::string" ? FValueKind.String : CanonicalType.kind switch
+            {
+                CXTypeKind.CXType_Bool => FValueKind.Boolean,
+                CXTypeKind.CXType_Char_S or CXTypeKind.CXType_Char_U or CXTypeKind.CXType_SChar or
+                    CXTypeKind.CXType_UChar or CXTypeKind.CXType_Short or CXTypeKind.CXType_UShort or
+                    CXTypeKind.CXType_Int or CXTypeKind.CXType_UInt or CXTypeKind.CXType_Long or
+                    CXTypeKind.CXType_ULong or CXTypeKind.CXType_LongLong or CXTypeKind.CXType_ULongLong or
+                    CXTypeKind.CXType_WChar => FValueKind.Integer,
+                CXTypeKind.CXType_Float or CXTypeKind.CXType_Double or CXTypeKind.CXType_LongDouble => FValueKind.Number,
+                CXTypeKind.CXType_Enum => FValueKind.Enum,
+                _ => FValueKind.Object
+            };
+            if (Kind != FValueKind.Enum)
+                return Kind != FValueKind.Object;
+
+            var Declaration = clang.getTypeDeclaration(CanonicalType);
+            var Values = new List<string>();
+            Declaration.VisitChildren((Child, _, _) =>
+            {
+                if (Child.Kind == CXCursor_EnumConstantDecl)
+                    Values.Add(GetSpelling(Child.Spelling));
+                return CXChildVisit_Continue;
+            }, default);
+            if (Values.Count == 0)
+            {
+                Console.Error.WriteLine($"AgentHeaderTool: {Origin}: enum {Name} has no visible values");
+                return false;
+            }
+            EnumValues = Values.ToArray();
+            return true;
         }
 
         private static string? GetQualifiedName(CXCursor Function, string Origin)
@@ -236,6 +293,7 @@ namespace AgentEngine.ReflectionCodeGen
                 var Parameters = new List<string>();
                 var Objects = new List<string?>();
                 var NativeParameters = new List<string>();
+                var ParameterInfo = new List<FParameter>();
                 for (uint Index = 0; Index < clang.Cursor_getNumArguments(Function); ++Index)
                 {
                     var Argument = clang.Cursor_getArgument(Function, Index);
@@ -253,18 +311,50 @@ namespace AgentEngine.ReflectionCodeGen
                         }
                     }
                     Objects.Add(ObjectType);
-                    if (Parameter.Length == 0 || ObjectType == null && NativeType is not ("std::string" or "const std::string &"))
-                    {
-                        return Error<List<FCommand>>($"{Origin}: unsupported parameter '{NativeType} {Parameter}', expected named std::string or const std::string&");
-                    }
+                    FValueKind Kind = FValueKind.Object;
+                    string[] EnumValues = [];
+                    if (ObjectType == null && !ClassifyValue(ArgumentType, Origin, out Kind, out EnumValues))
+                        return Error<List<FCommand>>($"{Origin}: unsupported parameter '{NativeType} {Parameter}', expected a string, scalar, enum or object pointer");
+                    if (Parameter.Length == 0)
+                        return Error<List<FCommand>>($"{Origin}: unnamed parameter is not supported");
+                    Kind = ObjectType != null ? FValueKind.Object : Kind;
 
                     Parameters.Add(Parameter);
                     NativeParameters.Add(ObjectType == null ? NativeType : ObjectType + "*");
+                    ParameterInfo.Add(new(Parameter, NativeType, ObjectType, Kind, EnumValues));
                 }
                 string Result = Canonical(clang.getCursorResultType(Function));
-                if (Result is not ("void" or "std::string" or "std::expected<std::string, std::string>" or "std::expected<void, std::string>"))
+                bool bReturnsVoid = Result == "void";
+                string ResultValue = Result;
+                var Expected = Regex.Match(Result, @"^std::expected<(.*), std::string>$");
+                if (Expected.Success)
                 {
-                    return Error<List<FCommand>>($"{Origin}: unsupported return type {Result}");
+                    ResultValue = Expected.Groups[1].Value;
+                    bReturnsVoid = ResultValue == "void";
+                }
+                FValueKind ResultKind = FValueKind.String;
+                string[] ResultEnumValues = [];
+                if (!bReturnsVoid && !ClassifyValue(clang.getCursorResultType(Function), Origin, out ResultKind, out ResultEnumValues))
+                {
+                    ResultKind = ResultValue switch
+                    {
+                        "std::string" => FValueKind.String,
+                        "bool" => FValueKind.Boolean,
+                        "float" or "double" or "long double" => FValueKind.Number,
+                        "char" or "signed char" or "unsigned char" or "short" or "unsigned short" or
+                            "int" or "unsigned" or "long" or "unsigned long" or "long long" or
+                            "unsigned long long" or "wchar_t" => FValueKind.Integer,
+                        _ => FValueKind.Object
+                    };
+                    if (ResultKind == FValueKind.Object)
+                    {
+                        CXCursor? EnumDeclaration = Declarations.Values.FirstOrDefault(Cursor => Cursor.Kind == CXCursor_EnumDecl &&
+                            GetQualifiedName(Cursor, Origin) == ResultValue);
+                        if (EnumDeclaration is { } Declaration)
+                            ClassifyValue(clang.getCursorType(Declaration), Origin, out ResultKind, out ResultEnumValues);
+                    }
+                    if (ResultKind == FValueKind.Object)
+                        return Error<List<FCommand>>($"{Origin}: unsupported return value type {ResultValue}");
                 }
 
                 var Qualified = GetQualifiedName(Function, Origin);
@@ -275,7 +365,8 @@ namespace AgentEngine.ReflectionCodeGen
 
                 Commands.Add(new(Category, Name, Qualified,
                     GetDocumentation(Encoding.UTF8.GetString(Source, 0, (int)Start)), Parameters.ToArray(),
-                    Origin, Result is "void" or "std::expected<void, std::string>", Objects.ToArray(), NativeParameters.ToArray(), Result));
+                    Origin, bReturnsVoid, Objects.ToArray(), NativeParameters.ToArray(), Result,
+                    ParameterInfo.ToArray(), new FResult(ResultValue, ResultKind, ResultEnumValues, bReturnsVoid)));
             }
             return Commands;
         }

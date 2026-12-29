@@ -33,6 +33,33 @@ namespace
         return R"({"category":)" + Quote(Entry.Category) + R"(,"name":)" + Quote(Entry.Name);
     }
 
+    const char* TypeName(AgentEngine::ValueType Type)
+    {
+        using enum AgentEngine::ValueType;
+        switch (Type)
+        {
+            case Boolean: return "boolean";
+            case Integer: return "integer";
+            case Number: return "number";
+            case Enum:
+            case Object:
+            case String: return "string";
+        }
+        return "string";
+    }
+
+    std::string EnumList(const std::vector<std::string>& Values)
+    {
+        std::string Result = "[";
+        for (const auto& Value : Values)
+        {
+            if (Result.size() > 1)
+                Result += ',';
+            Result += Quote(Value);
+        }
+        return Result + "]";
+    }
+
     std::string Help(const AgentEngine::Command &Entry)
     {
         auto Result =
@@ -42,12 +69,17 @@ namespace
             if (Result.back() != '[')
                 Result += ',';
             Result += R"({"flag":)" + Quote(Param.Flag) + R"(,"parameter":)" + Quote(Param.Name) +
-                      R"(,"type":"string","required":true)";
+                      R"(,"type":)" + Quote(TypeName(Param.Type)) + R"(,"required":true)";
             if (!Param.Format.empty())
                 Result += R"(,"format":)" + Quote(Param.Format);
+            if (Param.Type == AgentEngine::ValueType::Enum)
+                Result += R"(,"enum":)" + EnumList(Param.EnumValues);
             Result += '}';
         }
-        return Result + R"(],"resultSchema":{"type":)" + Quote(Entry.ReturnsVoid ? "null" : "string") + "}}";
+        Result += R"(],"resultSchema":{"type":)" + Quote(Entry.ReturnsVoid ? "null" : TypeName(Entry.ResultType));
+        if (!Entry.ReturnsVoid && Entry.ResultType == AgentEngine::ValueType::Enum)
+            Result += R"(,"enum":)" + EnumList(Entry.ResultEnumValues);
+        return Result + "}}";
     }
 } // namespace
 
@@ -105,9 +137,17 @@ namespace AgentEngine
                 Err << Message << " " << Parameter << '\n';
             return Exit;
         };
-        auto Success = [&](const std::string &Output) {
+        auto Success = [&](const std::string &Output, AgentEngine::ValueType Type = AgentEngine::ValueType::String,
+                           bool ReturnsVoid = false, bool Encoded = false) {
             if (Json)
-                Out << R"({"schemaVersion":1,"ok":true,"result":)" << Output << "}\n";
+            {
+                std::string JsonOutput = Output;
+                if (ReturnsVoid)
+                    JsonOutput = "null";
+                else if (!Encoded && (Type == AgentEngine::ValueType::String || Type == AgentEngine::ValueType::Enum))
+                    JsonOutput = Quote(Output);
+                Out << R"({"schemaVersion":1,"ok":true,"result":)" << JsonOutput << "}\n";
+            }
             else
                 Out << Output << '\n';
             return 0;
@@ -139,7 +179,7 @@ namespace AgentEngine
                     Output += Entry.Category + " " + Entry.Name + "  " + Summary;
                 }
             }
-            return Success(Json ? Output + "]" : Output);
+            return Success(Json ? Output + "]" : Output, AgentEngine::ValueType::String, false, Json);
         }
 
         const bool ShowHelp = Args[0] == "commands";
@@ -156,11 +196,11 @@ namespace AgentEngine
         if (ShowHelp)
         {
             if (Json)
-                return Success(Help(Entry));
+                return Success(Help(Entry), AgentEngine::ValueType::String, false, true);
             auto Usage = Entry.Category + " " + Entry.Name;
             for (const auto &Param : Entry.Parameters)
                 Usage += " " + Param.Flag + " <string>";
-            return Success(Usage + "\n" + Entry.Description);
+            return Success(Usage + "\n" + Entry.Description, AgentEngine::ValueType::String, false, true);
         }
 
         std::vector<std::string> Values(Entry.Parameters.size());
@@ -185,12 +225,12 @@ namespace AgentEngine
         auto Result = Entry.Invoke(Context, Values);
         if (!Result)
         {
-            if (Result.error().Flag.empty())
-                return Fail(5, "COMMAND_FAILED", Result.error().Message);
-            return Fail(4, "OBJECT_NOT_FOUND", Result.error().Message, Result.error().Flag);
+            if (Result.error().Kind == AgentEngine::CommandErrorKind::InvalidValue)
+                return Fail(4, "INVALID_VALUE", Result.error().Message, Result.error().Flag);
+            if (Result.error().Kind == AgentEngine::CommandErrorKind::ObjectNotFound)
+                return Fail(4, "OBJECT_NOT_FOUND", Result.error().Message, Result.error().Flag);
+            return Fail(5, "COMMAND_FAILED", Result.error().Message);
         }
-        if (Json)
-            return Success(Entry.ReturnsVoid ? "null" : Quote(*Result));
-        return Success(*Result);
+        return Success(*Result, Entry.ResultType, Entry.ReturnsVoid);
     }
 }
