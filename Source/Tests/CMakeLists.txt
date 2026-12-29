@@ -18,6 +18,12 @@ if(TARGET AgentHeaderTool)
     target_link_libraries(AgentTypeTests PRIVATE AgentEngine::AgentEngine)
     agent_enable_reflection(AgentTypeTests BODY_HEADERS Reflection/Types.h)
     add_test(NAME AgentEngine.Types COMMAND AgentTypeTests)
+
+    add_test(NAME AgentEngine.BuildScenarios COMMAND "${CMAKE_COMMAND}"
+        "-DAGENT_SOURCE_DIR=${PROJECT_SOURCE_DIR}" "-DHOST_TOOL=${AGENT_HEADER_TOOL}"
+        "-DTOOL_RUNNER=${AGENT_TOOL_RUNNER}" "-DRESOURCE=${AGENT_CLANG_RESOURCE_DIR}"
+        "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/BuildScenarios/$<CONFIG>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/Build/Scenarios.cmake")
 endif()
 
 if(TARGET AgentHeaderTool)

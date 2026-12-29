@@ -3,6 +3,7 @@ execute_process(COMMAND "${CLANG_EXECUTABLE}" -print-resource-dir
     OUTPUT_VARIABLE resource_dir OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
 
 # 预编译的构建机程序可用于交叉构建和离线构建，不触发 NuGet 还原。
+set(AGENT_HOST_TOOL_RUNNER "" CACHE STRING "Optional launcher for a prebuilt AgentHeaderTool (for example dotnet)")
 set(AGENT_CLANG_RESOURCE_DIR "${resource_dir}" PARENT_SCOPE)
 if(AGENT_HOST_TOOL)
     if(NOT EXISTS "${AGENT_HOST_TOOL}")
@@ -10,7 +11,7 @@ if(AGENT_HOST_TOOL)
     endif()
     add_custom_target(AgentHeaderTool DEPENDS "${AGENT_HOST_TOOL}")
     set(AGENT_HEADER_TOOL "${AGENT_HOST_TOOL}" PARENT_SCOPE)
-    set(AGENT_TOOL_RUNNER "" PARENT_SCOPE)
+    set(AGENT_TOOL_RUNNER "${AGENT_HOST_TOOL_RUNNER}" PARENT_SCOPE)
     return()
 endif()
 find_program(DOTNET_EXECUTABLE dotnet REQUIRED)
