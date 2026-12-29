@@ -13,7 +13,8 @@ namespace AgentEngine.ReflectionCodeGen
     internal enum FValueKind { String, Boolean, Integer, Number, Enum, Object }
 
     internal sealed record FParameter(string Name, string NativeType, string? ObjectType,
-                                      FValueKind Kind, string[] EnumValues, string? DefaultValue = null);
+                                      FValueKind Kind, string[] EnumValues, string? DefaultValue = null,
+                                      CXTypeKind NativeKind = default, int TypeSize = 0);
 
     internal sealed record FResult(string NativeType, FValueKind Kind, string[] EnumValues, bool bReturnsVoid);
 
@@ -136,6 +137,12 @@ namespace AgentEngine.ReflectionCodeGen
             return Options.ToArray();
         }
 
+        private static bool HasNonZeroMantissa(string Value)
+        {
+            string Mantissa = Value.Split('e', 'E')[0];
+            return Mantissa.Any(Character => Character is >= '1' and <= '9');
+        }
+
         private static bool ValidDefault(FParameter Parameter, string Value)
         {
             switch (Parameter.Kind)
@@ -146,30 +153,29 @@ namespace AgentEngine.ReflectionCodeGen
                 case FValueKind.Boolean:
                     return Value is "true" or "false";
                 case FValueKind.Number:
+                    if (Value.StartsWith('+') || Value != Value.Trim())
+                        return false;
+                    if (StripValueQualifications(Parameter.NativeType) == "float")
+                        return float.TryParse(Value, NumberStyles.Float, CultureInfo.InvariantCulture, out float Single) &&
+                               float.IsFinite(Single) && (Single != 0 || !HasNonZeroMantissa(Value));
+                    // long double 默认值目前按 double 的安全子集校验，避免生成运行期无法解析的值。
                     return double.TryParse(Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double Number) &&
-                           double.IsFinite(Number);
+                           double.IsFinite(Number) && (Number != 0 || !HasNonZeroMantissa(Value));
                 case FValueKind.Enum:
                     return Parameter.EnumValues.Contains(Value, StringComparer.Ordinal);
                 case FValueKind.Integer:
-                    if (!BigInteger.TryParse(Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var Integer))
+                    if (Value.StartsWith('+') ||
+                        !BigInteger.TryParse(Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var Integer))
                         return false;
-                    string Type = StripValueQualifications(Parameter.NativeType);
-                    var Range = Type switch
-                    {
-                        "signed char" or "char" => (BigInteger.Parse("-128"), BigInteger.Parse("127")),
-                        "unsigned char" => (BigInteger.Zero, BigInteger.Parse("255")),
-                        "short" => (BigInteger.Parse(short.MinValue.ToString()), BigInteger.Parse(short.MaxValue.ToString())),
-                        "unsigned short" => (BigInteger.Zero, BigInteger.Parse(ushort.MaxValue.ToString())),
-                        "int" => (BigInteger.Parse(int.MinValue.ToString()), BigInteger.Parse(int.MaxValue.ToString())),
-                        "unsigned" or "unsigned int" => (BigInteger.Zero, BigInteger.Parse(uint.MaxValue.ToString())),
-                        "long" => (BigInteger.Parse(long.MinValue.ToString()), BigInteger.Parse(long.MaxValue.ToString())),
-                        "unsigned long" => (BigInteger.Zero, BigInteger.Parse(ulong.MaxValue.ToString())),
-                        "long long" => (BigInteger.Parse(long.MinValue.ToString()), BigInteger.Parse(long.MaxValue.ToString())),
-                        "unsigned long long" => (BigInteger.Zero, BigInteger.Parse(ulong.MaxValue.ToString())),
-                        "wchar_t" => (BigInteger.Zero, BigInteger.Parse("65535")),
-                        _ => (BigInteger.Parse(int.MinValue.ToString()), BigInteger.Parse(int.MaxValue.ToString()))
-                    };
-                    return Integer >= Range.Item1 && Integer <= Range.Item2;
+                    bool bUnsigned = Parameter.NativeKind is CXTypeKind.CXType_UChar or CXTypeKind.CXType_UShort or
+                        CXTypeKind.CXType_UInt or CXTypeKind.CXType_ULong or CXTypeKind.CXType_ULongLong or
+                        CXTypeKind.CXType_Char_U || (Parameter.NativeKind == CXTypeKind.CXType_WChar && Parameter.TypeSize == 2);
+                    int Bits = Parameter.TypeSize * 8;
+                    if (Bits <= 0)
+                        return false;
+                    BigInteger Maximum = bUnsigned ? (BigInteger.One << Bits) - 1 : (BigInteger.One << (Bits - 1)) - 1;
+                    BigInteger Minimum = bUnsigned ? BigInteger.Zero : -(BigInteger.One << (Bits - 1));
+                    return Integer >= Minimum && Integer <= Maximum;
             }
             return false;
         }
@@ -402,6 +408,8 @@ namespace AgentEngine.ReflectionCodeGen
                         return Error<List<FCommand>>($"{Origin}: expected a non-variadic member method after AGENT_FUNCTION");
                     if (clang.Type_getCXXRefQualifier(clang.getCursorType(Function)) == CXRefQualifierKind.CXRefQualifier_RValue)
                         return Error<List<FCommand>>($"{Origin}: rvalue-qualified CLI method requires ownership transfer");
+                    if (GetSpelling(clang.getCursorType(Function).Spelling).Contains("volatile", StringComparison.Ordinal))
+                        return Error<List<FCommand>>($"{Origin}: volatile-qualified CLI method is not supported");
                 }
                 else
                 {
@@ -417,6 +425,10 @@ namespace AgentEngine.ReflectionCodeGen
                     return null;
                 string? OwnerType = EnclosingType == null ? null : Qualified[..^(GetSpelling(Function.Spelling).Length + 2)];
                 bool bInstance = EnclosingType != null && clang.CXXMethod_isStatic(Function) == 0;
+                if (EnclosingType != null && !Types.Any(Type => Type.Name == OwnerType))
+                    return Error<List<FCommand>>($"{Origin}: CLI member method requires AGENT_CLASS or AGENT_STRUCT on {OwnerType}");
+                if (EnclosingType != null && !bInstance && Receiver != null)
+                    return Error<List<FCommand>>($"{Origin}: CLIReceiver is only valid for instance methods");
                 string? HelperName = EnclosingType == null ? null : $"CallCLI{Commands.Count}";
                 string? PointerType = EnclosingType == null ? null : GetMethodPointerType(Function, OwnerType!);
 
@@ -451,7 +463,9 @@ namespace AgentEngine.ReflectionCodeGen
 
                     Parameters.Add(Parameter);
                     NativeParameters.Add(ObjectType == null ? NativeType : ObjectType + "*");
-                    ParameterInfo.Add(new(Parameter, NativeType, ObjectType, Kind, EnumValues));
+                    var CanonicalParameter = clang.getCanonicalType(ArgumentType);
+                    ParameterInfo.Add(new(Parameter, NativeType, ObjectType, Kind, EnumValues, null,
+                        CanonicalParameter.kind, (int)clang.Type_getSizeOf(CanonicalParameter)));
                 }
                 if (bInstance)
                 {

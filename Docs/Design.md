@@ -35,13 +35,13 @@ AgentEngine/
 
 ## 声明式反射与 CLI 导出
 
-构建期扫描、宏与多行注释的关联，以及 CLI 查询表生成的详细草案见 [Reflection 层设计](SystemDesign/Reflection.md)。
+构建期扫描、宏选项与多行注释的关联，以及 CLI 查询表和生成代码的当前实现见 [Reflection 层设计](SystemDesign/Reflection.md)。
 
 主要声明标记为 `AGENT_ENUM`、`AGENT_STRUCT`、`AGENT_CLASS`、`AGENT_PROPERTY` 和 `AGENT_FUNCTION`，分别对应枚举、结构体、类、变量或字段、函数或方法。[基础反射宏](SystemDesign/Reflection.md#基础反射宏) 中列出了放置位置和生成的信息。
 
 反射系统参考 Unreal Engine 的开发方式。开发者在 C++ 声明附近使用标记表达反射和导出意图。构建过程收集声明与元数据，生成可随程序编译链接的注册信息。运行时可按名称查询元数据，并通过相应的适配入口调用已导出的功能。
 
-以资源导入为例，开发者可以在函数旁声明 CLI 分类、命令名和说明。以下是讨论中的写法，宏参数和注释格式仍待确定。
+以资源导入为例，开发者可以在函数旁声明 CLI 分类、命令名、接收者和默认值。当前写法如下。
 
 ```cpp
 /**
@@ -51,13 +51,14 @@ AgentEngine/
  * @param Asset 要导入的资源。
  * @param To 导入的目标位置。
  */
-AGENT_FUNCTION(CLIImport, CLICategory="asset", CLIName="import")
+AGENT_FUNCTION(CLIImport, CLICategory="asset", CLIName="import",
+               CLIDefault(To="Project Assets/Imported"))
 void ImportAssetTo(AAsset* Asset, const std::string& To);
 ```
 
-在这个例子中，C++ 函数仍名为 `ImportAssetTo`，CLI 以分类 `asset` 和命令名 `import` 公开它。`@param` 之前的多行正文作为函数和命令说明进入查询表，供 Agent 查阅。`@param` 段落及其续行仅保留在源码注释中。参数名和类型从 C++ 签名取得。CLI 如何拼接分类和命令名、如何显示多行说明，以及如何将参数映射为位置参数或命名选项，都有待定稿。
+在这个例子中，C++ 函数仍名为 `ImportAssetTo`，CLI 以分类 `asset` 和命令名 `import` 公开它。`@param` 之前的多行正文作为函数和命令说明进入查询表，供 Agent 查阅；`@param` 段落及其续行仅保留在源码注释中。参数名和类型从 C++ 签名取得，命令行使用 `<category> <name>` 加 `--<形参 kebab-case>` 命名选项。`CLIDefault` 只定义 CLI 默认值，与 C++ 原生默认实参独立；省略 `--to` 时使用示例中的默认路径。
 
-同一份已标记的函数元数据可供反射查询、CLI 帮助和 TypeScript 绑定使用。CLI 与跨语言导出分别声明，让宿主选择每项能力的公开范围。
+同一份已标记的函数元数据可供反射查询和 CLI 帮助使用。CLI 与规划中的跨语言导出分别声明，让宿主选择每项能力的公开范围。TypeScript 绑定尚未实现，暂不在当前范围。
 
 ## 构建期生成与运行时查询
 
@@ -74,19 +75,18 @@ void ImportAssetTo(AAsset* Asset, const std::string& To);
 
 一种典型流程是 Agent 按 Skill 的指引查询 `asset` 分类，找到 `import`，读取命令说明和参数要求，随后通过宿主的 CLI 入口发起导入。命令是否在新进程执行，或者需要转交给已经运行的编辑器、引擎或其他应用实例，由宿主接入方式决定。
 
-## 跨语言交互与待定事项
+## 跨语言交互规划与当前范围
 
-初期的跨语言绑定仅支持 **TypeScript**。反射的导出范围包括 C++ 函数、变量、类、枚举和结构体。TypeScript 可以调用已导出的函数与方法、访问公开的变量与字段、使用枚举和结构体，并继承明确开放继承的 C++ 类。生成 TypeScript 类型声明与生成可执行绑定是两个产物，详见 [Reflection 层设计中的 TypeScript 导出](SystemDesign/ReflectionTypeScript.md#typescript-导出)。
+跨语言绑定尚未实现，暂不在当前范围。保留的设计目标是 TypeScript：反射导出范围计划包括 C++ 函数、变量、类、枚举和结构体，TypeScript 可以调用已导出的函数与方法、访问公开的变量与字段、使用枚举和结构体，并继承明确开放继承的 C++ 类。生成 TypeScript 类型声明与生成可执行绑定是两个规划中的产物，详见 [Reflection 层设计中的 TypeScript 导出](SystemDesign/ReflectionTypeScript.md#typescript-导出)。这些示例不是当前可用接口。
 
-[五个宏的用法示例](SystemDesign/ReflectionTypeScript.md#五个宏的用法示例) 给出了配套的 C++ 声明和 TypeScript 调用。草案将类的导出、开放继承和虚函数重写分别声明，属性也分别声明只读或可写。
+[五个宏的用法示例](SystemDesign/ReflectionTypeScript.md#五个宏的用法示例) 保留了配套 C++ 声明和 TypeScript 调用的设计草案。草案将类的导出、开放继承和虚函数重写分别声明，属性也分别声明只读或可写；这些选项尚未被扫描器接受。
 
-派生类调用原生基类实现时，C++ 沿用 UE 风格的 `Super::Method()`，TypeScript 使用 `super.method()`。C++ 的 `Super` 是直接基类的类型别名。见 [C++ 派生类的 Super](SystemDesign/Reflection.md#c-派生类的-super)。
+草案中，派生类调用原生基类实现时，C++ 沿用 UE 风格的 `Super::Method()`，TypeScript 使用 `super.method()`。C++ 的 `Super` 已在当前反射生成器中实现，是直接基类的类型别名；TypeScript 的 `super` 调用仍属于未实现草案。见 [C++ 派生类的 Super](SystemDesign/Reflection.md#c-派生类的-super)。
 
-跨语言绑定与 CLI 共享反射元数据，各自转换输入和输出。以 `AAsset*` 为例，CLI 可以接收宿主可解析的资源 ID 或路径，TypeScript 绑定可以使用宿主提供的对象句柄。具体的标识、对象所有权和错误传递方式随绑定设计确定。
+规划中的跨语言绑定可能与 CLI 共享反射元数据，并各自转换输入和输出。以 `AAsset*` 为例，当前 CLI 可以接收宿主可解析的资源 ID 或路径；TypeScript 绑定原本考虑使用宿主提供的对象句柄。具体的标识、对象所有权和错误传递方式尚未定稿。
 
-后续讨论还需要确定以下事项。
+当前范围之外、仍待后续讨论的事项：
 
-- 五个基础宏接受哪些选项，以及是否需要额外的生成代码、接口或回调标记。
-- 构建期扫描采用哪种解析方案，如何划定扫描范围并支持增量构建。
-- 验证 CLI 查询表和机器可读输出草案，确定资源解析适配与宿主实例接入方式。
-- TypeScript 绑定运行在哪种 JavaScript 宿主中。
+- TypeScript 绑定运行在哪种 JavaScript 宿主中，以及模块加载方式。
+- TypeScript 的继承、回调、对象所有权和生命周期契约。
+- 五个基础宏是否增加 TypeScript 导出选项或专用宏。

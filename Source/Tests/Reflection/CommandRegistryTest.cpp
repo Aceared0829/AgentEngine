@@ -61,5 +61,17 @@ int main()
 
     // 单条入口继续遵守原有冲突语义。
     CHECK(!Registry.Add(MakeCommand("one", "fifth.cpp:1")));
+
+    // 旧式带选项名的 CommandError 继续映射为对象解析失败。
+    auto Legacy = MakeCommand("legacy", "sixth.cpp:1");
+    Legacy.Invoke = [](const AgentEngine::CommandContext&, std::span<const std::string>) -> AgentEngine::InvocationResult
+    {
+        return std::unexpected(AgentEngine::CommandError{"--asset", "Unknown object"});
+    };
+    CHECK(Registry.Add(std::move(Legacy)));
+    std::ostringstream Out, Err;
+    CHECK(Registry.Run(std::vector<std::string_view>{"test", "legacy", "--json"}, {}, Out, Err) == 4);
+    CHECK(Out.str().find("OBJECT_NOT_FOUND") != std::string::npos &&
+          Out.str().find("--asset") != std::string::npos);
     return 0;
 }

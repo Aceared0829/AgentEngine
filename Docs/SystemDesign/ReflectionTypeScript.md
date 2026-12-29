@@ -2,9 +2,11 @@
 
 [返回 Reflection 设计索引](Reflection.md)
 
+> **状态：未实现，暂不在当前范围。** 本篇完整保留早期设计草案，用于后续讨论。当前扫描器不接受下文示例中的 `TSExport`、`TSReadOnly`、`TSReadWrite`、`TSSubclassable` 或 `TSOverride` 选项，也不会生成 TypeScript 声明或可执行绑定。当前可用能力见 [Reflection CLI 导出设计](ReflectionCLI.md) 和 [Reflection 构建与代码生成](ReflectionBuild.md)。
+
 ## TypeScript 导出
 
-TypeScript 与 CLI 的导出权限分别声明。同一个函数可以只导向 TypeScript、只导向 CLI，或同时用于两者。TypeScript 绑定从五个基础宏对应的声明中收集导出项，具体选项拼写另行确定。生成阶段需要解析导出签名引用的类型，并验证这些类型有可用的 TypeScript 表示或转换方式。
+草案中，TypeScript 与 CLI 的导出权限分别声明。同一个函数可以只导向 TypeScript、只导向 CLI，或同时用于两者。TypeScript 绑定计划从五个基础宏对应的声明中收集导出项；这些选项拼写和实现均未确定，当前不可用。若未来实现，生成阶段需要解析导出签名引用的类型，并验证这些类型有可用的 TypeScript 表示或转换方式。
 
 | C++ 声明 | TypeScript 使用方式 | 反射需要记录的信息 |
 | --- | --- | --- |
@@ -18,7 +20,7 @@ TypeScript 与 CLI 的导出权限分别声明。同一个函数可以只导向 
 
 ### 五个宏的用法示例
 
-以下选项名用于讨论语义，拼写尚未定稿。示例以 `TSExport` 表达对 TypeScript 可见，以 `TSReadOnly` 和 `TSReadWrite` 表达属性访问范围。类用 `TSSubclassable` 单独开放继承，虚函数用 `TSOverride` 单独开放重写。类型和成员各自标注导出范围。
+以下选项名仅用于讨论语义，是未实现草案，当前扫描器不接受。示例以 `TSExport` 表达对 TypeScript 可见，以 `TSReadOnly` 和 `TSReadWrite` 表达属性访问范围。类用 `TSSubclassable` 单独开放继承，虚函数用 `TSOverride` 单独开放重写。类型和成员各自标注导出范围。
 
 ```cpp
 #include <cstdint>

@@ -261,6 +261,10 @@ namespace AgentEngine.ReflectionCodeGen
                     {
                         return Error<FReflectedType>($"{Origin}: rvalue-qualified method {MethodName} requires ownership transfer");
                     }
+                    if (GetSpelling(clang.getCursorType(Target).Spelling).Contains("volatile", StringComparison.Ordinal))
+                    {
+                        return Error<FReflectedType>($"{Origin}: volatile-qualified method {MethodName} is not supported");
+                    }
                     var ValuesForCall = bOverloaded ? LiteralDefaults(Target, Defaults, Source) : [];
                     if (ValuesForCall == null)
                     {

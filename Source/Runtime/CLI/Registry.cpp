@@ -237,6 +237,9 @@ namespace AgentEngine
                 return Fail(4, "INVALID_VALUE", Result.error().Message, Result.error().Flag);
             if (Result.error().Kind == AgentEngine::CommandErrorKind::ObjectNotFound)
                 return Fail(4, "OBJECT_NOT_FOUND", Result.error().Message, Result.error().Flag);
+            // 兼容旧宿主：未设置 Kind 但带选项名的错误沿用对象解析失败语义。
+            if (Result.error().Kind == AgentEngine::CommandErrorKind::Business && !Result.error().Flag.empty())
+                return Fail(4, "OBJECT_NOT_FOUND", Result.error().Message, Result.error().Flag);
             return Fail(5, "COMMAND_FAILED", Result.error().Message);
         }
         return Success(*Result, Entry.ResultType, Entry.ReturnsVoid);

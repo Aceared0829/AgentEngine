@@ -12,7 +12,15 @@ cmake --build --preset debug
 ctest --preset debug --output-on-failure
 ```
 
-将三条命令中的 `debug` 换成 `release` 即可验证 Release 构建。
+将三条命令中的 `debug` 换成 `release` 即可验证 Release 构建。仓库也提供 [本地 CI 脚本](Scripts/ci.sh)，按顺序完成 Debug、Release 的配置、构建和测试：
+
+```sh
+Scripts/ci.sh
+```
+
+脚本要求 `cmake`、`ninja`、`dotnet` 和 `clang` 已位于 `PATH`。
+
+Clang 23.1.7 的干净构建已验证，`build/clang` 中 12 项测试全部通过。该构建仍有 [Numeric.cpp](Source/Runtime/Reflection/Numeric.cpp) 的既有 `-Wunused-value` 警告，不影响测试通过；这不是无警告构建声明。
 
 ## 集成
 
@@ -29,7 +37,7 @@ target_link_libraries(MyApp PRIVATE AgentEngine::AgentEngine)
 
 ## 首次扫描与 CLI 示例
 
-顶层构建默认启用 `AGENT_BUILD_CLI` 和 `AGENT_BUILD_TOOLS`。构建机需安装 .NET 10 SDK、Clang 和可加载的 libclang，首次还原需要 ClangSharp.Interop 23.1.5。已验证 Linux、Clang 23 和 Ninja。嵌入静态库时工具默认关闭，单独构建内核也可在配置时传入 `-DAGENT_BUILD_CLI=OFF -DAGENT_BUILD_TOOLS=OFF`。已有构建机上的工具时，可设置 `-DAGENT_HOST_TOOL=/path/to/AgentHeaderTool` 跳过源码构建。该路径指向可执行程序，需要提供与其发布方式匹配的运行时、Clang 和 libclang。
+顶层构建默认启用 `AGENT_BUILD_CLI` 和 `AGENT_BUILD_TOOLS`。构建机需安装 .NET 10 SDK、Clang 和可加载的 libclang，首次还原需要 ClangSharp.Interop 23.1.5。已验证 Linux、Clang 23 和 Ninja。嵌入静态库时工具默认关闭，单独构建内核也可在配置时传入 `-DAGENT_BUILD_CLI=OFF -DAGENT_BUILD_TOOLS=OFF`。已有构建机上的工具时，可设置 `-DAGENT_HOST_TOOL=/path/to/AgentHeaderTool` 跳过源码构建。该路径指向可执行程序，需要提供与其发布方式匹配的运行时、Clang 和 libclang；如果入口是 `.dll` 等需启动器运行的程序，再用 `-DAGENT_HOST_TOOL_RUNNER=dotnet` 指定启动器。
 
 完成 Debug 构建后，在仓库根目录执行以下命令。
 
@@ -39,7 +47,11 @@ build/debug/Source/Programs/AgentCLI/AgentCLI commands help text join --json
 build/debug/Source/Programs/AgentCLI/AgentCLI text join --left "Hello " --right "世界" --json
 ```
 
-`Source/Programs/AgentCLI/Commands/Text.h` 演示如何标记外部自由函数。用 `agent_enable_reflection(AgentCLICommands HEADERS Commands/Text.h Commands/Assets.h)` 登记扫描范围，宿主链接 `AgentEngine::CLI`，在启动时调用 `RegisterAgentCLICommandsCLI(CommandRegistry&)`。纯类型注册使用 `Register<目标名>Types(TypeRegistry&)` 并链接 `AgentEngine::AgentEngine`。首版接受具名的 `std::string`、`const std::string&` 和带宿主解析器的对象指针参数，返回类型支持 `std::string`、`void` 及以 `std::string` 表达错误的这两种 `std::expected`。业务失败返回退出码 5。选项名从形参名生成，所有参数必填。`--json` 可放在命令前或末尾的选项位置。选项后面紧跟的值允许以 `--` 开头。
+`Source/Programs/AgentCLI/Commands/Text.h` 演示如何标记外部自由函数。用 `agent_enable_reflection(AgentCLICommands HEADERS Commands/Text.h Commands/Assets.h)` 登记扫描范围，宿主链接 `AgentEngine::CLI`，在启动时调用 `RegisterAgentCLICommandsCLI(CommandRegistry&)`。纯类型注册使用 `Register<目标名>Types(TypeRegistry&)` 并链接 `AgentEngine::AgentEngine`。CLI 支持具名的 `std::string`、`const std::string&`、`bool`、标准有符号和无符号整数、`float`、`double`、`long double`、枚举以及记录对象指针；对象指针由 `ObjectResolver<T>` 在调用前解析。返回值支持 `void`、上述标量、枚举、字符串，以及 `std::expected<T, std::string>`。枚举对外使用名称，帮助中的类型为 `string` 并附带 `enum` 数组；数值和布尔分别输出 JSON `number`、`boolean`。
+
+选项名从形参名生成 kebab-case。普通参数必填，`CLIDefault(Param="文本")` 可声明 CLI 默认值；字符串可包含逗号，生成期会校验参数名、重复项、类型、范围和枚举成员。整数范围按 Clang 目标判断，浮点默认值拒绝溢出和非零下溢；`long double` 默认值目前限制在 `double` 有限范围内。帮助将带默认值的参数标为 `required:false` 并给出 `default`。C++ 原生默认实参不会自动成为 CLI 默认值。`--json` 可放在命令前或末尾的选项位置，选项后紧跟的值允许以 `--` 开头。
+
+成员方法也可带 `CLIImport`，所属类型须标记 `AGENT_CLASS` 或 `AGENT_STRUCT`。实例方法默认增加 `--<类名 kebab-case>` 接收者选项，可用 `CLIReceiver` 覆盖，并通过 `ObjectResolver<Owner>` 解析；静态方法没有接收者。私有或受保护成员由生成代码中的 `TypeAccess` 友元包装访问，重载按精确成员指针绑定；右值限定和 `volatile` 限定方法暂不支持。生成的 `Register<目标名>CLI` 使用 `CommandRegistry::Add(std::span<const Command>)` 一次校验并发布整批命令，失败不会留下部分注册。参数值或对象解析失败返回退出码 4，错误码为 `INVALID_VALUE` 或 `OBJECT_NOT_FOUND`；业务失败返回退出码 5，错误码为 `COMMAND_FAILED`。
 
 `AgentEngine.FirstScan` 测试使用虚拟生成头验证首次扫描。生成器为 `BODY_HEADERS` 的每个输入生成同名 `.generated.h`。参考 `Source/Tests/Reflection/Types.h`，将 `#include "AgentTypeTests/Reflection/Types.generated.h"` 放在最后一个包含位置，再在反射类型体内写 `AGENT_GENERATED_BODY()`。派生类可使用 `Super::Run()` 调用首个直接基类实现。
 

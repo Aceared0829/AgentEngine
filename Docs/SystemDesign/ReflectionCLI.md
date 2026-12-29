@@ -2,22 +2,22 @@
 
 [返回 Reflection 设计索引](Reflection.md)
 
-CLI 将已声明导出的 C++ 函数公开为宿主命令。Agent 通过同一个 CLI 入口列举命令、读帮助、提交参数和读取结果。本篇的命令拼写、字段和返回格式是供讨论的首版草案。
+CLI 将已声明导出的 C++ 函数公开为宿主命令。Agent 通过同一个 CLI 入口列举命令、读帮助、提交参数和读取结果。本篇描述当前实现的命令拼写、查询表、类型映射、注册和返回格式。
 
 ## 查询表与字段
 
-反射函数表记录 C++ 声明，CLI 查询表记录该函数怎样从命令行找到和调用。CLI 条目引用反射函数记录，帮助文本从反射记录读取，参数入口和外部类型从 CLI 条目读取。
+反射函数表记录 C++ 声明，CLI 查询表记录该函数怎样从命令行找到和调用。CLI 条目引用原生函数名，帮助文本从条目中的说明生成，参数入口和外部类型由条目描述。
 
 | CLI 条目字段 | 内容 |
 | --- | --- |
 | `category`、`name` | 命令键，例如 `("asset", "import")`。两个字段分别来自 `CLICategory` 和 `CLIName` |
-| `functionRef` | 对所属模块内反射函数记录的引用。注册发布后解析为运行时句柄 |
-| `parameters` | CLI 参数描述列表，包含选项名、对应形参和输入转换规则 |
-| `resultSchema` | Agent 可读取的结果结构。根据原生返回类型和选用的结果转换规则生成 |
+| `description` | 函数说明。首个非空行用于命令列表，完整多行正文用于帮助 |
+| `function`、`origin` | C++ 限定函数名、所属模块和源码位置，供生成与注册诊断使用 |
+| `parameters` | CLI 参数描述列表，包含选项名、对应形参、外部类型、枚举成员和输入转换规则 |
+| `returnsVoid`、`resultType`、`resultEnumValues` | 原生返回值投影。帮助据此生成 `resultSchema`，枚举结果附带名称数组 |
 | `invoke` | 内部调用适配入口。接收完成转换的参数，通过生成代码调用原生函数 |
-| `origin` | 所属模块、C++ 限定函数名和源码位置，供生成与注册诊断使用 |
 
-`category` 和 `name` 建议采用小写 ASCII 字母、数字与连字符，必须以字母开头，按原值匹配。命令行写作 `<category> <name>`。`commands` 保留给内置的查询入口。一个宿主当前公开的命令中，同一键只能有一个条目。多个 C++ 重载可以导出为不同命令名。
+`category` 和 `name` 采用小写 ASCII 字母、数字与连字符，必须以字母开头，按原值匹配。命令行写作 `<category> <name>`。`commands` 保留给内置的查询入口。一个宿主当前公开的命令中，同一键只能有一个条目。多个 C++ 重载可以导出为不同命令名，按精确函数指针或成员指针绑定。
 
 反射函数记录保留限定名、C++ 签名、返回类型、形参名及类型、函数说明。CLI 对外投影包含命令键、简述、完整说明、参数和结果结构。简述取函数说明第一条非空行，完整说明保留多行正文。**`@param` 段落与续行只留在源码注释中**。形参名和类型依然来自 C++ 声明，选项名和外部值格式来自 CLI 映射。函数指针、内部句柄与源码位置无需出现在 Agent 查询结果中。
 
@@ -25,25 +25,68 @@ CLI 将已声明导出的 C++ 函数公开为宿主命令。Agent 通过同一�
 
 | 参数字段 | 内容 |
 | --- | --- |
-| `flag` | CLI 选项名，例如 `--asset`。首版使用命名参数，每个选项最多出现一次 |
+| `flag` | CLI 选项名，例如 `--asset`。使用命名参数，每个选项最多出现一次 |
 | `parameter` | 对应的 C++ 形参名，例如 `Asset`，内部通过形参序号绑定 |
-| `type` | Agent 可以提交的外部值类型，例如字符串或整数。它可以与 C++ 类型不同 |
-| `format` | 可选的语义格式，例如 `asset-id` 或 `path`。由类型适配或显式配置提供 |
-| `required`、`default` | 参数是否必填，以及明确配置的 CLI 默认值。未配置默认值时表中不写 `default` |
-| `converter` | 内部转换入口或转换器标识，将外部输入转换为目标 C++ 类型 |
+| `type` | Agent 可以提交的外部值类型：`string`、`boolean`、`integer` 或 `number`。枚举也显示为 `string` |
+| `enum` | 枚举参数或枚举结果可用名称的数组，按源码顺序排列 |
+| `format` | 可选的语义格式，例如资源 ID。记录对象指针由 `ObjectResolver<T>::Format` 提供 |
+| `required`、`default` | 参数是否必填，以及明确配置的 CLI 默认值。默认值在帮助中按外部文本字符串给出 |
+| `converter` | 内部转换入口或转换器标识，将外部输入转换为目标 C++ 类型；不出现在 Agent JSON 中 |
 
-首版可以从常规形参名生成 kebab-case 选项名，特殊名称或冲突通过显式映射解决。参数映射须覆盖调用需要的全部形参。C++ 默认实参不会自动成为 CLI 默认值。CLI 在调用生成的适配函数之前完成参数解析、缺项和重复检查、类型转换与必要的对象解析。
+选项名从形参名生成 kebab-case，例如 `ImportMode` 对应 `--import-mode`。`--json` 是保留选项，不能作为业务参数。参数映射覆盖调用需要的全部形参。C++ 原生默认实参不会自动成为 CLI 默认值。CLI 在调用生成的适配函数之前完成参数解析、缺项和重复检查、类型转换与必要的对象解析。
 
-以 `ImportAssetTo(AAsset* Asset, const std::string& To)` 为例，`--asset` 接收外部字符串，使用宿主提供的资源解析器取出在调用期间有效的 `AAsset*`。`--to` 接收目标路径字符串。资源未找到、类型不符或缺少适配器时，在调用前报错。生成阶段能确认签名缺少可用映射时，应报告函数和形参位置。需要宿主运行期提供服务的适配器可以声明服务依赖，实际对象解析由宿主完成。
+当前支持以下参数：
 
-首版对 `void` 返回的命令使用 `null` 结果，对其他返回值使用已声明的外部结果转换。如果命令需要报告业务失败，业务函数或绑定适配器应通过明确的结果约定上报，CLI 不从日志推断成功与否。
+| C++ 参数 | 外部值与帮助类型 |
+| --- | --- |
+| `std::string`、`const std::string&` | 字符串，`string` |
+| `bool` | `true` 或 `false`，`boolean` |
+| 标准有符号和无符号整数 | 十进制整数，`integer`，按目标类型检查范围 |
+| `float`、`double`、`long double` | 有限数值，`number` |
+| 枚举值或枚举常量引用 | 精确匹配的枚举项名称，`string`，并带 `enum` 数组 |
+| 记录对象指针 | 外部字符串，由 `ObjectResolver<T>` 解析为调用期间有效的指针 |
+
+以 `ImportAssetTo(AAsset* Asset, const std::string& To, ImportMode Mode, unsigned Retries)` 为例，`--asset` 接收外部字符串，使用宿主提供的资源解析器取出在调用期间有效的 `AAsset*`。`--to` 接收目标路径字符串，`--mode` 接收枚举名称，`--retries` 接收无符号整数。资源未找到、类型不符或缺少适配器时，在调用前报错。生成阶段能确认签名缺少可用映射时，会报告函数和形参位置。
+
+返回值支持 `void`、上述标量、枚举和字符串，以及 `std::expected<T, std::string>`。`void` 和 `std::expected<void, std::string>` 的成功结果为 JSON `null`；有限数值输出 JSON `number`，非有限数值输出 `null`，布尔输出 `boolean`，字符串和枚举输出 JSON 字符串。枚举结果在帮助的 `resultSchema` 中同样带 `enum` 数组。`std::expected` 的错误字符串作为业务失败返回，不从日志推断成功与否。
+
+### CLI 默认值
+
+`CLIDefault` 为具名参数定义 CLI 默认值：
+
+```cpp
+AGENT_FUNCTION(CLIImport, CLICategory="asset", CLIName="import",
+               CLIDefault(To="Project Assets, Imported", Mode="Texture", Retries="3"))
+std::expected<std::string, std::string> ImportAssetTo(
+    AAsset* Asset, const std::string& To, ImportMode Mode, unsigned Retries);
+```
+
+字符串使用 JSON 字符串转义，因此可包含逗号、空格和换行。生成期拒绝未知参数、重复默认项、错误类型、超范围整数和未知枚举名称。整数范围来自 Clang 目标信息，因此 Windows 的 32 位 `long` 与 Linux 的 64 位 `long` 分别校验；`char` 和 `wchar_t` 的有符号性与宽度也跟随目标。浮点默认值拒绝溢出和非零下溢。`long double` 默认值目前限制在 `double` 的有限范围内，完整范围验证留待按目标 `LDBL_MAX`、`LDBL_MIN` 和舍入规则实现。运行期省略带默认值的选项时填入默认文本；帮助中该参数为 `required:false` 并包含 `default`。没有默认值的参数仍为 `required:true`，省略时返回 `MISSING_PARAMETER`。
+
+### 成员方法
+
+成员方法可以使用同样的 `CLIImport` 选项，但所属类型必须显式标记 `AGENT_CLASS` 或 `AGENT_STRUCT`，以生成 `TypeAccess` 友元包装。实例方法默认增加 `--<类名 kebab-case>` 接收者选项，`CLIReceiver="importer"` 可覆盖选项名，接收者类型始终是所属类。静态方法没有接收者，也不接受 `CLIReceiver`。接收者和其他记录对象指针通过 `ObjectResolver<Owner>` 解析；私有或受保护方法由生成代码中的 `TypeAccess` 友元包装访问，重载使用精确成员指针选择。右值限定和 `volatile` 限定方法当前在生成期报告不支持。
+
+```cpp
+AGENT_CLASS()
+class AssetImporter
+{
+    AGENT_GENERATED_BODY()
+public:
+    AGENT_FUNCTION(CLIImport, CLICategory="asset", CLIName="status",
+                   CLIReceiver="importer")
+    std::string Status(const std::string& Prefix) const;
+};
+```
+
+该实例命令接收 `--importer <对象 ID>`，随后调用 `Status`。静态成员只需导出静态签名，不会增加接收者参数。
 
 ## 生成后的注册与发布
 
-1. **生成目标级注册单元。** `AgentHeaderTool` 为同一目标生成反射记录、CLI 描述和相应的调用适配函数。目标的 `.reflection.generated.cpp` 提供类型注册入口 `RegisterAssetToolsTypes(TypeRegistry&)`，有命令时另生成 `RegisterAssetToolsCLI(CommandRegistry&)`。生成器在可见的输入范围内检查重复命令键、重复选项和不支持的签名。
+1. **生成目标级注册单元。** `AgentHeaderTool` 为同一目标生成反射记录、CLI 描述和相应的调用适配函数。目标的 `.reflection.generated.cpp` 提供类型注册入口 `RegisterAssetToolsTypes(TypeRegistry&)`，有命令时另生成 `RegisterAssetToolsCLI(CommandRegistry&)`。生成器在可见的输入范围内检查重复命令键、重复选项、保留选项和不支持的签名。
 2. **宿主显式汇总。** 宿主在 CLI 开始接受请求前，直接调用所启用模块的注册入口，收集到宿主自己的注册表中。静态库由这条显式符号引用拉入链接。注册时机有明确的宿主入口，无需依赖静态对象初始化顺序。
-3. **校验并发布。** 收集阶段先解析 CLI 到反射记录的引用，再校验跨目标的重复键等冲突。冲突诊断带上两个条目的模块及源码位置。整批校验通过后一次性发布可查询表。失败时返回初始化错误，调用方不会看到只注册了一部分的命令。
-4. **运行时使用同一份表。** 首版在初始化结束后保持查询表只读。按键建立索引用于查找，列举视图按分类、命令名稳定排序。列举、帮助和调用均访问已发布的同一份表。插件在初始化阶段可以作为注册来源，运行中增删模块及如何刷新表留待后续设计。
+3. **整批校验并发布。** 生成的 CLI 注册入口先构造 `std::vector<AgentEngine::Command>`，再调用一次 `CommandRegistry::Add(std::span<const Command>)`。该重载把已有表和本批条目放入待发布表，检查批内及跨目标重复键；全部通过后才替换查询表。任一冲突都会返回带两个来源的错误，注册表保持不变，不会留下只注册了一部分的命令。
+4. **运行时使用同一份表。** 初始化结束后查询表保持只读。按键建立索引用于查找，列举视图按分类、命令名稳定排序。列举、帮助和调用均访问已发布的同一份表。当前没有运行中增删模块或刷新表的接口。
 
 如果宿主的 CLI 进程只是转发给已运行的编辑器或引擎实例，列举、帮助和调用都应面向该实例的注册表，确保查到的命令运行在同一目标上。会话选择和进程间传输由宿主接入设计确定。
 
@@ -80,7 +123,7 @@ app commands list --category asset --json
 app commands help asset import --json
 ```
 
-帮助返回完整多行说明、参数和结果结构，Agent 可用它构造调用。首版可采用下面的 JSON 字段，`schemaVersion` 用于区分机器接口版本。
+帮助返回完整多行说明、参数和结果结构，Agent 可用它构造调用。`schemaVersion` 用于区分机器接口版本。
 
 ```json
 {
@@ -92,9 +135,11 @@ app commands help asset import --json
     "description": "将资源导入到目标位置。\n目标位置遵循当前项目的资源目录规则。",
     "parameters": [
       {"flag": "--asset", "parameter": "Asset", "type": "string", "format": "asset-id", "required": true},
-      {"flag": "--to", "parameter": "To", "type": "string", "format": "path", "required": true}
+      {"flag": "--to", "parameter": "To", "type": "string", "required": false, "default": "Project Assets, Imported"},
+      {"flag": "--mode", "parameter": "Mode", "type": "string", "required": false, "default": "Texture", "enum": ["Texture", "Mesh"]},
+      {"flag": "--retries", "parameter": "Retries", "type": "integer", "required": false, "default": "3"}
     ],
-    "resultSchema": {"type": "null"}
+    "resultSchema": {"type": "string"}
   }
 }
 ```
@@ -102,13 +147,14 @@ app commands help asset import --json
 ### 3. 提交参数并读取结果
 
 ```bash
-app asset import --asset textures/brick --to "Project Assets/Imported" --json
+app asset import --asset textures/brick --json
+app asset import --asset textures/brick --to "Project Assets, Imported" --mode Mesh --retries 5 --json
 ```
 
-Agent 如果使用进程调用工具，应将每个命令词、选项和值作为独立的参数传给宿主，例如路径值 `Project Assets/Imported` 是一个参数。分派器解析命令键和选项，然后执行参数校验、原生类型转换和原生调用，最后适配返回值。JSON 模式下 stdout 只输出一条 JSON 响应，日志和调试信息走 stderr。
+第一条命令省略 `--to`、`--mode` 和 `--retries`，运行时使用 `CLIDefault`。Agent 如果使用进程调用工具，应将每个命令词、选项和值作为独立的参数传给宿主，例如 `Project Assets, Imported` 是一个参数。分派器解析命令键和选项，然后执行参数校验、原生类型转换和原生调用，最后适配返回值。JSON 模式下 stdout 只输出一条 JSON 响应，日志和调试信息走 stderr。
 
 ```json
-{"schemaVersion":1,"ok":true,"result":null}
+{"schemaVersion":1,"ok":true,"result":"textures/brick -> Project Assets, Imported"}
 ```
 
 缺少参数时可以返回如下错误。Agent 可根据稳定的 `error.code` 和 `error.parameter` 补齐输入。错误的 `message` 面向阅读，可以调整措辞。
@@ -120,21 +166,23 @@ Agent 如果使用进程调用工具，应将每个命令词、选项和值作�
   "error": {
     "code": "MISSING_PARAMETER",
     "parameter": "--asset",
-    "message": "缺少必填参数 --asset。"
+    "message": "Missing required option"
   }
 }
 ```
 
-首版进程退出码草案如下。未知命令包括帮助或调用时查不到命令键。
+进程退出码如下。未知命令包括帮助或调用时查不到命令键。
 
 | 退出码 | 含义 | 错误码示例 |
 | --- | --- | --- |
 | `0` | 成功 | 无 |
-| `1` | 注册初始化、宿主通信或其他内部故障 | `HOST_UNAVAILABLE` |
-| `2` | 命令行语法或参数不符合约定 | `MISSING_PARAMETER`、`UNKNOWN_OPTION` |
+| `1` | 宿主通信或其他内部故障 | `HOST_UNAVAILABLE` 等宿主自定义错误 |
+| `2` | 命令行语法或参数不符合约定 | `INVALID_USAGE`、`MISSING_PARAMETER`、`UNKNOWN_OPTION`、`DUPLICATE_PARAMETER` |
 | `3` | 未找到命令 | `UNKNOWN_COMMAND` |
-| `4` | 参数值无法转换或无法解析为宿主对象 | `INVALID_VALUE`、`ASSET_NOT_FOUND` |
+| `4` | 参数值无法转换或无法解析为宿主对象 | `INVALID_VALUE`、`OBJECT_NOT_FOUND` |
 | `5` | 命令进入业务调用后报告失败 | `COMMAND_FAILED` |
+
+`INVALID_VALUE` 覆盖整数、数值、布尔和枚举等转换失败；`OBJECT_NOT_FOUND` 覆盖 `ObjectResolver<T>::Resolve` 未找到对象。两者都携带对应选项名。`std::expected<T, std::string>` 的错误映射为 `COMMAND_FAILED`，不要求带参数名。
 
 ### Skill 的配合方式
 
