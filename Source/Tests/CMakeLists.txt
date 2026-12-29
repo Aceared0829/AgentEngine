@@ -43,6 +43,10 @@ if(TARGET AgentHeaderTool)
 endif()
 
 if(TARGET AgentCLICommands)
+    add_executable(AgentCommandRegistryTests Reflection/CommandRegistryTest.cpp)
+    target_link_libraries(AgentCommandRegistryTests PRIVATE AgentEngine::CLI)
+    add_test(NAME AgentEngine.CommandRegistry COMMAND AgentCommandRegistryTests)
+
     add_executable(AgentHostTests Reflection/HostIntegrationTest.cpp Reflection/HostIntegration.h)
     target_link_libraries(AgentHostTests PRIVATE AgentCLICommands)
     agent_enable_reflection(AgentHostTests BODY_HEADERS Reflection/HostIntegration.h)

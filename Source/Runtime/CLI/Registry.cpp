@@ -55,11 +55,21 @@ namespace AgentEngine
 {
     RegistrationResult CommandRegistry::Add(Command Entry)
     {
-        auto Key = std::pair{Entry.Category, Entry.Name};
-        auto [Existing, Added] = Commands.try_emplace(Key, std::move(Entry));
-        if (!Added)
-            return std::unexpected("Duplicate command " + Key.first + " " + Key.second + " at " +
-                                     Existing->second.Origin + " and " + Entry.Origin);
+        return Add(std::span<const Command>(&Entry, 1));
+    }
+
+    RegistrationResult CommandRegistry::Add(std::span<const Command> Entries)
+    {
+        auto Pending = Commands;
+        for (const auto& Entry : Entries)
+        {
+            auto Key = std::pair{Entry.Category, Entry.Name};
+            auto [Existing, Added] = Pending.try_emplace(Key, Entry);
+            if (!Added)
+                return std::unexpected("Duplicate command " + Key.first + " " + Key.second + " at " +
+                                         Existing->second.Origin + " and " + Entry.Origin);
+        }
+        Commands = std::move(Pending);
         return {};
     }
 

@@ -83,6 +83,9 @@ namespace AgentEngine
         /** 注册一条命令。键冲突时保留原条目并返回两个冲突来源。 */
         [[nodiscard]] RegistrationResult Add(Command Entry);
 
+        /** 整批校验后一次发布。批内或与已有条目冲突时，注册表保持不变。 */
+        [[nodiscard]] RegistrationResult Add(std::span<const Command> Entries);
+
         /** 参数从命令分类开始，省略程序名。返回进程退出码，末尾的 --json 选择结构化输出。 */
         int Run(std::span<const std::string_view> Arguments, const CommandContext& Context = {}) const;
         int Run(std::span<const std::string_view> Arguments, const CommandContext& Context,

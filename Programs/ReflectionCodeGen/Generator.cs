@@ -153,6 +153,7 @@ namespace AgentEngine.ReflectionCodeGen
             }
 
             CppSource.AppendLine($"AgentEngine::RegistrationResult Register{Module}CLI(AgentEngine::CommandRegistry& Registry)\n{{");
+            CppSource.AppendLine("    std::vector<AgentEngine::Command> Entries;");
             foreach (var Entry in Commands.OrderBy(Candidate => Candidate.Category, StringComparer.Ordinal)
                                             .ThenBy(Candidate => Candidate.Name, StringComparer.Ordinal))
             {
@@ -162,7 +163,7 @@ namespace AgentEngine.ReflectionCodeGen
                     Console.Error.WriteLine($"{Entry.Origin}: duplicate or reserved parameter flag");
                     return null;
                 }
-                CppSource.AppendLine($"    if (auto Status = Registry.Add({{{MakeLiteral(Entry.Category)}, {MakeLiteral(Entry.Name)},");
+                CppSource.AppendLine($"    Entries.push_back({{{MakeLiteral(Entry.Category)}, {MakeLiteral(Entry.Name)},");
                 CppSource.AppendLine($"        {MakeLiteral(Entry.Description)}, {MakeLiteral(Entry.Function)}, {MakeLiteral(Entry.Origin)}, {{");
                 for (int Index = 0; Index < Flags.Length; Index++)
                 {
@@ -198,9 +199,9 @@ namespace AgentEngine.ReflectionCodeGen
                 {
                     CppSource.AppendLine(Entry.bReturnsVoid ? $"            {Call}\n            return {{}};" : $"            return {Call}");
                 }
-                CppSource.AppendLine("        }}); !Status) return Status;");
+                CppSource.AppendLine("        }});");
             }
-            return CppSource.AppendLine("    return {};\n}").ToString();
+            return CppSource.AppendLine("    return Registry.Add(Entries);\n}").ToString();
         }
     }
 }
