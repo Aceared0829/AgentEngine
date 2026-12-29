@@ -194,9 +194,12 @@ namespace AgentEngine
                         Object = View.Mutable<Owner>();
                     if (!Object)
                         return std::unexpected(ReflectionError::ReadOnly);
-                    auto WithDefaults = [&](auto&&... Values) -> decltype(auto)
+                    auto WithDefaults = [&](auto&&... Values) -> ReflectionResult
                     {
-                        return ShortCall{}(*Object, Values...);
+                        if constexpr (Defaults == 0)
+                            return std::unexpected(ReflectionError::ArgumentCount);
+                        else
+                            return ShortCall{}(*Object, Values...);
                     };
                     return CallChecked<Required, Args...>(std::bind_front(Function, Object), WithDefaults,
                                                          Inputs, std::index_sequence_for<Args...>{});

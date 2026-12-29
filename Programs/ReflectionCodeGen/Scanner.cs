@@ -481,7 +481,10 @@ namespace AgentEngine.ReflectionCodeGen
                 }
                 FValueKind ResultKind = FValueKind.String;
                 string[] ResultEnumValues = [];
-                if (!bReturnsVoid && !ClassifyValue(clang.getCursorResultType(Function), Origin, out ResultKind, out ResultEnumValues))
+                CXType ResultCursorType = clang.getCursorResultType(Function);
+                if (Expected.Success && !bReturnsVoid)
+                    ResultCursorType = clang.Type_getTemplateArgumentAsType(ResultCursorType, 0);
+                if (!bReturnsVoid && !ClassifyValue(ResultCursorType, Origin, out ResultKind, out ResultEnumValues))
                 {
                     ResultKind = ResultValue switch
                     {

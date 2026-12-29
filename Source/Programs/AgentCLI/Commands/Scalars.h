@@ -3,10 +3,10 @@
 #include <AgentEngine/Reflection/Annotations.h>
 #include <expected>
 #include <string>
+#include "ScalarTypes.h"
 
 namespace Demo
 {
-    enum class Mode { Fast = 1, Slow = 2 };
 
     /** Add two integers. */
     AGENT_FUNCTION(CLIImport, CLICategory = "test", CLIName = "add")
