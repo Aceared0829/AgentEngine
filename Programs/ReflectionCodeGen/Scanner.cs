@@ -30,7 +30,11 @@ namespace AgentEngine.ReflectionCodeGen
         [property: System.Text.Json.Serialization.JsonIgnore] string[] NativeParameters,
         [property: System.Text.Json.Serialization.JsonIgnore] string ReturnType,
         [property: System.Text.Json.Serialization.JsonIgnore] FParameter[] ParameterInfo,
-        [property: System.Text.Json.Serialization.JsonIgnore] FResult ResultInfo);
+        [property: System.Text.Json.Serialization.JsonIgnore] FResult ResultInfo,
+        [property: System.Text.Json.Serialization.JsonIgnore] string? HelperName = null,
+        [property: System.Text.Json.Serialization.JsonIgnore] string? OwnerType = null,
+        [property: System.Text.Json.Serialization.JsonIgnore] bool bInstance = false,
+        [property: System.Text.Json.Serialization.JsonIgnore] string? PointerType = null);
 
     /// <summary>从入口头文件提取显式标记的反射声明，按源码位置关联预处理记录与语法树。</summary>
     internal static partial class Scanner
@@ -366,7 +370,7 @@ namespace AgentEngine.ReflectionCodeGen
                         }
                         continue;
                     }
-                    var Match = Regex.Match(Option, """^(CLICategory|CLIName)\s*=\s*"([a-z][a-z0-9-]*)"$""");
+                    var Match = Regex.Match(Option, """^(CLICategory|CLIName|CLIReceiver)\s*=\s*"([a-z][a-z0-9-]*)"$""");
                     if (!Match.Success || !Values.TryAdd(Match.Groups[1].Value, Match.Groups[2].Value))
                         return Error<List<FCommand>>($"{Origin}: invalid CLI option {Option}");
                 }
@@ -376,11 +380,45 @@ namespace AgentEngine.ReflectionCodeGen
                     return Error<List<FCommand>>($"{Origin}: expected CLIName and non-reserved CLICategory");
                 }
 
-                End = GetDeclarationOffset(Marker, Source, Expansions, Declarations.Keys);
-                if (!Declarations.TryGetValue(End, out var Function) || Function.Kind != CXCursor_FunctionDecl || clang.Cursor_isVariadic(Function) != 0)
+                Values.TryGetValue("CLIReceiver", out string? Receiver);
+                CXCursor? EnclosingType = Declarations.Values
+                    .Where(Cursor => Cursor.Kind is CXCursor_ClassDecl or CXCursor_StructDecl &&
+                        GetOffset(Cursor.Extent.Start) < Start && Start < GetOffset(Cursor.Extent.End))
+                    .OrderBy(Cursor => GetOffset(Cursor.Extent.End) - GetOffset(Cursor.Extent.Start))
+                    .Select(Cursor => (CXCursor?)Cursor)
+                    .FirstOrDefault();
+                CXCursor Function;
+                if (EnclosingType is { } Type)
                 {
-                    return Error<List<FCommand>>($"{Origin}: expected a non-variadic free function after AGENT_FUNCTION");
+                    var Members = new List<CXCursor>();
+                    Type.VisitChildren((Child, _, _) =>
+                    {
+                        Members.Add(Child);
+                        return CXChildVisit_Continue;
+                    }, default);
+                    uint MemberStart = GetDeclarationOffset(Marker, Source, Expansions, Members.Select(Member => GetOffset(Member.Extent.Start)));
+                    Function = Members.FirstOrDefault(Member => GetOffset(Member.Extent.Start) == MemberStart);
+                    if (Function.Kind != CXCursor_CXXMethod || clang.Cursor_isVariadic(Function) != 0)
+                        return Error<List<FCommand>>($"{Origin}: expected a non-variadic member method after AGENT_FUNCTION");
+                    if (clang.Type_getCXXRefQualifier(clang.getCursorType(Function)) == CXRefQualifierKind.CXRefQualifier_RValue)
+                        return Error<List<FCommand>>($"{Origin}: rvalue-qualified CLI method requires ownership transfer");
                 }
+                else
+                {
+                    if (Receiver != null)
+                        return Error<List<FCommand>>($"{Origin}: CLIReceiver is only valid for member methods");
+                    End = GetDeclarationOffset(Marker, Source, Expansions, Declarations.Keys);
+                    if (!Declarations.TryGetValue(End, out Function) || Function.Kind != CXCursor_FunctionDecl || clang.Cursor_isVariadic(Function) != 0)
+                        return Error<List<FCommand>>($"{Origin}: expected a non-variadic free function or member method after AGENT_FUNCTION");
+                }
+
+                var Qualified = GetQualifiedName(Function, Origin);
+                if (Qualified == null)
+                    return null;
+                string? OwnerType = EnclosingType == null ? null : Qualified[..^(GetSpelling(Function.Spelling).Length + 2)];
+                bool bInstance = EnclosingType != null && clang.CXXMethod_isStatic(Function) == 0;
+                string? HelperName = EnclosingType == null ? null : $"CallCLI{Commands.Count}";
+                string? PointerType = EnclosingType == null ? null : GetMethodPointerType(Function, OwnerType!);
 
                 var Parameters = new List<string>();
                 var Objects = new List<string?>();
@@ -414,6 +452,14 @@ namespace AgentEngine.ReflectionCodeGen
                     Parameters.Add(Parameter);
                     NativeParameters.Add(ObjectType == null ? NativeType : ObjectType + "*");
                     ParameterInfo.Add(new(Parameter, NativeType, ObjectType, Kind, EnumValues));
+                }
+                if (bInstance)
+                {
+                    string ReceiverName = Receiver ?? OwnerType!.Split("::").Last();
+                    Parameters.Insert(0, ReceiverName);
+                    Objects.Insert(0, OwnerType);
+                    NativeParameters.Insert(0, OwnerType + "*");
+                    ParameterInfo.Insert(0, new(ReceiverName, OwnerType + "*", OwnerType, FValueKind.Object, []));
                 }
                 foreach (var (ParameterName, Default) in Defaults)
                 {
@@ -458,16 +504,11 @@ namespace AgentEngine.ReflectionCodeGen
                         return Error<List<FCommand>>($"{Origin}: unsupported return value type {ResultValue}");
                 }
 
-                var Qualified = GetQualifiedName(Function, Origin);
-                if (Qualified == null)
-                {
-                    return null;
-                }
-
                 Commands.Add(new(Category, Name, Qualified,
                     GetDocumentation(Encoding.UTF8.GetString(Source, 0, (int)Start)), Parameters.ToArray(),
                     Origin, bReturnsVoid, Objects.ToArray(), NativeParameters.ToArray(), Result,
-                    ParameterInfo.ToArray(), new FResult(ResultValue, ResultKind, ResultEnumValues, bReturnsVoid)));
+                    ParameterInfo.ToArray(), new FResult(ResultValue, ResultKind, ResultEnumValues, bReturnsVoid),
+                    HelperName, OwnerType, bInstance, PointerType));
             }
             return Commands;
         }

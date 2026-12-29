@@ -1,6 +1,7 @@
 #include <AgentEngine/CLI/Registry.h>
 #include <iostream>
 #include "Commands/Assets.h"
+#include "Commands/Members.h"
 
 AgentEngine::RegistrationResult RegisterAgentCLICommandsCLI(AgentEngine::CommandRegistry &Registry);
 
@@ -15,7 +16,9 @@ int main(int argc, char **argv)
     }
     std::vector<std::string_view> Arguments(argv + 1, argv + argc);
     Demo::AssetStore Store{{"Brick"}};
+    Demo::MemberStore Members;
     AgentEngine::CommandContext Context;
     Context.Bind(Store);
+    Context.Bind(Members);
     return Registry.Run(Arguments, Context);
 }

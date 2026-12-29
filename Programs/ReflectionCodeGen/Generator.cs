@@ -186,7 +186,20 @@ namespace AgentEngine.ReflectionCodeGen
                     CppSource.AppendLine($"            AgentEngine::BindEnumEntry({MakeLiteral(Item.Name)}, {Owner}::{Item.Name}),");
                 }
                 CppSource.AppendLine("        }};");
-                CppSource.AppendLine("    }\n};");
+                CppSource.AppendLine("    }");
+                foreach (var Command in Commands.Where(Entry => Entry.OwnerType == NativeType.Name && Entry.HelperName != null))
+                {
+                    var Names = Command.NativeParameters.Select((_, Index) => $"Arg{Index}").ToArray();
+                    string Parameters = string.Join(", ", Command.NativeParameters.Select((Type, Index) => $"{Type} {Names[Index]}"));
+                    CppSource.AppendLine($"    static {Command.ReturnType} {Command.HelperName}({Parameters})");
+                    CppSource.AppendLine("    {");
+                    string Invocation = Command.bInstance
+                        ? $"(Arg0->*static_cast<{Command.PointerType}>(&::{Command.Function}))({string.Join(", ", Names.Skip(1))})"
+                        : $"static_cast<{Command.PointerType}>(&::{Command.Function})({string.Join(", ", Names)})";
+                    CppSource.AppendLine($"        return {Invocation};");
+                    CppSource.AppendLine("    }");
+                }
+                CppSource.AppendLine("};");
             }
 
             CppSource.AppendLine($"AgentEngine::RegistrationResult Register{Module}Types(AgentEngine::TypeRegistry& Registry)\n{{");
@@ -255,7 +268,9 @@ namespace AgentEngine.ReflectionCodeGen
                 // CLI 名字选择的是特定声明，即使同名函数可以接受相同的外部输入也要精确取址。
                 string ReturnType = Entry.ReturnType;
                 string Signature = $"{ReturnType} (*)({string.Join(", ", Entry.NativeParameters)})";
-                string Call = $"static_cast<{Signature}>(&::{Entry.Function})({string.Join(", ", Arguments)})";
+                string Target = Entry.HelperName == null ? Entry.Function :
+                    $"AgentEngine::Detail::TypeAccess<::{Entry.OwnerType}>::{Entry.HelperName}";
+                string Call = $"static_cast<{Signature}>(&::{Target})({string.Join(", ", Arguments)})";
                 string Formatter = ResultFormatter(Entry.ResultInfo);
                 if (ReturnType.StartsWith("std::expected", StringComparison.Ordinal))
                 {
