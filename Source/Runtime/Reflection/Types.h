@@ -231,6 +231,10 @@ namespace AgentEngine
         std::expected<const PropertyInfo*, ReflectionError> LookupProperty(
             std::type_index Type, ObjectView& View, std::string_view Name) const;
 
+        /** 静态属性可直接按类型记录查找，支持没有原生 type_index 的命名空间作用域。 */
+        std::expected<const PropertyInfo*, ReflectionError> LookupProperty(
+            const TypeInfo& Type, ObjectView& View, std::string_view Name) const;
+
         std::map<std::string, TypeInfo, std::less<>> Types;
         // 保留名称而非指向表内元素的裸指针，使注册表复制后仍能独立查询。
         std::map<std::type_index, std::string> NativeNames;

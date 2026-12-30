@@ -86,6 +86,54 @@ namespace AgentEngine.ReflectionCodeGen
             return $"std::type_identity_t<{Result}> (::{Owner}::*)({string.Join(", ", Parameters)}){Qualifier}";
         }
 
+        /// <summary>找到参数文本中顶层默认实参的 '='；类型中的模板实参和括号表达式不算。</summary>
+        private static int DefaultAssignIndex(string Text)
+        {
+            int Paren = 0, Bracket = 0, Brace = 0, Angle = 0;
+            bool bQuoted = false, bEscaped = false;
+            char Quote = '\0';
+            for (int Index = 0; Index < Text.Length; ++Index)
+            {
+                char Character = Text[Index];
+                if (bQuoted)
+                {
+                    if (bEscaped)
+                        bEscaped = false;
+                    else if (Character == '\\')
+                        bEscaped = true;
+                    else if (Character == Quote)
+                        bQuoted = false;
+                    continue;
+                }
+                if (Character is '"' or '\'')
+                {
+                    bQuoted = true;
+                    Quote = Character;
+                    continue;
+                }
+                switch (Character)
+                {
+                    case '(': ++Paren; break;
+                    case ')': --Paren; break;
+                    case '[': ++Bracket; break;
+                    case ']': --Bracket; break;
+                    case '{': ++Brace; break;
+                    case '}': --Brace; break;
+                    case '<': ++Angle; break;
+                    case '>': if (Angle > 0) --Angle; break;
+                    case '=':
+                        if (Paren == 0 && Bracket == 0 && Brace == 0 && Angle == 0 &&
+                            (Index + 1 >= Text.Length || Text[Index + 1] != '=') &&
+                            (Index == 0 || Text[Index - 1] is not ('=' or '!' or '<' or '>')))
+                        {
+                            return Index;
+                        }
+                        break;
+                }
+            }
+            return -1;
+        }
+
         // 同名重载省略参数后可能改选另一声明。只为能安全重放的字面量生成精确调用。
         private static string[]? LiteralDefaults(CXCursor Target, int Count, byte[] Source)
         {
@@ -96,8 +144,8 @@ namespace AgentEngine.ReflectionCodeGen
                 var Range = clang.Cursor_getArgument(Target, (uint)Index).Extent;
                 int Start = (int)GetOffset(Range.Start);
                 string Text = System.Text.Encoding.UTF8.GetString(Source, Start, (int)GetOffset(Range.End) - Start);
-                int Equal = Text.IndexOf('=');
-                string Value = Text[(Equal + 1)..].Trim();
+                int Equal = DefaultAssignIndex(Text);
+                string Value = Equal < 0 ? "" : Text[(Equal + 1)..].Trim();
                 if (Equal < 0 || !System.Text.RegularExpressions.Regex.IsMatch(Value,
                     """^(?:true|false|nullptr|[+-]?[0-9]+(?:[.][0-9]+)?[fFlLuU]*|"[^"\\]*")$"""))
                 {
@@ -108,26 +156,19 @@ namespace AgentEngine.ReflectionCodeGen
             return Values.ToArray();
         }
 
-        private static unsafe int CountDefaults(CXCursor Target)
+        private static int CountDefaults(CXCursor Target, byte[] Source)
         {
             int Defaults = 0;
-            // 参数节点的直接表达式子节点对应默认实参，实际求值留给原生编译器。
+            // 模板实参也会作为参数节点的表达式子节点出现；按源码顶层 '=' 判断默认实参。
             for (int Index = clang.Cursor_getNumArguments(Target) - 1; Index >= 0; --Index)
             {
-                var Parameter = clang.Cursor_getArgument(Target, (uint)Index);
-                bool bDefault = false;
-                Parameter.VisitChildren((Child, _, _) =>
-                {
-                    if (clang.isExpression(Child.Kind) != 0)
-                    {
-                        bDefault = true;
-                    }
-                    return CXChildVisit_Continue;
-                }, default);
-                if (!bDefault)
-                {
+                var Range = clang.Cursor_getArgument(Target, (uint)Index).Extent;
+                int Start = (int)GetOffset(Range.Start), End = (int)GetOffset(Range.End);
+                if (Start < 0 || End <= Start || End > Source.Length)
                     break;
-                }
+                string Text = System.Text.Encoding.UTF8.GetString(Source, Start, End - Start);
+                if (DefaultAssignIndex(Text) < 0)
+                    break;
                 ++Defaults;
             }
             return Defaults;
@@ -230,6 +271,11 @@ namespace AgentEngine.ReflectionCodeGen
                     int Length = (int)GetOffset(Marker.Extent.End) - Start;
                     string Options = System.Text.Encoding.UTF8.GetString(Source, Start, Length);
                     bool bReadOnly = System.Text.RegularExpressions.Regex.IsMatch(Options, @"\bReadOnly\b");
+                    string Content = Options[(Options.IndexOf('(') + 1)..^1].Trim();
+                    string MemberOrigin = HeaderPath(Marker);
+                    var TSOptions = ParseAnnotationOptions("AGENT_PROPERTY", Content, MemberOrigin);
+                    if (TSOptions == null)
+                        return null;
                     Fields.Add((GetSpelling(Target.Spelling), GetSpelling(clang.getCursorType(Target).Spelling), bReadOnly, Description));
                 }
                 else if (Annotation == "AGENT_CONSTRUCTOR" && Target.Kind == CXCursor_Constructor)
@@ -240,7 +286,7 @@ namespace AgentEngine.ReflectionCodeGen
                         var Argument = clang.Cursor_getArgument(Target, Index);
                         Parameters.Add(GetSpelling(clang.getCanonicalType(clang.getCursorType(Argument)).Spelling));
                     }
-                    int Defaults = CountDefaults(Target);
+                    int Defaults = CountDefaults(Target, Source);
                     bool bMultiple = Members.Count(Member => Member.Kind == CXCursor_Constructor) > 1;
                     var ValuesForCall = bMultiple ? LiteralDefaults(Target, Defaults, Source) : [];
                     if (ValuesForCall == null)
@@ -253,7 +299,7 @@ namespace AgentEngine.ReflectionCodeGen
                 {
                     string MethodName = GetSpelling(Target.Spelling);
                     bool bStatic = clang.CXXMethod_isStatic(Target) != 0;
-                    int Defaults = CountDefaults(Target);
+                    int Defaults = CountDefaults(Target, Source);
                     // 未标记的同名方法也会影响 C++ 取地址，但不会进入运行时重载集。
                     bool bOverloaded = Members.Count(Member => Member.Kind is CXCursor_CXXMethod or CXCursor_FunctionTemplate &&
                         GetSpelling(Member.Spelling) == MethodName) > 1;

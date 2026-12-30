@@ -77,7 +77,7 @@ namespace AgentEngine
             if (Inputs.size() != sizeof...(I))
                 return std::unexpected(ReflectionError::ArgumentCount);
             using Parameters = std::tuple<Args...>;
-            if (!(... && (std::any_cast<Stored<std::tuple_element_t<I, Parameters>>>(&Inputs[I]) != nullptr)))
+            if (!(... && HasInput<std::tuple_element_t<I, Parameters>>(Inputs[I])))
                 return std::unexpected(ReflectionError::TypeMismatch);
             return Factory(Unpack<std::tuple_element_t<I, Parameters>>(Inputs[I])...);
         }
@@ -88,6 +88,7 @@ namespace AgentEngine
     ConstructorInfo BindConstructor(std::string Signature, Factory)
     {
         constexpr auto Required = sizeof...(Args) - Defaults;
+        (Detail::NoteReferenceArgument<Args>(), ...);
         return {std::move(Signature), {typeid(Detail::Stored<Args>)...}, Required,
             [](std::span<const std::any> Inputs)
             {

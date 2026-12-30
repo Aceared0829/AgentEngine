@@ -58,7 +58,7 @@ void ImportAssetTo(AAsset* Asset, const std::string& To);
 
 在这个例子中，C++ 函数仍名为 `ImportAssetTo`，CLI 以分类 `asset` 和命令名 `import` 公开它。`@param` 之前的多行正文作为函数和命令说明进入查询表，供 Agent 查阅；`@param` 段落及其续行仅保留在源码注释中。参数名和类型从 C++ 签名取得，命令行使用 `<category> <name>` 加 `--<形参 kebab-case>` 命名选项。`CLIDefault` 只定义 CLI 默认值，与 C++ 原生默认实参独立；省略 `--to` 时使用示例中的默认路径。
 
-同一份已标记的函数元数据可供反射查询和 CLI 帮助使用。CLI 与规划中的跨语言导出分别声明，让宿主选择每项能力的公开范围。TypeScript 绑定尚未实现，暂不在当前范围。
+同一份已标记的函数元数据可供反射查询和 CLI 帮助使用。CLI 与 TypeScript 导出分别声明，让宿主选择每项能力的公开范围。TypeScript 绑定阶段一、二已实现，阶段三尚未实现。
 
 ## 构建期生成与运行时查询
 
@@ -77,16 +77,14 @@ void ImportAssetTo(AAsset* Asset, const std::string& To);
 
 ## 跨语言交互规划与当前范围
 
-跨语言绑定尚未实现，暂不在当前范围。保留的设计目标是 TypeScript：反射导出范围计划包括 C++ 函数、变量、类、枚举和结构体，TypeScript 可以调用已导出的函数与方法、访问公开的变量与字段、使用枚举和结构体，并继承明确开放继承的 C++ 类。生成 TypeScript 类型声明与生成可执行绑定是两个规划中的产物，详见 [Reflection 层设计中的 TypeScript 导出](SystemDesign/ReflectionTypeScript.md#typescript-导出)。这些示例不是当前可用接口。
+TypeScript 绑定的阶段一、二已实现，阶段三尚未实现。阶段一覆盖 C++ 函数、public 构造、类实例与静态成员、枚举、结构体，以及标量、字符串和类句柄；阶段二增加容器、`std::optional` 和返回 `std::unique_ptr` 的所有权转移。TypeScript 可以调用已导出的函数与方法、访问公开的变量与字段、使用枚举和结构体。生成 TypeScript 类型声明与生成可执行绑定是两个产物，详见 [Reflection 层设计中的 TypeScript 导出](SystemDesign/ReflectionTypeScript.md)。
 
-[五个宏的用法示例](SystemDesign/ReflectionTypeScript.md#五个宏的用法示例) 保留了配套 C++ 声明和 TypeScript 调用的设计草案。草案将类的导出、开放继承和虚函数重写分别声明，属性也分别声明只读或可写；这些选项尚未被扫描器接受。
+设计以 Node.js 原生扩展（N-API）为宿主，与宿主 C++ 代码处于同一进程；产物包括 `.d.ts`、`.d.mts`、C++ 适配源码（编译为 `.node` 扩展）和轻量 ESM 入口。导出沿用现有基础宏上的标签：`TSExport`、`TSReadOnly`、`TSReadWrite` 和 `TSName`；`TSSubclassable`、`TSOverride` 随阶段三实现。具体用法见[五个宏的用法示例](SystemDesign/ReflectionTypeScript.md#五个宏的用法示例)，示例中的继承部分尚未可用。
 
-草案中，派生类调用原生基类实现时，C++ 沿用 UE 风格的 `Super::Method()`，TypeScript 使用 `super.method()`。C++ 的 `Super` 已在当前反射生成器中实现，是直接基类的类型别名；TypeScript 的 `super` 调用仍属于未实现草案。见 [C++ 派生类的 Super](SystemDesign/Reflection.md#c-派生类的-super)。
+TypeScript 与 CLI 共享反射元数据，并各自转换输入和输出。以 `AAsset*` 为例，CLI 接收宿主可解析的资源 ID 或路径；TypeScript 绑定使用进程内的对象包装，所有权随创建方。对象所有权、错误传递、同步调用与继承契约已在设计文档中定稿，实施分三个阶段。
 
-规划中的跨语言绑定可能与 CLI 共享反射元数据，并各自转换输入和输出。以 `AAsset*` 为例，当前 CLI 可以接收宿主可解析的资源 ID 或路径；TypeScript 绑定原本考虑使用宿主提供的对象句柄。具体的标识、对象所有权和错误传递方式尚未定稿。
+当前仍待后续讨论的事项：
 
-当前范围之外、仍待后续讨论的事项：
-
-- TypeScript 绑定运行在哪种 JavaScript 宿主中，以及模块加载方式。
-- TypeScript 的继承、回调、对象所有权和生命周期契约。
-- 五个基础宏是否增加 TypeScript 导出选项或专用宏。
+- 阶段三的 TypeScript 继承、虚函数重写与回调。
+- 跨线程从 C++ 进入脚本的调度与错误传递。
+- 其他 JavaScript 宿主，以及接口或委托专用宏。

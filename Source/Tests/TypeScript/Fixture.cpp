@@ -1,0 +1,176 @@
+#include "Fixture.h"
+
+#include <limits>
+#include <cmath>
+
+namespace TsFixture
+{
+    NativeCounter::NativeCounter(int Start) : Value(Start) {}
+    NativeCounter::NativeCounter(double Start) : Value(1000 + static_cast<int>(Start)) {}
+    NativeCounter::~NativeCounter() { ++Destroyed; }
+
+    int NativeCounter::Add(int Delta)
+    {
+        Value += Delta;
+        return Value;
+    }
+
+    int NativeCounter::Read() const { return Value; }
+    int NativeCounter::Twice(int Input) { return Input * 2; }
+
+    int NativeCounter::AddTo(NativeCounter& Other, int Delta)
+    {
+        Other.Value += Delta;
+        return Other.Value;
+    }
+
+    int NativeCounter::Bump(int Delta)
+    {
+        Value += Delta;
+        return Value;
+    }
+
+    namespace
+    {
+        NativeCounter Borrowed{7};
+    }
+
+    int Sum(int Left, const int& Right) { return Left + Right; }
+    int Constant(int Value) { return Value; }
+
+    std::expected<std::string, std::string> Greet(const std::string& Name, int Times)
+    {
+        if (Name == "fail")
+            return std::unexpected("greeting failed");
+        if (Times < 0)
+            return std::unexpected("negative repetitions");
+        std::string Result;
+        for (int Index = 0; Index < Times; ++Index)
+            Result += Name;
+        return Result;
+    }
+
+    NativeOptions Echo(NativeOptions Input) { return Input; }
+    NativeMode Next(NativeMode Mode) { return Mode == NativeMode::Fast ? NativeMode::Slow : NativeMode::Fast; }
+    NativeCounter* BorrowedCounter() { return &Borrowed; }
+    const NativeCounter* ReadOnlyCounter() { return &Borrowed; }
+    bool SameCounter(NativeCounter* Left, NativeCounter* Right) { return Left == Right; }
+    std::uint64_t Wide(std::uint64_t Value) { return Value; }
+    unsigned char Byte(unsigned char Value) { return Value; }
+    double Number(double Value) { return Value; }
+    long double LongNumber(long double Value) { return Value; }
+    long double LargeNumber() { return std::numeric_limits<long double>::max(); }
+    bool LongDoubleWider() { return std::numeric_limits<long double>::max_exponent >
+                                     std::numeric_limits<double>::max_exponent; }
+    long double NotANumber() { return std::numeric_limits<long double>::quiet_NaN(); }
+    std::uintptr_t Address(const NativeCounter& Value) { return reinterpret_cast<std::uintptr_t>(&Value); }
+    std::uintptr_t Address(NativeCounter* Value) { return reinterpret_cast<std::uintptr_t>(Value); }
+    int OptionHidden(const NativeOptions& Input) { return Input.Hidden; }
+    std::uintptr_t OptionCounter(const NativeOptions& Input) { return reinterpret_cast<std::uintptr_t>(Input.Counter); }
+    NativeMode NamespaceMode() { return NativeMode::Fast; }
+
+    NativeBag EchoBag(NativeBag Input) { return Input; }
+
+    std::vector<int> DoubleAll(std::vector<int> Values)
+    {
+        for (int& Value : Values)
+            Value *= 2;
+        return Values;
+    }
+
+    std::vector<std::string> RepeatNames(const std::vector<std::string>& Names, int Times)
+    {
+        std::vector<std::string> Result;
+        for (const std::string& Name : Names)
+            for (int Index = 0; Index < Times; ++Index)
+                Result.push_back(Name);
+        return Result;
+    }
+
+    std::array<int, 3> Triple(const std::array<int, 3>& Values)
+    {
+        return {Values[0] * 3, Values[1] * 3, Values[2] * 3};
+    }
+
+    std::map<std::string, int> CountWords(const std::map<std::string, int>& Input)
+    {
+        std::map<std::string, int> Result;
+        for (const auto& [Key, Value] : Input)
+            Result[Key] = Value + 1;
+        return Result;
+    }
+
+    std::unordered_map<std::string, int> MapEcho(const std::unordered_map<std::string, int>& Input)
+    {
+        return Input;
+    }
+
+    std::set<int> Unique(const std::set<int>& Input)
+    {
+        return Input;
+    }
+
+    std::unordered_set<int> SetEcho(const std::unordered_set<int>& Input)
+    {
+        return Input;
+    }
+
+    std::vector<std::vector<int>> Nested(std::vector<std::vector<int>> Input)
+    {
+        for (auto& Inner : Input)
+            for (int& Value : Inner)
+                Value += 1;
+        return Input;
+    }
+
+    std::vector<NativeCounter*> Counters(const std::vector<NativeCounter*>& Input)
+    {
+        return Input;
+    }
+
+    std::optional<int> MaybeAdd(std::optional<int> Value, int Delta)
+    {
+        if (!Value)
+            return std::nullopt;
+        return *Value + Delta;
+    }
+
+    std::optional<std::string> MaybeName(bool Present)
+    {
+        if (!Present)
+            return std::nullopt;
+        return std::string("named");
+    }
+
+    std::optional<std::vector<int>> MaybeList(std::optional<std::vector<int>> Input)
+    {
+        return Input;
+    }
+
+    std::optional<NativeCounter*> MaybeCounter(bool Present)
+    {
+        return Present ? std::optional<NativeCounter*>(&Borrowed) : std::nullopt;
+    }
+
+    std::unique_ptr<NativeCounter> MakeCounter(int Start)
+    {
+        return std::make_unique<NativeCounter>(Start);
+    }
+
+    std::unique_ptr<NativeCounter> MakeNullCounter()
+    {
+        return {};
+    }
+
+    std::expected<std::unique_ptr<NativeCounter>, std::string> TryCounter(int Start)
+    {
+        if (Start < 0)
+            return std::unexpected("negative counter");
+        return std::make_unique<NativeCounter>(Start);
+    }
+
+    int DestroyedCount()
+    {
+        return NativeCounter::Destroyed;
+    }
+}

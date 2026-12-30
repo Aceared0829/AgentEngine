@@ -78,10 +78,20 @@ namespace AgentEngine.ReflectionCodeGen
         private static string FormatPairs(IEnumerable<(string Name, string Value)> Items) =>
             "{" + string.Join(", ", Items.Select(Item => $"{{{MakeLiteral(Item.Name)}, {MakeLiteral(Item.Value)}}}")) + "}";
 
+        internal static string TypeScriptDescribeName(string Module, int Index) => $"Describe{Module}TypeScriptType{Index}";
+        internal static string TypeScriptAdoptName(string Module, int Index) => $"Adopt{Module}TypeScriptType{Index}";
+
         // 生成单个显式注册入口，宿主通过符号引用保留静态库中的注册代码。
-        public static string? Generate(string Module, List<string> Headers, List<FCommand> Commands, List<FReflectedType> Types)
+        public static string? Generate(string Module, List<string> Headers, List<FCommand> Commands, List<FReflectedType> Types,
+            IEnumerable<string>? TypeScriptTypeNames = null)
         {
-            var CppSource = new StringBuilder("#include <new>\n#include <AgentEngine/Reflection/Types.h>\n#include <AgentEngine/Reflection/Annotations.h>\n");
+            var TypeScriptTypes = new Dictionary<string, int>(StringComparer.Ordinal);
+            if (TypeScriptTypeNames != null)
+            {
+                foreach (string Name in TypeScriptTypeNames)
+                    TypeScriptTypes.TryAdd(Name, TypeScriptTypes.Count);
+            }
+            var CppSource = new StringBuilder("#include <memory>\n#include <new>\n#include <utility>\n#include <AgentEngine/Reflection/Types.h>\n#include <AgentEngine/Reflection/Annotations.h>\n");
             if (Commands.Count > 0)
             {
                 CppSource.AppendLine("#include <AgentEngine/CLI/Registry.h>");
@@ -199,7 +209,31 @@ namespace AgentEngine.ReflectionCodeGen
                     CppSource.AppendLine($"        return {Invocation};");
                     CppSource.AppendLine("    }");
                 }
+                if (NativeType.Kind == "Class" && TypeScriptTypes.ContainsKey(NativeType.Name))
+                {
+                    // 只有 TS 导出类需要把 unique_ptr 返回值转成独占 DynamicObject；友元可调用私有构造。
+                    CppSource.AppendLine($"    static AgentEngine::DynamicObject Adopt(std::unique_ptr<{Owner}> Object)");
+                    CppSource.AppendLine("    {");
+                    CppSource.AppendLine($"        return AgentEngine::DynamicObject(Object.release(), [](void* Pointer) {{ delete static_cast<{Owner}*>(Pointer); }});");
+                    CppSource.AppendLine("    }");
+                }
                 CppSource.AppendLine("};");
+                if (TypeScriptTypes.TryGetValue(NativeType.Name, out int TSIndex))
+                {
+                    string Describe = TypeScriptDescribeName(Module, TSIndex);
+                    CppSource.AppendLine($"AgentEngine::TypeInfo {Describe}()");
+                    CppSource.AppendLine("{");
+                    CppSource.AppendLine($"    return AgentEngine::Detail::TypeAccess<{Owner}>::Describe();");
+                    CppSource.AppendLine("}");
+                    if (NativeType.Kind == "Class")
+                    {
+                        string Adopt = TypeScriptAdoptName(Module, TSIndex);
+                        CppSource.AppendLine($"AgentEngine::DynamicObject {Adopt}(std::unique_ptr<{Owner}> Object)");
+                        CppSource.AppendLine("{");
+                        CppSource.AppendLine($"    return AgentEngine::Detail::TypeAccess<{Owner}>::Adopt(std::move(Object));");
+                        CppSource.AppendLine("}");
+                    }
+                }
             }
 
             CppSource.AppendLine($"AgentEngine::RegistrationResult Register{Module}Types(AgentEngine::TypeRegistry& Registry)\n{{");

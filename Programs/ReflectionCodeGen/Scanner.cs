@@ -269,8 +269,13 @@ namespace AgentEngine.ReflectionCodeGen
         /// <summary>在同一个翻译单元中关联活动分支的宏和 AST，依赖头只用于解析。</summary>
         public static unsafe List<FCommand>? Scan(
             string Header, string[] Flags, CXUnsavedFile[] Overlay,
-            HashSet<string> Dependencies, List<FReflectedType> Types, string? Body)
+            HashSet<string> Dependencies, List<FReflectedType> Types, string? Body,
+            out List<FSTSType> TypeScriptTypes, out List<FSTSFunction> TypeScriptFunctions,
+            out List<FSTSStaticValue> TypeScriptStaticValues)
         {
+            TypeScriptTypes = [];
+            TypeScriptFunctions = [];
+            TypeScriptStaticValues = [];
             using var ClangIndex = CXIndex.Create(false, false);
             using var Unit = CXTranslationUnit.Parse(ClangIndex, Header, Flags, Overlay,
                 CXTranslationUnit_DetailedPreprocessingRecord | CXTranslationUnit_SkipFunctionBodies);
@@ -287,6 +292,9 @@ namespace AgentEngine.ReflectionCodeGen
             var Markers = new List<CXCursor>();
             var Includes = new List<string>();
             var Declarations = new Dictionary<uint, CXCursor>();
+            var Variables = new Dictionary<uint, CXCursor>();
+            var FunctionTargets = new Dictionary<uint, CXCursor>();
+            var ParsedOptions = new Dictionary<uint, FAnnotationOptions>();
             Unit.Cursor.VisitChildren((Cursor, Parent, ClientData) =>
             {
                 if (Cursor.Kind == CXCursor_InclusionDirective)
@@ -326,6 +334,10 @@ namespace AgentEngine.ReflectionCodeGen
                 {
                     Declarations[GetOffset(Cursor.Extent.Start)] = Cursor;
                 }
+                if (Cursor.Kind == CXCursor_VarDecl)
+                {
+                    Variables[GetOffset(Cursor.Extent.Start)] = Cursor;
+                }
 
                 return Cursor.Kind is CXCursor_Namespace or CXCursor_StructDecl or CXCursor_ClassDecl ? CXChildVisit_Recurse : CXChildVisit_Continue;
             }, default);
@@ -346,11 +358,12 @@ namespace AgentEngine.ReflectionCodeGen
                 string Annotation = GetSpelling(Marker.Spelling);
                 string Macro = Encoding.UTF8.GetString(Source.AsSpan((int)Start, (int)(End - Start)));
                 string Content = Macro[(Macro.IndexOf('(') + 1)..^1].Trim();
-                if (Annotation != "AGENT_FUNCTION" && Content.Length > 0 &&
-                    !(Annotation == "AGENT_PROPERTY" && Content == "ReadOnly"))
+                var Options = ParseAnnotationOptions(Annotation, Content, Origin);
+                if (Options == null)
                 {
-                    return Error<List<FCommand>>($"{Origin}: invalid {Annotation} option '{Content}'");
+                    return null;
                 }
+                ParsedOptions[Start] = Options;
                 if (Annotation is "AGENT_ENUM" or "AGENT_CLASS" or "AGENT_STRUCT")
                 {
                     if (!Declarations.TryGetValue(GetDeclarationOffset(Marker, Source, Expansions, Declarations.Keys), out var NativeType))
@@ -372,17 +385,13 @@ namespace AgentEngine.ReflectionCodeGen
                     continue;
                 }
 
-                if (Content.Length == 0)
+                if (!Options.CLIImport && !Options.TSExport)
                 {
                     continue;
                 }
-                var Options = SplitOptions(Content);
-                if (Options == null || Options.Count(Value => Value == "CLIImport") != 1)
-                    return Error<List<FCommand>>($"{Origin}: invalid AGENT_FUNCTION options '{Content}'");
-
                 var Values = new Dictionary<string, string>();
                 var Defaults = new Dictionary<string, string>(StringComparer.Ordinal);
-                foreach (string Option in Options.Where(Value => Value != "CLIImport"))
+                foreach (string Option in Options.CliOptions.Where(Value => Value != "CLIImport"))
                 {
                     var DefaultMatch = Regex.Match(Option, @"^CLIDefault\((.*)\)$");
                     if (DefaultMatch.Success)
@@ -405,10 +414,18 @@ namespace AgentEngine.ReflectionCodeGen
                     if (!Match.Success || !Values.TryAdd(Match.Groups[1].Value, Match.Groups[2].Value))
                         return Error<List<FCommand>>($"{Origin}: invalid CLI option {Option}");
                 }
-                if (!Values.TryGetValue("CLICategory", out var Category) || Category == "commands" ||
-                    !Values.TryGetValue("CLIName", out var Name))
+                string Category = "", Name = "";
+                Values.TryGetValue("CLICategory", out string? CategoryValue);
+                Values.TryGetValue("CLIName", out string? NameValue);
+                Category = CategoryValue ?? "";
+                Name = NameValue ?? "";
+                if (Options.CLIImport && (CategoryValue == null || Category == "commands" || NameValue == null))
                 {
                     return Error<List<FCommand>>($"{Origin}: expected CLIName and non-reserved CLICategory");
+                }
+                if (!Options.CLIImport)
+                {
+                    Values.Clear();
                 }
 
                 Values.TryGetValue("CLIReceiver", out string? Receiver);
@@ -443,6 +460,12 @@ namespace AgentEngine.ReflectionCodeGen
                     End = GetDeclarationOffset(Marker, Source, Expansions, Declarations.Keys);
                     if (!Declarations.TryGetValue(End, out Function) || Function.Kind != CXCursor_FunctionDecl || clang.Cursor_isVariadic(Function) != 0)
                         return Error<List<FCommand>>($"{Origin}: expected a non-variadic free function or member method after AGENT_FUNCTION");
+                }
+
+                FunctionTargets[Start] = Function;
+                if (!Options.CLIImport)
+                {
+                    continue;
                 }
 
                 var Qualified = GetQualifiedName(Function, Origin);
@@ -554,6 +577,15 @@ namespace AgentEngine.ReflectionCodeGen
                     ParameterInfo.ToArray(), new FResult(ResultValue, ResultKind, ResultEnumValues, bReturnsVoid),
                     HelperName, OwnerType, bInstance, PointerType));
             }
+            var TypeScript = ScanTypeScript(Markers, Declarations, Variables, FunctionTargets,
+                ParsedOptions, Source, Expansions, Types);
+            if (TypeScript == null)
+            {
+                return null;
+            }
+            TypeScriptTypes.AddRange(TypeScript.Types);
+            TypeScriptFunctions.AddRange(TypeScript.Functions);
+            TypeScriptStaticValues.AddRange(TypeScript.StaticValues);
             return Commands;
         }
     }

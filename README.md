@@ -20,7 +20,7 @@ Scripts/ci.sh
 
 脚本要求 `cmake`、`ninja`、`dotnet` 和 `clang` 已位于 `PATH`。
 
-Clang 23.1.7 的干净构建已验证，`build/clang` 中 12 项测试全部通过。该构建仍有 [Numeric.cpp](Source/Runtime/Reflection/Numeric.cpp) 的既有 `-Wunused-value` 警告，不影响测试通过；这不是无警告构建声明。
+Clang 23.1.7 的干净构建已验证。启用 Node 头文件时 Debug/Release 共 14 项基础测试通过，其中包含 2 项 TypeScript 验收；提供 TypeScript 编译器入口时另运行 1 项 NodeNext 声明检查。未启用 Node 头文件时运行原有 12 项。构建仍有 [Numeric.cpp](Source/Runtime/Reflection/Numeric.cpp) 的既有 `-Wunused-value` 警告，不影响测试通过；这不是无警告构建声明。
 
 ## 集成
 
@@ -60,6 +60,36 @@ build/debug/Source/Programs/AgentCLI/AgentCLI text join --left "Hello " --right 
 ```sh
 build/debug/Source/Programs/AgentCLI/AgentCLI asset name --asset textures/brick --json
 ```
+
+## TypeScript 导出（阶段一、二）
+
+阶段一、二支持通过 Node.js N-API 从 TypeScript 调用已导出的函数、public 构造、类实例/静态成员、枚举、结构体，以及标量、字符串、类句柄、STL 容器、`std::optional` 和返回 `std::unique_ptr` 的所有权转移。TypeScript 继承/虚函数重写（阶段三）尚未实现。完整契约见 [TypeScript 绑定设计](Docs/SystemDesign/ReflectionTypeScript.md)。
+
+在反射目标上开启 `TS`，再用 `agent_add_typescript_module` 构建 addon：
+
+```cmake
+add_library(AssetTools STATIC Assets.cpp)
+target_link_libraries(AssetTools PRIVATE AgentEngine::AgentEngine)
+agent_enable_reflection(AssetTools TS HEADERS AssetCommands.h)
+agent_add_typescript_module(AssetToolsAddon
+    MODULE AssetTools
+    SOURCES Addon.cpp
+    LIBRARIES AssetTools
+    EXPORT_DIR "${CMAKE_CURRENT_BINARY_DIR}/ts"
+    GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/Generated/Reflection/AssetTools/$<CONFIG>/ts")
+```
+
+声明使用 `AGENT_FUNCTION(TSExport, TSName="importAsset")`、`AGENT_CLASS(TSExport)`、`AGENT_PROPERTY(TSExport, TSReadWrite)` 等标签。生成产物为 `.d.ts`、`.d.mts`、`.mjs` 和 C++ 适配源码；addon 初始化需调用 `RegisterAssetToolsTS(Registry)` 与 `AgentEngine::Interop::Export`，示例见 [测试 addon](Source/Tests/TypeScript/Addon.cpp)。消费方 TypeScript 配置需启用 `ESNext.Disposable`（或更高的 ES lib）以支持 `Symbol.dispose` 与 `using`。
+
+构建机需要 Node 头文件。仓库验收不依赖 npm：
+
+```sh
+cmake --preset debug -DAGENT_NODE_INCLUDE_DIR=/path/to/node/include/node
+cmake --build --preset debug
+ctest --preset debug -R '^AgentEngine\.TypeScript' --output-on-failure
+```
+
+也可设置 `AGENT_NODE_INCLUDE_DIR` 后运行 `Scripts/ci.sh`，同时验证 Debug 和 Release。没有 Node 头文件时 TS 测试会明确跳过。
 
 ## C++ 动态属性与方法
 

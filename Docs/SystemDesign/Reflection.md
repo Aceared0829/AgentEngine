@@ -1,6 +1,6 @@
 # Reflection 层设计
 
-Reflection 面向 C++ 动态访问和 CLI 导出两条已实现路径。一条是在 C++23 函数旁用 `AGENT_FUNCTION` 与多行说明声明 CLI 命令，由构建工具生成查询表；另一条是生成类型、字段、构造函数和方法的动态访问入口。将 C++ 函数、变量、类、枚举和结构体导出到 TypeScript 是保留的设计草案，尚未实现，暂不在当前范围。两条已实现路径共享声明扫描和反射元数据，当前扫描方案、宏选项和构建接入方式如下。
+Reflection 面向 C++ 动态访问和 CLI 导出两条已实现路径。一条是在 C++23 函数旁用 `AGENT_FUNCTION` 与多行说明声明 CLI 命令，由构建工具生成查询表；另一条是生成类型、字段、构造函数和方法的动态访问入口。将 C++ 函数、变量、类、枚举和结构体导出到 TypeScript 的阶段一、二已实现，继承与重写尚未实现。各路径共享声明扫描和反射元数据，当前扫描方案、宏选项和构建接入方式如下。
 
 ## 详细设计
 
@@ -8,7 +8,7 @@ Reflection 面向 C++ 动态访问和 CLI 导出两条已实现路径。一条�
 | --- | --- |
 | [构建与代码生成](ReflectionBuild.md) | 已实现：生成头文件、CMake 接入、扫描与首次构建 |
 | [CLI 查询与调用](ReflectionCLI.md) | 已实现：查询表字段、生成后注册、Agent 列举、帮助与调用 |
-| [TypeScript 绑定](ReflectionTypeScript.md) | 未实现，暂不在当前范围：五个宏的示例、属性访问、继承与虚函数重写草案 |
+| [TypeScript 绑定](ReflectionTypeScript.md) | 阶段一、二已实现：Node N-API、类型映射、容器/optional/所有权；阶段三未实现 |
 
 ## 借鉴 UE 的构建流程
 
@@ -20,11 +20,11 @@ UE 由 Unreal Build Tool 调用 Unreal Header Tool，先解析标记过的头文
 | `Programs/ReflectionCodeGen` | 识别标记、关联声明与注释、校验元数据并生成 C++ |
 | `Runtime/Reflection` | 保存可查询的函数、变量和类型元数据及其访问入口 |
 | `Runtime/CLI` | 按分类和命令名列举、查找并分派命令，生成帮助文本 |
-| `Runtime/Interop` | 保留目录；TypeScript 绑定所需适配尚未实现 |
+| `Runtime/Interop` | 阶段一、二已实现：TS 注册、对象包装、容器/optional 转换与 N-API 适配 |
 
 ## 基础反射宏
 
-反射按声明显式开启。加入扫描清单只决定读取哪些头文件。普通类型、未标记的字段、方法和构造函数仍由原生 C++ 直接使用。扫描器根据宏名识别声明种类，再从 C++ 声明取得类型、作用域和成员关系。CLI 导出由 `AGENT_FUNCTION` 的选项表达；TypeScript 导出选项尚未实现。
+反射按声明显式开启。加入扫描清单只决定读取哪些头文件。普通类型、未标记的字段、方法和构造函数仍由原生 C++ 直接使用。扫描器根据宏名识别声明种类，再从 C++ 声明取得类型、作用域和成员关系。CLI 导出由 `AGENT_FUNCTION` 的选项表达；TypeScript 支持 `TSExport`、`TSReadOnly`、`TSReadWrite` 和 `TSName`。
 
 | 宏 | 放置位置 | 当前反射信息 |
 | --- | --- | --- |
@@ -54,7 +54,7 @@ UE 由 Unreal Build Tool 调用 Unreal Header Tool，先解析标记过的头文
 
 ## 函数标记和注释
 
-当前 CLI 支持从头文件中具名、具有外部链接的非模板自由函数和非变参成员方法。成员方法所属类型必须标记 `AGENT_CLASS` 或 `AGENT_STRUCT`；右值限定和 `volatile` 限定方法在生成期报告不支持。函数定义可留在 `.cpp` 里。一个函数只在一个声明处标记。TypeScript 导出尚未实现，详见 [TypeScript 绑定设计](ReflectionTypeScript.md)。
+当前 CLI 支持从头文件中具名、具有外部链接的非模板自由函数和非变参成员方法。成员方法所属类型必须标记 `AGENT_CLASS` 或 `AGENT_STRUCT`；右值限定和 `volatile` 限定方法在生成期报告不支持。函数定义可留在 `.cpp` 里。一个函数只在一个声明处标记。TypeScript 阶段一、二已实现，详见 [TypeScript 绑定设计](ReflectionTypeScript.md)。
 
 ```cpp
 /**
@@ -99,10 +99,10 @@ bool NativeTextureImportTask::Run(const ImportOptions& Options)
 
 ## 当前范围与后续设计点
 
-当前已实现显式头文件扫描、基于 libclang 的声明解析、生成头和注册单元、C++ 动态反射以及 CLI 查询与调用。构建接入和验收场景见 [Reflection 构建与代码生成](ReflectionBuild.md)。
+当前已实现显式头文件扫描、基于 libclang 的声明解析、生成头和注册单元、C++ 动态反射、CLI 查询与调用，以及 TypeScript 绑定阶段一、二。构建接入和验收场景见 [Reflection 构建与代码生成](ReflectionBuild.md)，TS 实施边界见 [TypeScript 绑定设计](ReflectionTypeScript.md)。
 
 以下内容仍未实现或仍待后续讨论：
 
-- TypeScript 的 JavaScript 宿主、绑定产物、类型映射及模块加载方式。
-- TypeScript 导出宏选项、继承时的生命周期和回调契约。
-- 是否增加接口或委托专用宏。
+- TypeScript 阶段三的继承、虚函数重写与回调。
+- 跨线程从 C++ 进入脚本的调度与错误传递。
+- 其他 JavaScript 宿主，以及是否增加接口或委托专用宏。

@@ -107,6 +107,28 @@ namespace AgentEngine
 
     namespace Detail
     {
+        /** const 引用既接受历史值类型，也接受跨语言借用的 reference_wrapper；绑定描述时登记兼容关系。 */
+        inline std::map<std::type_index, std::type_index>& ReferenceArgumentTypes()
+        {
+            static thread_local std::map<std::type_index, std::type_index> Types;
+            return Types;
+        }
+
+        template<class T>
+        void NoteReferenceArgument()
+        {
+            if constexpr (std::is_lvalue_reference_v<T> && std::is_const_v<std::remove_reference_t<T>> &&
+                          std::is_copy_constructible_v<std::remove_cvref_t<T>>)
+                ReferenceArgumentTypes().emplace(typeid(std::reference_wrapper<std::remove_reference_t<T>>),
+                                                 typeid(std::remove_cvref_t<T>));
+        }
+
+        inline std::type_index StoredReferenceArgument(std::type_index Borrowed)
+        {
+            auto It = ReferenceArgumentTypes().find(Borrowed);
+            return It == ReferenceArgumentTypes().end() ? Borrowed : It->second;
+        }
+
         // 可写引用必须由调用者显式借出，确保写回原变量而非 std::any 中的副本。
         template<class T>
         inline constexpr bool Writable = std::is_lvalue_reference_v<T> &&
@@ -119,13 +141,38 @@ namespace AgentEngine
                                           std::remove_cvref_t<T>>;
 
         template<class T>
+        bool HasInput(const std::any& Input)
+        {
+            if (std::any_cast<Stored<T>>(&Input))
+                return true;
+            // 可复制 const 左值引用历史上按值存储；跨语言借用可额外携带 const reference_wrapper。
+            if constexpr (std::is_lvalue_reference_v<T> && std::is_const_v<std::remove_reference_t<T>> &&
+                          std::is_copy_constructible_v<std::remove_cvref_t<T>>)
+                return std::any_cast<std::reference_wrapper<std::remove_reference_t<T>>>(&Input) != nullptr;
+            return false;
+        }
+
+        template<class T>
         decltype(auto) Unpack(const std::any& Input)
         {
             auto* Value = std::any_cast<Stored<T>>(&Input);
-            if constexpr (std::is_same_v<Stored<T>, std::reference_wrapper<std::remove_reference_t<T>>>)
-                return Value->get();
-            else
-                return *Value;
+            if (Value)
+            {
+                if constexpr (std::is_same_v<Stored<T>, std::reference_wrapper<std::remove_reference_t<T>>>)
+                    return Value->get();
+                else if constexpr (std::is_lvalue_reference_v<T>)
+                    return static_cast<T>(*Value);
+                else
+                    return *Value;
+            }
+            if constexpr (std::is_lvalue_reference_v<T> && std::is_const_v<std::remove_reference_t<T>> &&
+                          std::is_copy_constructible_v<std::remove_cvref_t<T>>)
+            {
+                auto* Borrowed = std::any_cast<std::reference_wrapper<std::remove_reference_t<T>>>(&Input);
+                if (Borrowed)
+                    return Borrowed->get();
+            }
+            throw std::bad_any_cast();
         }
 
         /** 将原生调用结果统一封装，void 调用成功时返回空 any。 */
@@ -161,7 +208,7 @@ namespace AgentEngine
                 return std::unexpected(ReflectionError::ArgumentCount);
 
             using Parameters = std::tuple<Args...>;
-            if (!(... && (std::any_cast<Stored<std::tuple_element_t<I, Parameters>>>(&Inputs[I]) != nullptr)))
+            if (!(... && HasInput<std::tuple_element_t<I, Parameters>>(Inputs[I])))
                 return std::unexpected(ReflectionError::TypeMismatch);
 
             if constexpr (((std::is_rvalue_reference_v<Args> || (!std::is_reference_v<Args> &&
@@ -183,6 +230,7 @@ namespace AgentEngine
         MethodInfo BindInstance(std::string Name, std::string Type, ShortCall)
         {
             constexpr auto Required = sizeof...(Args) - Defaults;
+            (NoteReferenceArgument<Args>(), ...);
             return {std::move(Name), std::move(Type), {typeid(Stored<Args>)...},
                     std::is_const_v<Owner>, false, Required,
                 [](const ObjectView& View, std::span<const std::any> Inputs) -> ReflectionResult

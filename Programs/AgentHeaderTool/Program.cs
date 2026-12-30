@@ -36,14 +36,14 @@ namespace AgentEngine.HeaderTool
             using var Overlay = new VirtualHeaders();
             var Headers = new List<string>();
             var Bodies = new Dictionary<string, string>();
-            string? Output = null, Module = null, SourceRoot = null;
+            string? Output = null, Module = null, SourceRoot = null, TypeScriptDirectory = null;
             var Flags = new List<string> { "-xc++", "-std=c++23", "-Wno-pragma-once-outside-header" };
             for (int Index = 0; Index < Args.Length; ++Index)
             {
                 int RequiredCount = Args[Index] switch
                 {
                     "--body" => 2,
-                    "--source-root" or "--header" or "--module" or "--out" or "--virtual-header" => 1,
+                    "--source-root" or "--header" or "--module" or "--out" or "--ts-dir" or "--virtual-header" => 1,
                     _ => 0
                 };
                 if (Args.Length - Index <= RequiredCount)
@@ -64,6 +64,9 @@ namespace AgentEngine.HeaderTool
                         break;
                     case "--out":
                         Output = Args[++Index];
+                        break;
+                    case "--ts-dir":
+                        TypeScriptDirectory = Path.GetFullPath(Args[++Index]);
                         break;
                     // 首次和增量扫描都覆盖本目标的生成头，避免旧行号宏污染新声明。
                     case "--body":
@@ -98,6 +101,9 @@ namespace AgentEngine.HeaderTool
             var Dependencies = new HashSet<string>(Headers);
             var Commands = new List<FCommand>();
             var Types = new List<FReflectedType>();
+            var TypeScriptTypes = new List<FSTSType>();
+            var TypeScriptFunctions = new List<FSTSFunction>();
+            var TypeScriptStaticValues = new List<FSTSStaticValue>();
             var Generated = new Dictionary<string, string>();
             foreach (var Header in Headers)
             {
@@ -108,7 +114,8 @@ namespace AgentEngine.HeaderTool
                     return Fail($"Missing header: {Header}");
                 }
 
-                var Scanned = Scanner.Scan(Header, Flags.ToArray(), Overlay.ToArray(), Dependencies, LocalTypes, Body);
+                var Scanned = Scanner.Scan(Header, Flags.ToArray(), Overlay.ToArray(), Dependencies, LocalTypes, Body,
+                    out var LocalTypeScriptTypes, out var LocalTypeScriptFunctions, out var LocalTypeScriptStaticValues);
                 if (Scanned == null)
                 {
                     return 1;
@@ -116,6 +123,9 @@ namespace AgentEngine.HeaderTool
 
                 Commands.AddRange(Scanned);
                 Types.AddRange(LocalTypes);
+                TypeScriptTypes.AddRange(LocalTypeScriptTypes);
+                TypeScriptFunctions.AddRange(LocalTypeScriptFunctions);
+                TypeScriptStaticValues.AddRange(LocalTypeScriptStaticValues);
                 if (Body != null)
                 {
                     string FileId = "AGENT_FILE_" + Convert.ToHexString(
@@ -137,8 +147,16 @@ namespace AgentEngine.HeaderTool
                 }
             }
 
+            var TypeScriptModule = new FSTypeScriptModule(TypeScriptTypes, TypeScriptFunctions, TypeScriptStaticValues);
+            if (!Scanner.ValidateTypeScriptModule(TypeScriptModule))
+            {
+                return 1;
+            }
+
             if (Output == null)
             {
+                if (TypeScriptDirectory != null)
+                    return Fail("--ts-dir requires --out and --module");
                 Console.WriteLine(JsonSerializer.Serialize(Commands));
             }
             else
@@ -154,8 +172,16 @@ namespace AgentEngine.HeaderTool
                 }
 
                 var Includes = Headers.Select(Header => Path.GetRelativePath(SourceRoot ?? Environment.CurrentDirectory, Header)).ToList();
-                var CppSource = Generator.Generate(Module, Includes, Commands, Types);
+                var CppSource = Generator.Generate(Module, Includes, Commands, Types,
+                    TypeScriptTypes.Select(Type => Type.NativeName));
                 if (CppSource == null)
+                {
+                    return 1;
+                }
+
+                var TypeScriptOutputs = TypeScriptDirectory == null ? new Dictionary<string, string>() :
+                    TypeScriptGenerator.Generate(Module, TypeScriptModule, Includes);
+                if (TypeScriptOutputs == null)
                 {
                     return 1;
                 }
@@ -168,6 +194,12 @@ namespace AgentEngine.HeaderTool
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(Output))!);
                 Publish(Output + ".d", DepPath(Output + ".stamp") + ": " +
                     string.Join(" ", Dependencies.Select(DepPath).Order(StringComparer.Ordinal)) + "\n");
+                foreach (var (FilePath, Contents) in TypeScriptOutputs)
+                {
+                    string FullPath = Path.Combine(TypeScriptDirectory!, FilePath);
+                    Directory.CreateDirectory(Path.GetDirectoryName(FullPath)!);
+                    Publish(FullPath, Contents);
+                }
                 Publish(Output, CppSource);
                 // 仅回收本目标上次生成清单中的头，限制在当前配置的 include 根目录内。
                 string Manifest = Output + ".headers";

@@ -1,0 +1,331 @@
+#include <AgentEngine/Interop/Registry.h>
+
+#include <algorithm>
+#include <stdexcept>
+#include <utility>
+
+namespace AgentEngine::Interop
+{
+    namespace
+    {
+        std::string DescribeName(std::string_view Name, std::string_view Kind)
+        {
+            return std::string(Kind) + " '" + std::string(Name) + "'";
+        }
+
+        bool HasDuplicateNames(const auto& Entries)
+        {
+            std::map<std::string, int, std::less<>> Counts;
+            for (const auto& Entry : Entries)
+                if (!Entry.Name.empty() && ++Counts[Entry.Name] > 1)
+                    return true;
+            return false;
+        }
+
+        bool SameDescriptor(const ValueDescriptor& Left, const ValueDescriptor& Right)
+        {
+            // 形状相同即视为同一描述，保留首份回调；多个模块可为同一复合类型生成不同地址的等价回调。
+            return Left.Kind == Right.Kind && Left.NativeType == Right.NativeType &&
+                   Left.Element.Type == Right.Element.Type &&
+                   Left.Element.ClassHandle == Right.Element.ClassHandle &&
+                   Left.Key.Type == Right.Key.Type && Left.Key.ClassHandle == Right.Key.ClassHandle &&
+                   Left.Value.Type == Right.Value.Type &&
+                   Left.Value.ClassHandle == Right.Value.ClassHandle &&
+                   Left.FixedSize == Right.FixedSize;
+        }
+
+        std::string DescribeDescriptor(std::type_index Type)
+        {
+            return Type == typeid(void) ? std::string("<void>") : std::string(Type.name());
+        }
+    }
+
+    RegistrationResult Registry::ReserveName(std::string_view Name, std::string_view Kind,
+                                             std::string_view OwnerType,
+                                             std::string_view RegisteringType)
+    {
+        if (Name.empty())
+            return std::unexpected("Empty " + std::string(Kind) + " export name");
+        if (auto It = ExportNames.find(Name); It != ExportNames.end())
+            return std::unexpected("Duplicate TS export " + DescribeName(Name, Kind) + " and " +
+                                   DescribeName(Name, It->second));
+
+        if (!OwnerType.empty())
+        {
+            const auto Prefix = std::string(OwnerType) + '.';
+            const auto Member = Name.starts_with(Prefix) ? Name.substr(Prefix.size()) : std::string_view{};
+            if (Member.empty() || Member.find('.') != std::string_view::npos)
+                return std::unexpected("Static member '" + std::string(Name) + "' is not a direct child of '" +
+                                       std::string(OwnerType) + "'");
+        }
+
+        // 名称同时描述值路径。只有显式声明 OwnerType 的静态成员可以挂在类构造函数下。
+        for (std::string_view Path = Name; !Path.empty();)
+        {
+            const auto Dot = Path.rfind('.');
+            const auto Parent = Dot == std::string_view::npos ? std::string_view{} : Path.substr(0, Dot);
+            if (!Parent.empty())
+            {
+                if (auto It = ExportNames.find(Parent); It != ExportNames.end())
+                {
+                    const bool bOwnedStaticChild = !OwnerType.empty() && Parent == OwnerType &&
+                                                   (It->second == "class" || It->second == "struct");
+                    if (!bOwnedStaticChild)
+                        return std::unexpected("TS export path conflict between " +
+                                               DescribeName(Parent, It->second) + " and " +
+                                               DescribeName(Name, Kind));
+                }
+            }
+            if (Dot == std::string_view::npos)
+                break;
+            Path = Parent;
+        }
+        for (auto It = ExportNames.lower_bound(Name); It != ExportNames.end(); ++It)
+        {
+            if (!It->first.starts_with(Name))
+                break;
+            if (It->first.size() == Name.size() || It->first[Name.size()] != '.')
+                continue;
+            bool bPendingStaticChild = false;
+            if (!RegisteringType.empty())
+            {
+                auto Owner = ExportOwners.find(It->first);
+                bPendingStaticChild = Owner != ExportOwners.end() && Owner->second == RegisteringType;
+            }
+            if (!bPendingStaticChild)
+                return std::unexpected("TS export path conflict between " + DescribeName(Name, Kind) +
+                                       " and " + DescribeName(It->first, It->second));
+        }
+        return {};
+    }
+
+    RegistrationResult Registry::AddFunction(Function Entry)
+    {
+        if (!Entry.Invoke)
+            return std::unexpected("Function '" + Entry.Name + "' has no invoke adapter");
+        if (Entry.RequiredArguments != Function::FullArguments &&
+            Entry.RequiredArguments > Entry.Parameters.size())
+            return std::unexpected("Function '" + Entry.Name + "' has an invalid required argument count");
+        if (!Entry.ParameterNames.empty() && Entry.ParameterNames.size() != Entry.Parameters.size())
+            return std::unexpected("Function '" + Entry.Name + "' has mismatched parameter names");
+        if (auto Result = ReserveName(Entry.Name, "function", Entry.OwnerType); !Result)
+            return Result;
+
+        auto PendingFunctions = FunctionEntries;
+        PendingFunctions.push_back(std::move(Entry));
+        auto PendingNames = ExportNames;
+        PendingNames.emplace(PendingFunctions.back().Name, "function");
+        auto PendingOwners = ExportOwners;
+        if (!PendingFunctions.back().OwnerType.empty())
+            PendingOwners.emplace(PendingFunctions.back().Name, PendingFunctions.back().OwnerType);
+        FunctionEntries = std::move(PendingFunctions);
+        ExportNames = std::move(PendingNames);
+        ExportOwners = std::move(PendingOwners);
+        return {};
+    }
+
+    RegistrationResult Registry::AddType(TypeExport Entry)
+    {
+        if (!Entry.Describe)
+            return std::unexpected("Type '" + Entry.Name + "' has no native description");
+        const std::string_view ExportKind = Entry.Kind == AgentEngine::TypeKind::Class ? "class" :
+                                            Entry.Kind == AgentEngine::TypeKind::Struct ? "struct" : "enum";
+        const auto RegisteringType = Entry.Kind == AgentEngine::TypeKind::Class ||
+                                             Entry.Kind == AgentEngine::TypeKind::Struct
+                                         ? Entry.Name : std::string_view{};
+        if (auto Result = ReserveName(Entry.Name, ExportKind, {}, RegisteringType); !Result)
+            return Result;
+        if (HasDuplicateNames(Entry.Properties))
+            return std::unexpected("Type '" + Entry.Name + "' has duplicate property names");
+        if (HasDuplicateNames(Entry.Methods))
+            return std::unexpected("Type '" + Entry.Name + "' has duplicate method names");
+
+        for (const auto& Property : Entry.Properties)
+        {
+            if (Property.Name.empty() || Property.NativeName.empty())
+                return std::unexpected("Type '" + Entry.Name + "' has an unnamed property");
+            if (std::ranges::any_of(Entry.Methods, [&](const Method& M) { return M.Name == Property.Name; }))
+                return std::unexpected("Type '" + Entry.Name + "' has property/method name conflict at '" +
+                                       Property.Name + "'");
+            if (Entry.Kind == AgentEngine::TypeKind::Struct)
+            {
+                if (!Property.Read)
+                    return std::unexpected("Struct property '" + Entry.Name + "." + Property.Name +
+                                           "' has no field reader");
+            }
+            else if (!Property.ReadObject || (!Property.ReadOnly && !Property.WriteObject))
+                return std::unexpected("Class property '" + Entry.Name + "." + Property.Name +
+                                       "' has no object accessor");
+        }
+        for (const auto& Method : Entry.Methods)
+        {
+            if (Method.Name.empty() || Method.NativeName.empty() || Method.Signature.empty() ||
+                (!Method.Invoke && !Method.InvokeObject))
+                return std::unexpected("Type '" + Entry.Name + "' has an incomplete method description");
+            if (Entry.Kind == AgentEngine::TypeKind::Class && !Method.InvokeObject)
+                return std::unexpected("Class method '" + Entry.Name + "." + Method.Name +
+                                       "' has no object invoke adapter");
+        }
+        if (Entry.Kind == AgentEngine::TypeKind::Struct)
+        {
+            if (!Entry.Construct)
+                return std::unexpected("Struct '" + Entry.Name + "' has no value factory");
+        }
+        else if (Entry.Kind == AgentEngine::TypeKind::Class && !Entry.Handle)
+            return std::unexpected("Class '" + Entry.Name + "' has no DynamicObject handle adapter");
+
+        AgentEngine::TypeInfo Native;
+        try
+        {
+            Native = Entry.Describe();
+        }
+        catch (const std::exception& Error)
+        {
+            return std::unexpected("Describing type '" + Entry.Name + "' failed: " + Error.what());
+        }
+        catch (...)
+        {
+            return std::unexpected("Describing type '" + Entry.Name + "' failed");
+        }
+        if (Native.Name.empty() || Native.NativeType == typeid(void))
+            return std::unexpected("Type '" + Entry.Name + "' has an incomplete native description");
+        if (Native.Kind != Entry.Kind)
+            return std::unexpected("Type '" + Entry.Name +
+                                   "' disagrees with its native TypeInfo kind");
+        for (const auto& Method : Entry.Methods)
+        {
+            if (Method.ParameterNames.empty())
+                continue;
+            auto NativeMethod = std::ranges::find(Native.Methods, Method.NativeName, &AgentEngine::MethodInfo::Name);
+            if (NativeMethod != Native.Methods.end() && NativeMethod->Type == Method.Signature &&
+                NativeMethod->ParameterTypes.size() != Method.ParameterNames.size())
+                return std::unexpected("Method '" + Entry.Name + "." + Method.Name +
+                                       "' has mismatched parameter names");
+        }
+
+        // TypeRegistry 没有批量/回滚入口，因此在副本上验证后再整体提交。
+        const auto NativeName = Native.Name;
+        auto Pending = Reflection;
+        if (auto Result = Pending.Add(std::move(Native)); !Result)
+            return Result;
+        const auto* Committed = Pending.Find(NativeName);
+        if (!Committed)
+            return std::unexpected("Type '" + Entry.Name + "' has no committed native name");
+
+        const auto NativeType = Committed->NativeType;
+        Entry.NativeName = NativeName;
+        Entry.NativeType = NativeType;
+        auto PendingTypes = TypeEntries;
+        PendingTypes.push_back(std::move(Entry));
+        auto PendingNativeNames = NativeNames;
+        PendingNativeNames.emplace(NativeType, NativeName);
+        auto PendingExportNames = ExportNames;
+        PendingExportNames.emplace(PendingTypes.back().Name, ExportKind);
+
+        Reflection = std::move(Pending);
+        NativeNames = std::move(PendingNativeNames);
+        TypeEntries = std::move(PendingTypes);
+        ExportNames = std::move(PendingExportNames);
+        return {};
+    }
+
+    RegistrationResult Registry::AddStaticValue(StaticValue Entry)
+    {
+        if (!Entry.Get || Entry.Type == typeid(void))
+            return std::unexpected("Static value '" + Entry.Name + "' has an incomplete description");
+        if (!Entry.ReadOnly && !Entry.Set)
+            return std::unexpected("Writable static value '" + Entry.Name + "' has no setter");
+        if (auto Result = ReserveName(Entry.Name, "static value", Entry.OwnerType); !Result)
+            return Result;
+
+        auto PendingValues = StaticEntries;
+        PendingValues.push_back(std::move(Entry));
+        auto PendingNames = ExportNames;
+        PendingNames.emplace(PendingValues.back().Name, "static value");
+        auto PendingOwners = ExportOwners;
+        if (!PendingValues.back().OwnerType.empty())
+            PendingOwners.emplace(PendingValues.back().Name, PendingValues.back().OwnerType);
+        StaticEntries = std::move(PendingValues);
+        ExportNames = std::move(PendingNames);
+        ExportOwners = std::move(PendingOwners);
+        return {};
+    }
+
+    const AgentEngine::TypeInfo* Registry::Find(std::string_view NativeName) const
+    {
+        return Reflection.Find(NativeName);
+    }
+
+    const AgentEngine::TypeInfo* Registry::FindNative(std::type_index Type) const
+    {
+        auto It = NativeNames.find(Type);
+        return It == NativeNames.end() ? nullptr : Reflection.Find(It->second);
+    }
+
+    RegistrationResult Registry::AddDescriptor(ValueDescriptor Entry)
+    {
+        if (Entry.NativeType == typeid(void))
+            return std::unexpected("Value descriptor has no native type");
+        const auto NativeName = DescribeDescriptor(Entry.NativeType);
+        switch (Entry.Kind)
+        {
+            case ValueKind::Optional:
+                if (Entry.Element.Type == typeid(void))
+                    return std::unexpected("Optional descriptor for '" + NativeName +
+                                           "' has no element type");
+                if (!Entry.MakeNone || !Entry.MakeSome || !Entry.HasValue || !Entry.GetValue)
+                    return std::unexpected("Optional descriptor for '" + NativeName +
+                                           "' has incomplete callbacks");
+                break;
+            case ValueKind::Sequence:
+                if (Entry.Element.Type == typeid(void))
+                    return std::unexpected("Sequence descriptor for '" + NativeName +
+                                           "' has no element type");
+                if (!Entry.MakeSequence || !Entry.GetSequence)
+                    return std::unexpected("Sequence descriptor for '" + NativeName +
+                                           "' has incomplete callbacks");
+                break;
+            case ValueKind::FixedArray:
+                if (Entry.Element.Type == typeid(void))
+                    return std::unexpected("Fixed-array descriptor for '" + NativeName +
+                                           "' has no element type");
+                if (!Entry.MakeSequence || !Entry.GetSequence)
+                    return std::unexpected("Fixed-array descriptor for '" + NativeName +
+                                           "' has incomplete callbacks");
+                break;
+            case ValueKind::Map:
+                if (Entry.Key.Type == typeid(void) || Entry.Value.Type == typeid(void))
+                    return std::unexpected("Map descriptor for '" + NativeName +
+                                           "' has incomplete key/value types");
+                if (!Entry.MakeMap || !Entry.GetMap)
+                    return std::unexpected("Map descriptor for '" + NativeName +
+                                           "' has incomplete callbacks");
+                break;
+            case ValueKind::Set:
+                if (Entry.Element.Type == typeid(void))
+                    return std::unexpected("Set descriptor for '" + NativeName +
+                                           "' has no element type");
+                if (!Entry.MakeSet || !Entry.GetSet)
+                    return std::unexpected("Set descriptor for '" + NativeName +
+                                           "' has incomplete callbacks");
+                break;
+            default:
+                return std::unexpected("Value descriptor for '" + NativeName + "' has an unknown kind");
+        }
+
+        if (auto It = Descriptors.find(Entry.NativeType); It != Descriptors.end())
+        {
+            if (SameDescriptor(It->second, Entry))
+                return {};
+            return std::unexpected("Conflicting value descriptor for native type '" + NativeName + "'");
+        }
+        Descriptors.emplace(Entry.NativeType, std::move(Entry));
+        return {};
+    }
+
+    const ValueDescriptor* Registry::FindDescriptor(std::type_index Type) const
+    {
+        auto It = Descriptors.find(Type);
+        return It == Descriptors.end() ? nullptr : &It->second;
+    }
+}
