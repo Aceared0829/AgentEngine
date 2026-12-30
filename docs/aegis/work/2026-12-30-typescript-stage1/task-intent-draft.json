@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "requestedOutcome": "实现并验证 Node N-API 的 TypeScript 导出端到端切片",
+  "goal": "实现并验证 Node N-API 的 TypeScript 导出端到端切片",
+  "successEvidence": [],
+  "stopCondition": "Stop when success evidence is satisfied or a blocker/risk requires pause.",
+  "nonGoals": [],
+  "scope": "TS 标签、生成产物、Interop 运行时、CMake 与 Node 验收；不含容器、所有权转移和继承重写",
+  "changeKinds": [
+    "architecture"
+  ],
+  "riskHints": []
+}

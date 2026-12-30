@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "taskId": "2026-12-30-typescript-stage2",
+  "lastCheckpointRef": "docs/aegis/work/2026-12-30-typescript-stage2/todo-checkpoint-draft.json",
+  "resumeInstruction": "从 next-steps 工作区读取最终 checkpoint；阶段二已验证，阶段三仍需单独实施",
+  "knownPartialWork": [
+    "Interop ValueDescriptor/NAPI 递归转换、TS 递归类型/描述符/unique_ptr 适配、夹具/Node/NodeNext 验收、文档同步、独立审查"
+  ],
+  "mustReadBeforeContinuing": [
+    "docs/aegis/work/2026-12-30-typescript-stage2/10-intent.md",
+    "docs/aegis/work/2026-12-30-typescript-stage2/20-checkpoint.md",
+    "docs/aegis/work/2026-12-30-typescript-stage2/todo-checkpoint-draft.json"
+  ],
+  "unsafeToAssume": [
+    "不可把阶段二完成扩展为继承/虚函数重写已完成"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "taskId": "2026-12-30-typescript-stage1",
+  "currentTodo": "阶段一完成",
+  "completedTodos": [
+    "Interop 运行时、TS 扫描/三产物、CMake/addon、Node/NodeNext 验收、文档同步、独立审查"
+  ],
+  "activeSlice": "done",
+  "evidenceRefs": [
+    "Scripts/ci.sh: Debug 15/15, Release 15/15; direct node --test 6/6; tsc NodeNext passed"
+  ],
+  "blockedOn": null,
+  "nextStep": "提交或合并由用户决定；阶段二/三未实施",
+  "updatedAt": "2026-12-30"
+}

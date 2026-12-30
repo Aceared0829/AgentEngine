@@ -1,0 +1,33 @@
+# Aegis Workspace Index
+
+This index tracks files created under this project's `docs/aegis/` workspace.
+Entries are workspace records, not authoritative runtime decisions.
+
+| Date | Kind | Path | Title |
+| --- | --- | --- | --- |
+| 2026-12-30 | work | docs/aegis/work/2026-12-30-typescript-stage1/10-intent.md | TypeScript 绑定阶段一实施 intent |
+| 2026-12-30 | work | docs/aegis/work/2026-12-30-typescript-stage1/20-checkpoint.md | TypeScript 绑定阶段一实施 checkpoint |
+| 2026-12-30 | work | docs/aegis/work/2026-12-30-typescript-stage1/90-evidence.md | TypeScript 绑定阶段一实施 evidence |
+| 2026-12-30 | work | docs/aegis/work/2026-12-30-typescript-stage1/99-reflection.md | TypeScript 绑定阶段一实施 reflection |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage1/task-intent-draft.json | TypeScript 绑定阶段一实施 task intent draft |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage1/baseline-read-set-hint.json | TypeScript 绑定阶段一实施 baseline read-set hint |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage1/baseline-usage-draft.json | TypeScript 绑定阶段一实施 baseline usage draft |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage1/impact-statement-draft.json | TypeScript 绑定阶段一实施 impact statement draft |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage1/todo-checkpoint-draft.json | TypeScript 绑定阶段一实施 todo checkpoint draft |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage1/drift-check-draft.json | TypeScript 绑定阶段一实施 drift check draft |
+| 2026-12-30 | plan | docs/aegis/plans/2026-12-30-typescript-stage1.md | TypeScript 绑定阶段一实施 |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage1/resume-state-hint.json | 2026-12-30-typescript-stage1 resume state hint |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage1/evidence-bundle-draft-stage1.json | 2026-12-30-typescript-stage1 evidence stage1 |
+| 2026-12-30 | work | docs/aegis/work/2026-12-30-typescript-stage2/10-intent.md | TypeScript 绑定阶段二实施 intent |
+| 2026-12-30 | work | docs/aegis/work/2026-12-30-typescript-stage2/20-checkpoint.md | TypeScript 绑定阶段二实施 checkpoint |
+| 2026-12-30 | work | docs/aegis/work/2026-12-30-typescript-stage2/90-evidence.md | TypeScript 绑定阶段二实施 evidence |
+| 2026-12-30 | work | docs/aegis/work/2026-12-30-typescript-stage2/99-reflection.md | TypeScript 绑定阶段二实施 reflection |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage2/task-intent-draft.json | TypeScript 绑定阶段二实施 task intent draft |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage2/baseline-read-set-hint.json | TypeScript 绑定阶段二实施 baseline read-set hint |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage2/baseline-usage-draft.json | TypeScript 绑定阶段二实施 baseline usage draft |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage2/impact-statement-draft.json | TypeScript 绑定阶段二实施 impact statement draft |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage2/todo-checkpoint-draft.json | TypeScript 绑定阶段二实施 todo checkpoint draft |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage2/drift-check-draft.json | TypeScript 绑定阶段二实施 drift check draft |
+| 2026-12-30 | plan | docs/aegis/plans/2026-12-30-typescript-stage2.md | TypeScript 绑定阶段二实施 |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage2/evidence-bundle-draft-stage2.json | 2026-12-30-typescript-stage2 evidence stage2 |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage2/resume-state-hint.json | 2026-12-30-typescript-stage2 resume state hint |
