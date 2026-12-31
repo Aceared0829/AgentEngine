@@ -12,10 +12,13 @@ namespace AgentEngine.ReflectionCodeGen
         string? TSName,
         bool CLIImport,
         ImmutableArray<string> CliOptions,
-        bool TSEvent = false)
+        bool TSEvent = false,
+        bool TSAsync = false,
+        bool TSThreadSafe = false)
     {
         internal bool HasTypeScript => TSExport || TSReadOnly || TSReadWrite ||
-            TSLegacyReadOnly || TSSubclassable || TSOverride || TSName != null || TSEvent;
+            TSLegacyReadOnly || TSSubclassable || TSOverride || TSName != null || TSEvent ||
+            TSAsync || TSThreadSafe;
     }
 
 }

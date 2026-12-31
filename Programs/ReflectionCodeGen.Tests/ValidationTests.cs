@@ -168,6 +168,40 @@ namespace ReflectionCodeGen.Tests
         }
 
         [TestMethod]
+        public void TypeScriptValidatorRejectsAsyncOverride()
+        {
+            var Diagnostics = new DiagnosticBag();
+            var Method = new FSTSMethod("Run", "Run", "Test::Host.Run", "Test::Host::Run", "void ()",
+                VoidType, ImmutableArray<FSTSParameter>.Empty, 0, ImmutableArray<string>.Empty, false, true,
+                "", "Test.h:2")
+            {
+                Async = true
+            };
+            var Host = Type("Test::Host", "Host", "Host", "Test.h:1", ImmutableArray.Create(Method), true);
+
+            TypeScriptValidator.Validate(Module(Host), Diagnostics);
+
+            CollectionAssert.Contains(Diagnostics.Items.Select(Item => Item.Code).ToArray(),
+                DiagnosticCodes.InvalidTypeScriptOption);
+        }
+
+        [TestMethod]
+        public void TypeScriptValidatorRejectsMulticastClassHandleParameter()
+        {
+            var Diagnostics = new DiagnosticBag();
+            var Item = new FSType(FTSTypeKind.Class, "Test::Item*", "Test::Item", "Item", false, true, false, 0,
+                "Test::Item");
+            var Delegate = new FDelegateModel("Test::FOnA", "FOnA", "FOnA",
+                "AgentEngine::TMulticastDelegate<void(Test::Item*)>", "Test::FOnA", true, false, VoidType,
+                ImmutableArray.Create(new FSTSParameter("arg0", Item, false)), "", "Test.h:1");
+
+            TypeScriptValidator.Validate(DelegateModule(Delegate), Diagnostics);
+
+            CollectionAssert.Contains(Diagnostics.Items.Select(Item => Item.Code).ToArray(),
+                DiagnosticCodes.UnsupportedTypeScriptType);
+        }
+
+        [TestMethod]
         public void TypeScriptValidatorReportsDuplicateExports()
         {
             var Diagnostics = new DiagnosticBag();

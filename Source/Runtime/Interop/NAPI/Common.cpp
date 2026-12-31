@@ -70,7 +70,7 @@ namespace AgentEngine::Interop::Detail
                            const Method* Method, const Property* Property,
                            const StaticValue* StaticValue)
     {
-        return new ExternalData{Runtime, Function, Type, Method, Property, StaticValue};
+        return new ExternalData{Runtime, Function, nullptr, Type, Method, Property, StaticValue};
     }
 
     void OwnCallbackData(napi_env Env, napi_value Object, ExternalData* Data)
@@ -172,18 +172,25 @@ namespace AgentEngine::Interop::Detail
               "napi_set_named_property");
     }
 
+    napi_value CreateJsError(napi_env Env, std::string_view Code, std::string_view Message,
+                             std::string_view Name, bool bTypeError)
+    {
+        napi_value Error = nullptr;
+        napi_value MessageValue = String(Env, Message);
+        Check(bTypeError ? napi_create_type_error(Env, nullptr, MessageValue, &Error)
+                         : napi_create_error(Env, nullptr, MessageValue, &Error),
+              bTypeError ? "napi_create_type_error" : "napi_create_error");
+        SetProperty(Env, Error, "code", String(Env, Code));
+        SetProperty(Env, Error, "name", String(Env, Name));
+        return Error;
+    }
+
     void ThrowJsError(napi_env Env, std::string_view Code, std::string_view Message,
                       std::string_view Name, bool bTypeError)
     {
         try
         {
-            napi_value Error;
-            napi_value MessageValue = String(Env, Message);
-            Check(bTypeError ? napi_create_type_error(Env, nullptr, MessageValue, &Error)
-                             : napi_create_error(Env, nullptr, MessageValue, &Error),
-                  bTypeError ? "napi_create_type_error" : "napi_create_error");
-            SetProperty(Env, Error, "code", String(Env, Code));
-            SetProperty(Env, Error, "name", String(Env, Name));
+            napi_value Error = CreateJsError(Env, Code, Message, Name, bTypeError);
             Check(napi_throw(Env, Error), "napi_throw");
         }
         catch (...)

@@ -31,6 +31,8 @@ namespace AgentEngine.ReflectionCodeGen
         private static string Parameters(IEnumerable<FSTSParameter> Parameters) =>
             string.Join(", ", Parameters.Select(Parameter => Parameter.Name + (Parameter.Optional ? "?" : "") + ": " + Parameter.Type.TSType));
 
+        private static string ReturnType(FSType Type, bool Async) => Async ? $"Promise<{Type.TSType}>" : Type.TSType;
+
         private static string MethodDocumentation(FSTSMethod Method) =>
             Documentation(Method.Description) +
             string.Concat(Method.Parameters.Select(Parameter => $"/// @param {Parameter.Name}\n"));
@@ -91,7 +93,7 @@ namespace AgentEngine.ReflectionCodeGen
                 AddDeclaration(Declaration, Type.TSPath, GenerateTypeDeclaration(Type, Data));
             foreach (var Function in Functions.Where(Function => !Function.StaticMethod))
                 AddDeclaration(Declaration, Function.TSPath, FunctionDocumentation(Function) +
-                    $"export function {Function.Name}({Parameters(Function.Parameters)}): {Function.ReturnType.TSType};");
+                    $"export function {Function.Name}({Parameters(Function.Parameters)}): {ReturnType(Function.ReturnType, Function.Async)};");
             foreach (var Value in Data.StaticValues.Where(Value => Value.OwnerTSPath == null && Value.Constant))
                 AddDeclaration(Declaration, Value.TSPath, Documentation(Value.Description) +
                     $"export const {Value.Name}: {Value.Type.TSType};");
@@ -164,12 +166,12 @@ namespace AgentEngine.ReflectionCodeGen
             foreach (var Method in Type.Methods)
             {
                 Result.Append(IndentDocumentation(MethodDocumentation(Method), 4));
-                Result.AppendLine($"    {Method.Name}({Parameters(Method.Parameters)}): {Method.ReturnType.TSType};");
+                Result.AppendLine($"    {Method.Name}({Parameters(Method.Parameters)}): {ReturnType(Method.ReturnType, Method.Async)};");
             }
             foreach (var Method in Data.Functions.Where(Function => Function.StaticMethod && Function.OwnerNativeName == Type.NativeName))
             {
                 Result.Append(IndentDocumentation(FunctionDocumentation(Method), 4));
-                Result.AppendLine($"    static {Method.Name}({Parameters(Method.Parameters)}): {Method.ReturnType.TSType};");
+                Result.AppendLine($"    static {Method.Name}({Parameters(Method.Parameters)}): {ReturnType(Method.ReturnType, Method.Async)};");
             }
             foreach (var Value in Data.StaticValues.Where(Value => Value.NativeOwner == Type.NativeName))
             {
@@ -184,7 +186,7 @@ namespace AgentEngine.ReflectionCodeGen
             foreach (var Property in Type.Properties.Where(Property => !Property.Static))
                 Result.AppendLine($"    readonly {Property.Name}: {Property.Type.TSType};");
             foreach (var Method in Type.Methods.Where(Method => Method.Const))
-                Result.AppendLine($"    {Method.Name}({Parameters(Method.Parameters)}): {Method.ReturnType.TSType};");
+                Result.AppendLine($"    {Method.Name}({Parameters(Method.Parameters)}): {ReturnType(Method.ReturnType, Method.Async)};");
             Result.AppendLine("    dispose(): void;");
             Result.AppendLine("    [Symbol.dispose](): void;");
             Result.AppendLine("}");

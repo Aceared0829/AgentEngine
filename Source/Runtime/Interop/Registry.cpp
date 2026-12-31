@@ -168,6 +168,24 @@ namespace AgentEngine::Interop
         return {};
     }
 
+    RegistrationResult Registry::AddAsyncFunction(AsyncFunction Entry)
+    {
+        if (!Entry.Invoke)
+            return std::unexpected("Async function '" + Entry.Name + "' has no invoke adapter");
+        if (Entry.RequiredArguments != AsyncFunction::FullArguments &&
+            Entry.RequiredArguments > Entry.Parameters.size())
+            return std::unexpected("Async function '" + Entry.Name + "' has an invalid required argument count");
+        if (!Entry.ParameterNames.empty() && Entry.ParameterNames.size() != Entry.Parameters.size())
+            return std::unexpected("Async function '" + Entry.Name + "' has mismatched parameter names");
+        if (auto Result = ReserveName(Entry.Name, "async function", Entry.OwnerType); !Result)
+            return Result;
+        AsyncFunctionEntries.push_back(std::move(Entry));
+        ExportNames.emplace(AsyncFunctionEntries.back().Name, "async function");
+        if (!AsyncFunctionEntries.back().OwnerType.empty())
+            ExportOwners.emplace(AsyncFunctionEntries.back().Name, AsyncFunctionEntries.back().OwnerType);
+        return {};
+    }
+
     RegistrationResult Registry::AddType(TypeExport Entry)
     {
         if (!Entry.Describe)

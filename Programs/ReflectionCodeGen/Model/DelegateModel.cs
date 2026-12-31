@@ -17,5 +17,8 @@ namespace AgentEngine.ReflectionCodeGen
         FSType ReturnType,
         ImmutableArray<FSTSParameter> Parameters,
         string Description,
-        string Origin);
+        string Origin)
+    {
+        public bool ThreadSafe { get; init; }
+    }
 }

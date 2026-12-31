@@ -199,7 +199,8 @@ namespace AgentEngine::Interop
             Data->NativeType = NativeType;
             Data->NativeMethod = NativeMethod;
             napi_value Callback;
-            Check(napi_create_function(Env, Name.c_str(), Name.size(), MethodCallback, Data, &Callback),
+            napi_callback CallbackFunction = Method->Async ? AsyncMethodCallback : MethodCallback;
+            Check(napi_create_function(Env, Name.c_str(), Name.size(), CallbackFunction, Data, &Callback),
                   "napi_create_function method");
             OwnCallbackData(Env, Callback, Data);
             napi_property_descriptor Descriptor{Name.c_str(), nullptr, nullptr, nullptr, nullptr,
@@ -406,6 +407,7 @@ namespace AgentEngine::Interop
             auto RuntimeState = std::make_shared<Runtime>(Source);
             RuntimeState->Env = Env;
             RuntimeState->Thread = std::this_thread::get_id();
+            RuntimeState->Dispatcher = CreateScriptDispatcher(Env);
             Check(napi_wrap(Env, *Exports, new ModuleData{RuntimeState}, FinalizeModule, nullptr, nullptr),
                   "napi_wrap exports");
             ExportDelegateClasses(Env, Exports, RuntimeState);
@@ -417,6 +419,17 @@ namespace AgentEngine::Interop
                 napi_value Callback;
                 Check(napi_create_function(Env, Function.Name.c_str(), Function.Name.size(),
                                            FunctionCallback, Data, &Callback), "napi_create_function export");
+                OwnCallbackData(Env, Callback, Data);
+                SetExport(Env, *Exports, Function.Name, Callback);
+            }
+            for (const auto& Function : RuntimeState->Types.AsyncFunctions())
+            {
+                ExternalData* Data = MakeData(RuntimeState, nullptr);
+                Data->AsyncFunctionEntry = &Function;
+                napi_value Callback;
+                Check(napi_create_function(Env, Function.Name.c_str(), Function.Name.size(),
+                                           AsyncFunctionCallback, Data, &Callback),
+                      "napi_create_function async export");
                 OwnCallbackData(Env, Callback, Data);
                 SetExport(Env, *Exports, Function.Name, Callback);
             }

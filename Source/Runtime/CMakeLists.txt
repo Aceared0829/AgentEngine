@@ -38,6 +38,8 @@ add_library(AgentEngineInterop STATIC EXCLUDE_FROM_ALL
     Interop/NAPI/Common.cpp
     Interop/NAPI/Convert.cpp
     Interop/NAPI/Delegate.cpp
+    Interop/NAPI/Async.cpp
+    Interop/NAPI/ScriptDispatcher.cpp
     Interop/NAPI/Objects.cpp
     Interop/NAPI/Proxy.cpp
 )
@@ -50,6 +52,9 @@ if(NOT MSVC)
         Interop/NAPI/Common.cpp
         Interop/NAPI/Convert.cpp
         Interop/NAPI/Delegate.cpp
+        Interop/NAPI/Async.cpp
+        Interop/NAPI/ScriptDispatcher.cpp
+    Interop/NAPI/ScriptDispatcher.cpp
         Interop/NAPI/Objects.cpp
         Interop/NAPI/Proxy.cpp
         PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")

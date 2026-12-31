@@ -92,7 +92,10 @@ namespace ReflectionCodeGen.Tests
         {
             var Delegate = new FDelegateModel("Test::FOnPing", "FOnPing", "FOnPing",
                 "AgentEngine::TMulticastDelegate<void(int)>", "Test::FOnPing", true, true, VoidType,
-                ImmutableArray.Create(new FSTSParameter("arg0", IntType, false)), "", "Test.h:1");
+                ImmutableArray.Create(new FSTSParameter("arg0", IntType, false)), "", "Test.h:1")
+            {
+                ThreadSafe = true
+            };
             var Module = new FSTypeScriptModule(ImmutableArray<FSTSType>.Empty, ImmutableArray<FSTSFunction>.Empty,
                 ImmutableArray<FSTSStaticValue>.Empty)
             {
@@ -108,8 +111,31 @@ namespace ReflectionCodeGen.Tests
             StringAssert.Contains(Adapter, "struct DelegateOps_0");
             StringAssert.Contains(Adapter, "Entry.Name = \"FOnPing\";");
             StringAssert.Contains(Adapter, "Entry.EventOnly = true;");
+            StringAssert.Contains(Adapter, "Entry.ThreadSafe = true;");
             StringAssert.Contains(Adapter, "Registry.AddDelegate(std::move(Entry))");
             Assert.IsFalse(Adapter.Contains("node_api.h", StringComparison.Ordinal));
+        }
+
+        [TestMethod]
+        public void AsyncFunctionEmitsPromiseAndAsyncDescriptor()
+        {
+            var Function = new FSTSFunction("Test::Compute", "Compute", "Compute", "int (int)", IntType,
+                ImmutableArray.Create(new FSTSParameter("Value", IntType, false)), 0,
+                ImmutableArray<string>.Empty, false, null, "", "Test.h:1")
+            {
+                Async = true
+            };
+            var Module = new FSTypeScriptModule(ImmutableArray<FSTSType>.Empty, ImmutableArray.Create(Function),
+                ImmutableArray<FSTSStaticValue>.Empty);
+
+            var Declaration = TsDeclarationEmitter.Emit(Module, Module.Functions);
+            string? Adapter = TsAdapterEmitter.EmitAdapter("Probe", Module, ["Test.h"], out _);
+
+            StringAssert.Contains(Declaration.Declaration,
+                "export function Compute(Value: number): Promise<number>;");
+            Assert.IsNotNull(Adapter);
+            StringAssert.Contains(Adapter, "auto Entry = TI::AsyncFunction{};");
+            StringAssert.Contains(Adapter, "Registry.AddAsyncFunction(std::move(Entry))");
         }
 
         [TestMethod]

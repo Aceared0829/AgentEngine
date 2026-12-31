@@ -53,6 +53,12 @@ add_test(NAME AgentEngine.TypeScriptDelegates
         "AGENT_TS_MODULE_DIR=${CMAKE_CURRENT_BINARY_DIR}/ts"
         "${AGENT_NODE_EXECUTABLE}" --test "${CMAKE_CURRENT_SOURCE_DIR}/test-delegates.mjs")
 
+add_test(NAME AgentEngine.TypeScriptAsync
+    COMMAND "${CMAKE_COMMAND}" -E env
+        ${AGENT_TS_TEST_ENV}
+        "AGENT_TS_MODULE_DIR=${CMAKE_CURRENT_BINARY_DIR}/ts"
+        "${AGENT_NODE_EXECUTABLE}" --test "${CMAKE_CURRENT_SOURCE_DIR}/test-async.mjs")
+
 set(AGENT_TSC_EXECUTABLE "" CACHE FILEPATH "TypeScript tsc JavaScript entry point (executed with node)")
 if(AGENT_TSC_EXECUTABLE AND NOT EXISTS "${AGENT_TSC_EXECUTABLE}")
     message(FATAL_ERROR "AGENT_TSC_EXECUTABLE does not exist: ${AGENT_TSC_EXECUTABLE}")

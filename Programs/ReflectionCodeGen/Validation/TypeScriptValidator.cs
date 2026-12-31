@@ -174,6 +174,18 @@ namespace AgentEngine.ReflectionCodeGen
                         SourceLocation.FromOrigin(Delegate.Origin),
                         $"TMulticastDelegate '{Delegate.NativeName}' must return void");
                 }
+                if (Delegate.Multicast)
+                {
+                    foreach (var Parameter in Delegate.Parameters)
+                    {
+                        if (ContainsClassHandle(Parameter.Type, Module, new HashSet<string>(StringComparer.Ordinal)))
+                        {
+                            Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptType,
+                                SourceLocation.FromOrigin(Delegate.Origin),
+                                $"multicast delegate parameter '{Parameter.Name}' cannot contain class handles across threads");
+                        }
+                    }
+                }
             }
 
             void CheckType(FSType Type, string Origin)
@@ -242,6 +254,25 @@ namespace AgentEngine.ReflectionCodeGen
             }
 
             ValidateDeclarations(Module, Diagnostics);
+        }
+
+        private static bool ContainsClassHandle(FSType Type, FSTypeScriptModule Module, HashSet<string> Seen)
+        {
+            if (Type.Kind == FTSTypeKind.Class)
+                return true;
+            if (Type.Kind == FTSTypeKind.Struct && Type.NativeName != null && Seen.Add(Type.NativeName))
+            {
+                var Struct = Module.Types.FirstOrDefault(Candidate =>
+                    Candidate.NativeName == Type.NativeName && Candidate.Kind == "Struct");
+                if (Struct != null && Struct.Properties.Any(Property => ContainsClassHandle(Property.Type, Module, Seen)))
+                    return true;
+            }
+            foreach (var Child in new[] { Type.Element, Type.Key, Type.Value })
+            {
+                if (Child != null && ContainsClassHandle(Child, Module, Seen))
+                    return true;
+            }
+            return false;
         }
 
         private static bool ContainsDelegate(FSType Type)
@@ -380,6 +411,12 @@ namespace AgentEngine.ReflectionCodeGen
                                 SourceLocation.FromOrigin(Origin),
                                 "TSOverride methods returning non-class references are not supported in TypeScript stage 3");
                         }
+                    }
+                    if (Method.Async && Method.Override)
+                    {
+                        Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptOption,
+                            SourceLocation.FromOrigin(Origin),
+                            "TSAsync cannot be combined with TSOverride");
                     }
                     if (Method.IsPureVirtual && Type.Subclassable && !Method.Override)
                     {
@@ -562,6 +599,12 @@ namespace AgentEngine.ReflectionCodeGen
                     Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptOverride,
                         SourceLocation.FromOrigin(Function.Origin),
                         "TSOverride is only valid on member methods");
+                }
+                if (Function.Async && Function.Override)
+                {
+                    Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptOption,
+                        SourceLocation.FromOrigin(Function.Origin),
+                        "TSAsync cannot be combined with TSOverride");
                 }
                 if (!Function.DefaultsAreLiteral)
                 {

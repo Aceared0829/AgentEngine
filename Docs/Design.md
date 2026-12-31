@@ -90,4 +90,4 @@ TypeScript 与 CLI 共享反射元数据，并各自转换输入和输出。以 
 - 跨线程从 C++ 进入脚本的调度与错误传递。
 - 其他 JavaScript 宿主，以及接口或委托专用宏。
 
-Stage 1（选项 E）已实现生成器流水线、统一诊断、C# 单测、并发扫描/`--timing`、警告门槛和 N-API 热路径优化；D1 委托/事件已实现 C++ `TDelegate`/`TMulticastDelegate`、`AGENT_DELEGATE`、TS `Delegate`/`MulticastDelegate`/`EventDelegate` 与 N-API 生命周期。D2 调度/异步、D3 后端抽象与 QuickJS-NG 尚未实现。
+Stage 1（选项 E）已实现生成器流水线、统一诊断、C# 单测、并发扫描/`--timing`、警告门槛和 N-API 热路径优化；D1 委托/事件已实现 C++ `TDelegate`/`TMulticastDelegate`、`AGENT_DELEGATE`、TS `Delegate`/`MulticastDelegate`/`EventDelegate` 与 N-API 生命周期。D2 已实现 `ScriptDispatcher`、`TSAsync` Promise、跨线程多播委托与 `TSThreadSafe` 同步回派；D3 后端抽象与 QuickJS-NG 尚未实现。

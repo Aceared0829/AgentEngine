@@ -7,6 +7,13 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 if (!isMainThread) {
     const bindings = await import(pathToFileURL(path.join(workerData.directory, 'AgentTsFixture.mjs')).href);
     const api = bindings.TsFixture ?? bindings;
+    if (workerData.mode === 'exit-race') {
+        const raceSource = new api.EventSource();
+        raceSource.onPing.add(() => {});
+        raceSource.startPingThread(1);
+        api.ComputeAsync(5);
+        process.exit(0);
+    }
     class JsTask extends api.Task {
         constructor() {
             super(1);
@@ -28,6 +35,18 @@ if (!isMainThread) {
     handle.dispose();
     if (handle.isValid)
         throw new Error('delegate handle stayed valid after dispose in worker');
+    const asyncValue = await api.ComputeAsync(3);
+    if (asyncValue !== 6)
+        throw new Error('async work did not resolve in the worker isolate');
+    const sourceThread = new api.EventSource();
+    let received = 0;
+    sourceThread.onPing.add(value => { received += value; });
+    sourceThread.startPingThread(4);
+    for (let attempt = 0; attempt < 100 && received === 0; ++attempt)
+        await new Promise(resolve => setTimeout(resolve, 10));
+    if (received !== 4)
+        throw new Error('cross-thread delegate did not run in the worker isolate');
+    sourceThread.dispose();
     source.dispose();
     let disposed = false;
     try {
@@ -74,5 +93,20 @@ if (!isMainThread) {
             });
         })));
         assert.deepEqual(results, ['ok', 'ok', 'ok', 'ok']);
+    });
+    test('workers exit while async work and dispatcher tasks are pending', async () => {
+        const workers = Array.from({ length: 2 }, () => new Worker(fileURLToPath(import.meta.url), {
+            workerData: { directory, mode: 'exit-race' },
+        }));
+        const results = await Promise.all(workers.map(worker => new Promise((resolve, reject) => {
+            worker.once('error', reject);
+            worker.once('exit', code => {
+                if (code !== 0)
+                    reject(new Error(`worker exited ${code}`));
+                else
+                    resolve(code);
+            });
+        })));
+        assert.deepEqual(results, [0, 0]);
     });
 }

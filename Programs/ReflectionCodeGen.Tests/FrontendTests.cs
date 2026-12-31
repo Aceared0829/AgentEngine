@@ -117,6 +117,30 @@ namespace ReflectionCodeGen.Tests
         }
 
         [TestMethod]
+        public void ParsesAsyncAndThreadSafeOptions()
+        {
+            var Diagnostics = new DiagnosticBag();
+            var Options = MacroAttributeParser.Parse("AGENT_FUNCTION", "TSExport, TSAsync, TSThreadSafe",
+                Diagnostics, new SourceLocation("Test.h", 1, 1));
+
+            Assert.IsNotNull(Options);
+            Assert.IsTrue(Options.TSAsync);
+            Assert.IsTrue(Options.TSThreadSafe);
+            Assert.IsFalse(Diagnostics.HasErrors);
+        }
+
+        [TestMethod]
+        public void RejectsAsyncOnDelegate()
+        {
+            var Diagnostics = new DiagnosticBag();
+            var Options = MacroAttributeParser.Parse("AGENT_DELEGATE", "TSExport, TSAsync",
+                Diagnostics, new SourceLocation("Test.h", 1, 1));
+
+            Assert.IsNull(Options);
+            Assert.AreEqual(DiagnosticCodes.InvalidTypeScriptOption, Diagnostics.Items[0].Code);
+        }
+
+        [TestMethod]
         public void RejectsEventOptionWithoutExport()
         {
             var Diagnostics = new DiagnosticBag();

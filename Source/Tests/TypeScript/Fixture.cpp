@@ -2,6 +2,7 @@
 
 #include <limits>
 #include <cmath>
+#include <thread>
 
 namespace TsFixture
 {
@@ -35,11 +36,22 @@ namespace TsFixture
         return Value;
     }
 
+    int NativeCounter::AddAsync(int Delta)
+    {
+        return Add(Delta);
+    }
+
+    int NativeCounter::TwiceAsync(int Input)
+    {
+        return Input * 2;
+    }
+
     NativeTask::NativeTask(int Start) : Seed(Start) {}
     NativeTask::~NativeTask() { Destroyed.fetch_add(1, std::memory_order_relaxed); }
     int NativeTask::Compute(int Input) { return Seed + Input * 2; }
     int NativeTask::Execute(int Input) { return Compute(Input) + 100; }
     std::string NativeTask::Describe() const { return "native"; }
+    int NativeTask::ThreadValue(int Input) { return Seed + Input; }
     int CallTask(NativeTask& Task, int Input) { return Task.Compute(Input); }
     int UseTask(NativeTask& Task, const NativeOptions& Input) { return Task.Compute(Input.Count); }
     int TaskDestroyedCount() { return NativeTask::Destroyed.load(std::memory_order_relaxed); }
@@ -194,6 +206,86 @@ namespace TsFixture
     int InvokeTransform(FTransform Filter, int Value)
     {
         return Filter.ExecuteIfBound(Value).value_or(-1);
+    }
+
+    int ComputeAsync(int Value)
+    {
+        return Value * 2;
+    }
+
+    std::expected<int, std::string> FailAsync(bool Fail)
+    {
+        if (Fail)
+            return std::unexpected("async failure");
+        return 42;
+    }
+
+    int ThrowAsync()
+    {
+        throw std::runtime_error("async exception");
+    }
+
+    void VoidAsync() {}
+
+    namespace
+    {
+        std::atomic<int> TransformThreadResult{0};
+        std::atomic<int> TaskThreadResult{0};
+    }
+
+    void NativeEventSource::StartPingThread(int Value)
+    {
+        std::thread Worker([this, Value]() { OnPing.Broadcast(Value); });
+        Worker.join();
+    }
+
+    void NativeEventSource::StartTransformThread(int Value)
+    {
+        std::thread([this, Value]()
+        {
+            TransformThreadResult.store(TransformThreadSafe.ExecuteIfBound(Value, 1).value_or(-1),
+                                        std::memory_order_relaxed);
+        }).detach();
+    }
+
+    int NativeEventSource::ReadTransformThreadResult()
+    {
+        return TransformThreadResult.load(std::memory_order_relaxed);
+    }
+
+    int NativeEventSource::StartDeadlockTest(int Value)
+    {
+        int Result = 0;
+        std::thread Worker([this, Value, &Result]()
+        {
+            try
+            {
+                Result = TransformThreadSafe.ExecuteIfBound(Value, 1).value_or(-1);
+            }
+            catch (const std::exception&)
+            {
+                Result = 1;
+            }
+            catch (...)
+            {
+                Result = 2;
+            }
+        });
+        Worker.join();
+        return Result;
+    }
+
+    void StartTaskThread(NativeTask& Task, int Input)
+    {
+        std::thread([&Task, Input]()
+        {
+            TaskThreadResult.store(Task.ThreadValue(Input), std::memory_order_relaxed);
+        }).detach();
+    }
+
+    int ReadTaskThreadResult()
+    {
+        return TaskThreadResult.load(std::memory_order_relaxed);
     }
 
     int DestroyedCount()

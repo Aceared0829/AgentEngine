@@ -554,7 +554,10 @@ namespace AgentEngine.ReflectionCodeGen
             string Name = Options.TSName ?? AliasName.Split("::")[^1];
             string Path = CombinePath(NativeNamespacePath(AliasName), Name);
             return new FDelegateModel(AliasName, Name, Path, NativeType, AliasName, bMulticast, Options.TSEvent,
-                ReturnType, [.. Parameters], Description, Origin);
+                ReturnType, [.. Parameters], Description, Origin)
+            {
+                ThreadSafe = Options.TSThreadSafe
+            };
         }
 
         private static unsafe FSTypeScriptModule? ScanTypeScript(
@@ -745,7 +748,9 @@ namespace AgentEngine.ReflectionCodeGen
                             Access = ToAccessKind(clang.getCXXAccessSpecifier(Target)),
                             ExceptionSpec = SpecKind,
                             ComputedNoexcept = Computed,
-                            DefaultsAreLiteral = bDefaultsLiteral
+                            DefaultsAreLiteral = bDefaultsLiteral,
+                            Async = Options.TSAsync,
+                            ThreadSafe = Options.TSThreadSafe
                         });
                     }
                     else if (Annotation == "AGENT_CONSTRUCTOR" && Target.Kind == CXCursor_Constructor)
@@ -828,7 +833,9 @@ namespace AgentEngine.ReflectionCodeGen
                     {
                         IsVariadic = clang.Cursor_isVariadic(Function) != 0,
                         Override = Options.TSOverride,
-                        DefaultsAreLiteral = bDefaultsLiteral
+                        DefaultsAreLiteral = bDefaultsLiteral,
+                        Async = Options.TSAsync,
+                        ThreadSafe = Options.TSThreadSafe
                     });
                     continue;
                 }
@@ -897,7 +904,11 @@ namespace AgentEngine.ReflectionCodeGen
                 {
                     Functions.Add(new(Method.NativePath, Method.Name, Method.TSPath, Method.Signature,
                         Method.ReturnType, Method.Parameters, Method.Defaults, Method.DefaultValues, true, Type.NativeName,
-                        Method.Description, Method.Origin, Type.TSPath));
+                        Method.Description, Method.Origin, Type.TSPath)
+                    {
+                        Async = Method.Async,
+                        ThreadSafe = Method.ThreadSafe
+                    });
                 }
                 if (StaticMethods.Length > 0)
                     Types[TypeIndex] = Type with { Methods = Type.Methods.Where(Method => !Method.Static).ToImmutableArray() };

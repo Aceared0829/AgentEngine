@@ -56,6 +56,8 @@ UE 由 Unreal Build Tool 调用 Unreal Header Tool，先解析标记过的头文
 
 C++ 运行时在 [Delegate.h](../../Source/Runtime/Reflection/Delegate.h)：`FDelegateHandle` 提供 `IsValid`/`Reset`/比较；`TDelegate<R(Args...)>` 提供 `Bind`/`Unbind`/`IsBound`/`Execute`/`ExecuteIfBound`；`TMulticastDelegate<void(Args...)>` 提供 `Add`/`Remove`/`Clear`/`IsBound`/`Broadcast`。委托可复制（独立状态）和移动；`Broadcast` 先快照再调用，允许回调内重入 `Add`/`Remove`/`Clear`，并按槽位隔离异常。`SetDelegateErrorHandler` 设置全局错误处理器，实例也可 `SetErrorHandler`；默认输出包含委托类型、槽位和异常消息的 stderr 诊断。
 
+`AGENT_DELEGATE(TSExport, TSThreadSafe)` 允许单播委托在非 JS 线程通过 `ScriptDispatcher::InvokeSync` 回派；多播委托从非 JS 线程广播时自动按值快照参数并 `Post`，因此其签名不能包含类句柄/裸指针。`AGENT_FUNCTION(TSExport, TSAsync)` 把自由函数或成员方法导出为 Promise，C++ 在工作线程执行，完成时回 JS 线程 resolve/reject；`TSAsync` 不能与 `TSOverride` 组合。
+
 枚举项、函数参数和 CLI 导出继续由既有声明或 `AGENT_FUNCTION` 选项表达，无需给每项另设基础宏。
 
 ## 函数标记和注释

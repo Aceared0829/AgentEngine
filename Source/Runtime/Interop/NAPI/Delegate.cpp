@@ -79,13 +79,16 @@ namespace AgentEngine::Interop::Detail
             return Value;
         }
 
-        class JsDelegateCallback final : public DelegateCallback
+        class JsDelegateCallback final : public DelegateCallback,
+                                        public std::enable_shared_from_this<JsDelegateCallback>
         {
         public:
             JsDelegateCallback(napi_env InEnv, std::shared_ptr<Runtime> InOwner, napi_value Function,
-                               std::vector<std::type_index> InParameterTypes, std::type_index InReturnType)
+                               std::vector<std::type_index> InParameterTypes, std::type_index InReturnType,
+                               bool bInMulticast, bool bInThreadSafe)
                 : Env(InEnv), Owner(std::move(InOwner)), ParameterTypes(std::move(InParameterTypes)),
-                  ReturnType(InReturnType), Thread(std::this_thread::get_id())
+                  ReturnType(InReturnType), Multicast(bInMulticast), ThreadSafe(bInThreadSafe),
+                  Thread(std::this_thread::get_id())
             {
                 Check(napi_create_reference(Env, Function, 1, &FunctionRef),
                       "napi_create_reference delegate callback");
@@ -93,15 +96,75 @@ namespace AgentEngine::Interop::Detail
 
             ~JsDelegateCallback() override
             {
-                if (FunctionRef)
+                if (FunctionRef && std::this_thread::get_id() == Thread)
                     napi_delete_reference(Env, FunctionRef);
             }
 
             std::any Invoke(std::span<const std::any> Args) override
             {
-                if (std::this_thread::get_id() != Thread)
+                if (std::this_thread::get_id() == Thread)
+                    return InvokeOnScriptThread(Args);
+                if (!Owner || !Owner->Dispatcher)
+                    throw Error("INTERNAL_ERROR", "Delegate has no script dispatcher");
+                std::vector<std::any> Snapshot(Args.begin(), Args.end());
+                auto Self = shared_from_this();
+                if (Multicast)
+                {
+                    Owner->Dispatcher->Post([Self, Snapshot = std::move(Snapshot)]() mutable
+                    {
+                        try
+                        {
+                            Self->InvokeOnScriptThread(Snapshot);
+                        }
+                        catch (const JsErrorPending&)
+                        {
+                            FDelegateErrorContext Context{Self.get(), "", 0,
+                                                           "JavaScript exception in delegate callback"};
+                            AgentEngine::Detail::ReportDelegateError(Context, {});
+                        }
+                        catch (const Error& Exception)
+                        {
+                            FDelegateErrorContext Context{Self.get(), "", 0, Exception.what()};
+                            AgentEngine::Detail::ReportDelegateError(Context, {});
+                        }
+                        catch (const std::exception& Exception)
+                        {
+                            FDelegateErrorContext Context{Self.get(), "", 0, Exception.what()};
+                            AgentEngine::Detail::ReportDelegateError(Context, {});
+                        }
+                        catch (...)
+                        {
+                            FDelegateErrorContext Context{Self.get(), "", 0,
+                                                           "unknown exception in posted delegate callback"};
+                            AgentEngine::Detail::ReportDelegateError(Context, {});
+                        }
+                    });
+                    return {};
+                }
+                if (!ThreadSafe)
                     throw Error("INTERNAL_ERROR",
-                                "Delegate callback invoked from another thread is not supported");
+                                "Delegate callback invoked from another thread is not supported; mark the delegate TSThreadSafe to enable InvokeSync");
+                auto Result = Owner->Dispatcher->InvokeSync([Self, Snapshot = std::move(Snapshot)]() mutable -> std::any
+                {
+                    try
+                    {
+                        return Self->InvokeOnScriptThread(Snapshot);
+                    }
+                    catch (const JsErrorPending&)
+                    {
+                        throw Error("INTERNAL_ERROR", "JavaScript exception in delegate callback");
+                    }
+                });
+                if (!Result)
+                    throw Result.error();
+                return std::move(*Result);
+            }
+
+        private:
+            std::any InvokeOnScriptThread(std::span<const std::any> Args)
+            {
+                if (std::this_thread::get_id() != Thread)
+                    throw Error("INTERNAL_ERROR", "Delegate callback must run on the script thread");
                 if (Args.size() != ParameterTypes.size())
                     throw Error("INVALID_VALUE", "Delegate argument count mismatch");
                 napi_value Function = nullptr;
@@ -146,12 +209,13 @@ namespace AgentEngine::Interop::Detail
                 }
             }
 
-        private:
             napi_env Env = nullptr;
             std::shared_ptr<Runtime> Owner;
             napi_ref FunctionRef = nullptr;
             std::vector<std::type_index> ParameterTypes;
             std::type_index ReturnType{typeid(void)};
+            bool Multicast = false;
+            bool ThreadSafe = false;
             std::thread::id Thread{};
         };
 
@@ -192,7 +256,9 @@ namespace AgentEngine::Interop::Detail
                 napi_value Function = RequireFunction(Env, Args, 0);
                 auto Callback = std::make_shared<JsDelegateCallback>(Env, Record.Owner, Function,
                                                                      Record.Descriptor->ParameterTypes,
-                                                                     Record.Descriptor->ReturnType);
+                                                                     Record.Descriptor->ReturnType,
+                                                                     Record.Descriptor->Multicast,
+                                                                     Record.Descriptor->ThreadSafe);
                 if (!Record.Descriptor->Bind(Record.State.get(), Callback))
                     throw Error("DISPOSED_OBJECT", "Delegate is no longer alive");
                 return Undefined(Env);
@@ -285,7 +351,9 @@ namespace AgentEngine::Interop::Detail
                 napi_value Function = RequireFunction(Env, Args, 0);
                 auto Callback = std::make_shared<JsDelegateCallback>(Env, Record.Owner, Function,
                                                                      Record.Descriptor->ParameterTypes,
-                                                                     Record.Descriptor->ReturnType);
+                                                                     Record.Descriptor->ReturnType,
+                                                                     Record.Descriptor->Multicast,
+                                                                     Record.Descriptor->ThreadSafe);
                 FDelegateHandle Handle = Record.Descriptor->Add(Record.State.get(), Callback);
                 if (!Handle.IsValid())
                     throw Error("DISPOSED_OBJECT", "Delegate is no longer alive");
@@ -467,7 +535,8 @@ namespace AgentEngine::Interop::Detail
             if (!State)
                 throw Error("INTERNAL_ERROR", "Delegate descriptor cannot create state");
             auto Callback = std::make_shared<JsDelegateCallback>(Env, Runtime.shared_from_this(), Value,
-                                                                 Descriptor.ParameterTypes, Descriptor.ReturnType);
+                                                                 Descriptor.ParameterTypes, Descriptor.ReturnType,
+                                                                 Descriptor.Multicast, Descriptor.ThreadSafe);
             if (Descriptor.Multicast)
             {
                 if (!Descriptor.Add(State.get(), Callback).IsValid())

@@ -127,13 +127,6 @@ namespace AgentEngine::Interop::Detail
         std::unordered_map<std::string_view, const Method*> Methods;
     };
 
-    void CheckProxyThread(const ProxyContext& Context)
-    {
-        if (std::this_thread::get_id() != Context.Thread)
-            throw Error("INTERNAL_ERROR",
-                        "TypeScript override invocation from another thread is not supported");
-    }
-
     napi_value ProxyObject(napi_env Env, napi_ref WeakObject)
     {
         napi_value Object = nullptr;
@@ -166,10 +159,32 @@ namespace AgentEngine::Interop::Detail
         return GetNamedPropertySafe(Env, Function, "prototype", "class '" + Export.NativeName + "'");
     }
 
+    bool ProxyHasOverrideOnScriptThread(ProxyContext& Context, std::string_view Name);
+    std::any ProxyInvokeOnScriptThread(ProxyContext& Context, std::string_view Name,
+                                       std::span<const std::any> Args, bool* bInvoked);
+
     bool ProxyHasOverride(void* RawContext, std::string_view Name)
     {
         auto& Context = *static_cast<ProxyContext*>(RawContext);
-        CheckProxyThread(Context);
+        if (std::this_thread::get_id() != Context.Thread)
+        {
+            auto It = Context.Methods.find(Name);
+            if (It == Context.Methods.end() || !It->second->ThreadSafe)
+                throw Error("INTERNAL_ERROR",
+                            "TypeScript override inspection from another thread is not supported");
+            auto Result = Context.Owner->Dispatcher->InvokeSync([&Context, Name]() -> std::any
+            {
+                return std::any(ProxyHasOverrideOnScriptThread(Context, Name));
+            });
+            if (!Result)
+                throw Result.error();
+            return std::any_cast<bool>(*Result);
+        }
+        return ProxyHasOverrideOnScriptThread(Context, Name);
+    }
+
+    bool ProxyHasOverrideOnScriptThread(ProxyContext& Context, std::string_view Name)
+    {
         napi_env Env = Context.Env;
         napi_ref WeakObject = Context.WeakObject;
         napi_value Object = ProxyObject(Env, WeakObject);
@@ -195,7 +210,26 @@ namespace AgentEngine::Interop::Detail
                          bool* bInvoked)
     {
         auto& Context = *static_cast<ProxyContext*>(RawContext);
-        CheckProxyThread(Context);
+        if (std::this_thread::get_id() != Context.Thread)
+        {
+            auto It = Context.Methods.find(Name);
+            if (It == Context.Methods.end() || !It->second->ThreadSafe)
+                throw Error("INTERNAL_ERROR",
+                            "TypeScript override invocation from another thread is not supported");
+            auto Result = Context.Owner->Dispatcher->InvokeSync([&Context, Name, Args, bInvoked]() -> std::any
+            {
+                return ProxyInvokeOnScriptThread(Context, Name, Args, bInvoked);
+            });
+            if (!Result)
+                throw Result.error();
+            return std::move(*Result);
+        }
+        return ProxyInvokeOnScriptThread(Context, Name, Args, bInvoked);
+    }
+
+    std::any ProxyInvokeOnScriptThread(ProxyContext& Context, std::string_view Name,
+                                       std::span<const std::any> Args, bool* bInvoked)
+    {
         napi_env Env = Context.Env;
         napi_ref WeakObject = Context.WeakObject;
         std::shared_ptr<Runtime> Owner = Context.Owner;

@@ -47,6 +47,7 @@ namespace AgentEngine::Interop::Detail
         std::unordered_map<std::type_index, const DelegateDescriptor*> Delegates;
         bool FastScalars = false;
         std::thread::id Thread{};
+        ScriptDispatcherPtr Dispatcher;
         napi_ref DelegateHandleConstructor = nullptr;
         napi_ref DelegateConstructor = nullptr;
         napi_ref MulticastDelegateConstructor = nullptr;
@@ -87,6 +88,7 @@ namespace AgentEngine::Interop::Detail
     {
         std::shared_ptr<Runtime> Owner;
         const Function* FunctionEntry = nullptr;
+        const AsyncFunction* AsyncFunctionEntry = nullptr;
         const TypeExport* TypeEntry = nullptr;
         const Method* MethodEntry = nullptr;
         const Property* PropertyEntry = nullptr;
@@ -190,6 +192,11 @@ namespace AgentEngine::Interop::Detail
     [[noreturn]] void DisposedError(napi_env Env);
     ObjectRecord& GetObject(napi_env Env, napi_value Object);
     napi_value ConstructCallback(napi_env Env, napi_callback_info Info);
+    napi_value AsyncFunctionCallback(napi_env Env, napi_callback_info Info);
+    napi_value AsyncMethodCallback(napi_env Env, napi_callback_info Info);
+    napi_value CreateJsError(napi_env Env, std::string_view Code, std::string_view Message,
+                             std::string_view Name = "AgentError", bool bTypeError = false);
+    std::shared_ptr<ScriptDispatcher> CreateScriptDispatcher(napi_env Env);
     napi_value WrapDelegate(napi_env Env, Runtime& Runtime, const NativeDelegate& Native);
     napi_value WrapDelegateHandle(napi_env Env, Runtime& Runtime, const std::shared_ptr<void>& State,
                                   const DelegateDescriptor& Descriptor, FDelegateHandle Handle);

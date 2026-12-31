@@ -75,6 +75,8 @@ namespace AgentEngine.ReflectionCodeGen
         public ExceptionSpecKind ExceptionSpec { get; init; }
         public string? ComputedNoexcept { get; init; }
         public bool DefaultsAreLiteral { get; init; } = true;
+        public bool Async { get; init; }
+        public bool ThreadSafe { get; init; }
     }
 
     internal sealed record FSTSConstructor(
@@ -155,6 +157,8 @@ namespace AgentEngine.ReflectionCodeGen
         public bool IsVariadic { get; init; }
         public bool Override { get; init; }
         public bool DefaultsAreLiteral { get; init; } = true;
+        public bool Async { get; init; }
+        public bool ThreadSafe { get; init; }
     }
 
     /// <summary>前端构造不可变 FSTSType 的私有 builder；每次 Add 生成新模型。</summary>

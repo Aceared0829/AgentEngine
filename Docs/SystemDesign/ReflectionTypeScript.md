@@ -2,7 +2,7 @@
 
 [返回 Reflection 设计索引](Reflection.md)
 
-> **状态：阶段一、二、三与 D1 委托/事件已实现。** 当前扫描器接受 `TSExport`、`TSReadOnly`、`TSReadWrite`、`TSName`、`TSSubclassable`、`TSOverride`，以及 `AGENT_DELEGATE` 上的 `TSEvent`，并生成 TypeScript 声明、ESM 入口和 N-API 适配代码；容器、`std::optional<T>`、返回 `std::unique_ptr<T>` 的所有权转移、TypeScript 继承/虚函数重写以及委托/事件已实现。已实现范围与阶段边界见[实施阶段](#实施阶段)，CLI 能力见 [Reflection CLI 导出设计](ReflectionCLI.md)，构建流程见 [Reflection 构建与代码生成](ReflectionBuild.md)。
+> **状态：阶段一、二、三、D1 委托/事件与 D2 异步/跨线程已实现。** 当前扫描器接受 `TSExport`、`TSReadOnly`、`TSReadWrite`、`TSName`、`TSSubclassable`、`TSOverride`，以及 `AGENT_DELEGATE` 上的 `TSEvent`，并生成 TypeScript 声明、ESM 入口和 N-API 适配代码；容器、`std::optional<T>`、返回 `std::unique_ptr<T>` 的所有权转移、TypeScript 继承/虚函数重写、委托/事件以及 `TSAsync`/`ScriptDispatcher`/`TSThreadSafe` 已实现。已实现范围与阶段边界见[实施阶段](#实施阶段)，CLI 能力见 [Reflection CLI 导出设计](ReflectionCLI.md)，构建流程见 [Reflection 构建与代码生成](ReflectionBuild.md)。
 
 ## 目标与范围
 
@@ -56,7 +56,7 @@ export type FTransform = Delegate<(arg0: number) => number>;
 - `MulticastDelegate<F>`：`add(fn)`、`remove(handle)`、`clear()`、`isBound`、`broadcast(...)`。
 - `EventDelegate<F>`：`add(fn)`、`remove(handle)`、`isBound`，不暴露 `broadcast`。
 
-C++ 函数参数为单播/多播委托类型时，TS 可以直接传函数字面量，也可以传已有的 `Delegate`/`MulticastDelegate` 包装对象；绑定在调用前创建临时 delegate state，参数按值/const 引用传递。`bind`/`add` 期间 N-API 强引用 JS 回调；`remove`/`unbind`/`clear` 或 C++ 委托析构立即释放。同步单播中的 JS 异常转为 `Interop::Error`/`AgentError`；多播广播清理 pending exception、调用错误处理器并继续通知剩余监听者。当前回调必须在加载扩展的 JS 线程执行，错误线程调用抛 `INTERNAL_ERROR`，跨线程调度留到 D2。
+C++ 函数参数为单播/多播委托类型时，TS 可以直接传函数字面量，也可以传已有的 `Delegate`/`MulticastDelegate` 包装对象；绑定在调用前创建临时 delegate state，参数按值/const 引用传递。`bind`/`add` 期间 N-API 强引用 JS 回调；`remove`/`unbind`/`clear` 或 C++ 委托析构立即释放。同步单播中的 JS 异常转为 `Interop::Error`/`AgentError`；多播广播清理 pending exception、调用错误处理器并继续通知剩余监听者。多播从非 JS 线程广播时按值快照参数并 `Post` 到 JS 线程；单播/虚回派只有显式 `TSThreadSafe` 才用 `InvokeSync`，未标注的跨线程调用抛 `INTERNAL_ERROR`。
 
 ## 五个宏的用法示例
 
@@ -209,10 +209,11 @@ TS 创建的实例可以作为指针或引用参数传回 C++，与 C++ 实例�
 
 ## 调用与线程模型
 
-- 调用是同步的，在加载扩展的 Node 线程上执行，不返回 Promise。
-- C++ 在 JS 线程内调用被 TS 重写的虚函数时，同步进入 JS；JS 重入 C++ 允许。
-- v1 不支持从其他线程进入 JS。C++ 其他线程触发 TS 重写虚函数时报告错误，不排队、不阻塞等待；后续如需跨线程回派，由宿主提供调度或在 JS 线程排队。
-- 借用对象与宿主服务在调用期间必须有效；绑定不做跨线程同步。
+- 普通调用在加载扩展的 JS 线程上同步执行；`TSAsync` 函数/方法返回 Promise，在 `napi_async_work` 工作线程执行 C++，完成时回 JS 线程 resolve/reject。
+- C++ 在 JS 线程内调用被 TS 重写的虚函数时同步进入 JS；JS 重入 C++ 允许。
+- 多播委托从非 JS 线程 `Broadcast` 时按值快照参数并通过 `ScriptDispatcher::Post` 投递到 JS 线程，不阻塞调用方；参数不能包含类句柄/裸指针。单播委托和 `TSOverride` 默认在非 JS 线程拒绝，只有显式 `TSThreadSafe` 才通过 `InvokeSync` 同步回派。
+- `InvokeSync` 在 JS 线程内联执行，其他线程带超时等待；JS 线程不得同步等待调用方线程，否则返回可能的死锁错误。环境关闭时 `Post` 返回 false、`InvokeSync` 返回 `INTERNAL_ERROR`。
+- 借用对象与宿主服务在调用期间必须有效；异步参数转换在 JS 线程完成并保活顶层对象句柄。
 
 ## 运行时热路径
 
@@ -262,6 +263,13 @@ TS 创建的实例可以作为指针或引用参数传回 C++，与 C++ 实例�
 
 CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一次扫描额外生成 `.d.ts`、C++ 适配源码和 ESM 入口；另提供 `agent_add_typescript_module` 把适配源码与宿主目标编成 `.node` 模块，并接收 Node 头文件目录。构建机需要 Node 头文件（`node_api.h`）和 `AgentEngine::Interop`，不依赖 node-gyp。宿主在自己的扩展初始化入口调用生成的注册入口，方式与 CLI 的显式汇总一致。测试使用 Node 自带测试运行器（`node --test`）验证生成结果与调用行为。
 
+## 异步与跨线程（D2）
+
+- `AGENT_FUNCTION(TSExport, TSAsync)` 生成 `Promise<T>`；`void` 为 `Promise<void>`，`std::expected<T, std::string>` 为 `Promise<T>`。调用时 JS 线程同步完成参数转换/对象保活，C++ 在 `napi_async_work` 工作线程执行，完成时回 JS 线程 resolve；`std::expected` 失败或 C++ 异常 reject 为带 `code` 的 `AgentError`。`TSAsync` 支持自由函数、实例方法和静态方法，不能与 `TSOverride` 组合。
+- `ScriptDispatcher` 位于 `Runtime/Interop`：`IsScriptThread`、`Post(MoveOnlyTask)`、`InvokeSync(Task)`；N-API 用 `napi_threadsafe_function` 实现，TSFN unref 不阻止 Node 退出，关闭阶段 drain/cancel 未执行任务。`InvokeSync` 在 JS 线程内联，跨线程带 5 秒超时。
+- 多播委托从非 JS 线程 `Broadcast` 时按值快照参数并 `Post`；生成期拒绝类句柄/裸指针参数。单播委托与 `TSOverride` 默认拒绝非 JS 线程，显式 `AGENT_DELEGATE(TSExport, TSThreadSafe)` / `AGENT_FUNCTION(TSExport, TSThreadSafe)` 启用 `InvokeSync`。
+- 跨线程多播的 JS 异常在 JS 线程清理 pending exception，并通过全局 `SetDelegateErrorHandler`/默认 stderr 上报；实例级错误处理器仍用于 JS 线程内的同步广播。`InvokeSync` 的死锁契约：调用线程阻塞等待 JS 线程；JS 线程不得同时同步等待调用方线程，否则超时返回错误。
+
 ## 实施阶段
 
 1. **阶段一：值导出与类句柄（已实现）。** 扫描器接受 TS 选项并诊断；生成 `.d.ts`、C++ 适配源码和 ESM 入口；`AgentEngine::Interop` 提供注册表、转换、错误映射与 N-API 适配；支持函数、成员方法、静态成员、属性、public 构造函数、枚举、结构体、标量/字符串/类句柄参数与返回，以及 `std::expected<T, std::string>` 抛错。验收 fixture 覆盖 `TSName`、默认参数、错误码、枚举、结构体、类构造、引用写回、只读视图、宽整数与释放行为。
@@ -270,4 +278,6 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 
 4. **D1：委托与事件（已实现）。** `FDelegateHandle`/`TDelegate`/`TMulticastDelegate`、`AGENT_DELEGATE`/`TSEvent`、`Delegate`/`MulticastDelegate`/`EventDelegate` 运行时类、函数字面量隐式委托参数、句柄与宿主生命周期、异常隔离和 N-API 强引用释放；原生 C++ 测试、Node 委托测试、GC/Worker 与 NodeNext 声明检查通过。
 
-暂缓：跨线程回派、其他 JS 宿主、接口专用宏；D2 调度/异步与 D3 后端抽象按后续阶段推进。
+5. **D2：调度与异步（已实现）。** `ScriptDispatcher`、N-API TSFN、`TSAsync` Promise（自由函数/实例方法/静态方法）、跨线程多播参数快照、`TSThreadSafe` 单播/`TSOverride` 同步回派、Worker/环境关闭竞态测试通过。
+
+暂缓：其他 JS 宿主、接口专用宏；D3 后端抽象与 QuickJS-NG 按后续阶段推进。

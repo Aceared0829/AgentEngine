@@ -69,7 +69,7 @@ namespace AgentEngine.ReflectionCodeGen
                     $"malformed {Annotation} options '{Content}'");
 
             bool bExport = false, bReadOnly = false, bReadWrite = false, bLegacyReadOnly = false;
-            bool bSubclassable = false, bOverride = false, bCLI = false, bEvent = false;
+            bool bSubclassable = false, bOverride = false, bCLI = false, bEvent = false, bAsync = false, bThreadSafe = false;
             string? TSName = null;
             var CliOptions = new List<string>();
             var Seen = new HashSet<string>(StringComparer.Ordinal);
@@ -105,6 +105,20 @@ namespace AgentEngine.ReflectionCodeGen
                         return Fail(Diagnostics, Location, DiagnosticCodes.InvalidTypeScriptOption,
                             "legacy ReadOnly is only valid on AGENT_PROPERTY");
                     bLegacyReadOnly = true;
+                }
+                else if (Option == "TSAsync")
+                {
+                    if (Annotation != "AGENT_FUNCTION")
+                        return Fail(Diagnostics, Location, DiagnosticCodes.InvalidTypeScriptOption,
+                            "TSAsync is only valid on AGENT_FUNCTION");
+                    bAsync = true;
+                }
+                else if (Option == "TSThreadSafe")
+                {
+                    if (Annotation is not ("AGENT_FUNCTION" or "AGENT_DELEGATE"))
+                        return Fail(Diagnostics, Location, DiagnosticCodes.InvalidTypeScriptOption,
+                            "TSThreadSafe is only valid on AGENT_FUNCTION or AGENT_DELEGATE");
+                    bThreadSafe = true;
                 }
                 else if (Option == "TSEvent")
                 {
@@ -170,7 +184,8 @@ namespace AgentEngine.ReflectionCodeGen
             if ((bReadOnly && bReadWrite) || (bLegacyReadOnly && (bReadOnly || bReadWrite)))
                 return Fail(Diagnostics, Location, DiagnosticCodes.InvalidTypeScriptOption,
                     "TSReadOnly and TSReadWrite are mutually exclusive");
-            if ((bReadOnly || bReadWrite || bSubclassable || bOverride || bEvent || TSName != null) && !bExport)
+            if ((bReadOnly || bReadWrite || bSubclassable || bOverride || bEvent || bAsync || bThreadSafe ||
+                 TSName != null) && !bExport)
                 return Fail(Diagnostics, Location, DiagnosticCodes.InvalidTypeScriptOption,
                     "TypeScript options require TSExport");
             if (Annotation == "AGENT_PROPERTY" && bExport && !bReadOnly && !bReadWrite)
@@ -180,7 +195,7 @@ namespace AgentEngine.ReflectionCodeGen
                 return Fail(Diagnostics, Location, DiagnosticCodes.InvalidCliOption,
                     "CLI options require CLIImport");
             return new(bExport, bReadOnly, bReadWrite, bLegacyReadOnly, bSubclassable, bOverride,
-                TSName, bCLI, [.. CliOptions], bEvent);
+                TSName, bCLI, [.. CliOptions], bEvent, bAsync, bThreadSafe);
         }
 
         private static FAnnotationOptions? Fail(DiagnosticBag Diagnostics, SourceLocation Location,

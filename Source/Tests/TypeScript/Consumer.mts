@@ -39,6 +39,9 @@ class MyTask extends TsFixture.Task {
     override Describe(): string {
         return "js";
     }
+    override threadValue(input: number): number {
+        return input + 1;
+    }
 }
 const myTask = new MyTask(2);
 const computed: number = myTask.Execute(3);
@@ -97,3 +100,15 @@ transform.unbind();
 const invoked: number = TsFixture.invokeTransform((value: number) => value * 2, 3);
 source.dispose();
 void [valid, executed, optional, invoked];
+
+const asyncValue: Promise<number> = TsFixture.ComputeAsync(3);
+const asyncMethod: Promise<number> = counter.addAsync(1);
+const asyncFailure: Promise<number> = TsFixture.FailAsync(true);
+const staticAsync: Promise<number> = TsFixture.Counter.twiceAsync(2);
+const threadSafeFilter: TsFixture.FTransformThreadSafe = source.transformThreadSafe;
+threadSafeFilter.bind((value: number, extra: number) => value + extra);
+source.startTransformThread(7);
+const threadResult: number = source.readTransformThreadResult();
+TsFixture.startTaskThread(myTask, 5);
+const taskThreadResult: number = TsFixture.readTaskThreadResult();
+void [asyncValue, asyncMethod, asyncFailure, staticAsync, threadResult, taskThreadResult];

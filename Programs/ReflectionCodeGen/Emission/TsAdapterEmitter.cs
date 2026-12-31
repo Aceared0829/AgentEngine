@@ -776,6 +776,7 @@ namespace AgentEngine.ReflectionCodeGen
             Result.AppendLine($"        Entry.NativeType = typeid({Alias});");
             Result.AppendLine($"        Entry.Multicast = {Bool(Delegate.Multicast)};");
             Result.AppendLine($"        Entry.EventOnly = {Bool(Delegate.EventOnly)};");
+            Result.AppendLine($"        Entry.ThreadSafe = {Bool(Delegate.ThreadSafe)};");
             Result.AppendLine("        Entry.CreateState = &CreateState;");
             Result.AppendLine("        Entry.MakeNative = &MakeNative;");
             Result.AppendLine("        Entry.IsAlive = &IsAlive;");
@@ -806,7 +807,7 @@ namespace AgentEngine.ReflectionCodeGen
         {
             var Result = new StringBuilder();
             Result.AppendLine("    {");
-            Result.AppendLine("        auto Entry = TI::Function{};");
+            Result.AppendLine($"        auto Entry = {(Function.Async ? "TI::AsyncFunction" : "TI::Function")}{{}};");
             Result.AppendLine($"        Entry.Name = {Literal(Function.TSPath)};");
             if (Function.StaticMethod)
                 Result.AppendLine($"        Entry.OwnerType = {Literal(Function.OwnerTSPath ?? "")};");
@@ -848,7 +849,7 @@ namespace AgentEngine.ReflectionCodeGen
             }
             Result.AppendLine("            throw std::runtime_error(\"TypeScript argument count mismatch\");");
             Result.AppendLine("        };");
-            Result.AppendLine("        Collect(Registry.AddFunction(std::move(Entry)));");
+            Result.AppendLine($"        Collect(Registry.{(Function.Async ? "AddAsyncFunction" : "AddFunction")}(std::move(Entry)));");
             Result.AppendLine("    }");
             return Result.ToString();
         }
@@ -1295,7 +1296,8 @@ namespace AgentEngine.ReflectionCodeGen
             if (Owner.Subclassable && !Method.Static)
                 Result.Append(GenerateBaseInvocationLambda(Owner, Method, Indent + "    ", Proxy, MethodIndex));
             else
-                Result.AppendLine($"{Indent}    nullptr");
+                Result.AppendLine($"{Indent}    nullptr,");
+            Result.AppendLine($"{Indent}    {Bool(Method.Async)}, {Bool(Method.ThreadSafe)}");
             Result.AppendLine($"{Indent}}});");
             return Result.ToString();
         }

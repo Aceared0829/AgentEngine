@@ -5,6 +5,8 @@
 
 #include <any>
 #include <atomic>
+#include <expected>
+#include <functional>
 #include <map>
 #include <limits>
 #include <unordered_map>
@@ -27,6 +29,23 @@ namespace AgentEngine::Interop
         Error(std::string Code, std::string Message)
             : std::runtime_error(std::move(Message)), Code(std::move(Code)) {}
     };
+
+    using ScriptTask = std::function<void()>;
+    using ScriptSyncTask = std::function<std::any()>;
+
+    /** 引擎无关的脚本线程调度接口；具体后端负责线程安全函数和关闭生命周期。 */
+    class ScriptDispatcher
+    {
+    public:
+        virtual ~ScriptDispatcher() = default;
+        virtual bool IsScriptThread() const = 0;
+        /** 异步投递到脚本线程；不阻塞调用方，环境关闭返回 false。 */
+        virtual bool Post(ScriptTask Task) = 0;
+        /** 同步投递并等待结果；已在脚本线程时内联执行，关闭/超时返回 Error。 */
+        virtual std::expected<std::any, Error> InvokeSync(ScriptSyncTask Task) = 0;
+    };
+
+    using ScriptDispatcherPtr = std::shared_ptr<ScriptDispatcher>;
 
     class Registry;
 
@@ -159,6 +178,7 @@ namespace AgentEngine::Interop
         std::type_index NativeType{typeid(void)};
         bool Multicast = false;
         bool EventOnly = false;
+        bool ThreadSafe = false;
         std::shared_ptr<void> (*CreateState)() = nullptr;
         std::any (*MakeNative)(std::shared_ptr<void> State) = nullptr;
         bool (*IsAlive)(const void* State) = nullptr;
@@ -187,6 +207,18 @@ namespace AgentEngine::Interop
         /** 空表示自由函数；静态成员填写所属 TypeExport 的完整 TS 名称。 */
         std::string OwnerType;
         /** 与 Parameters 等长，用于输入转换错误上下文。 */
+        std::vector<std::string> ParameterNames;
+    };
+
+    /** TSAsync 自由函数描述；Invoke 在工作线程执行，N-API 负责 Promise 完成。 */
+    struct AsyncFunction
+    {
+        std::string Name;
+        std::vector<std::type_index> Parameters;
+        std::any (*Invoke)(std::span<const std::any>) = nullptr;
+        static constexpr std::size_t FullArguments = std::numeric_limits<std::size_t>::max();
+        std::size_t RequiredArguments = FullArguments;
+        std::string OwnerType;
         std::vector<std::string> ParameterNames;
     };
 
@@ -222,6 +254,10 @@ namespace AgentEngine::Interop
         std::type_index ReturnType{typeid(void)};
         /** 脚本代理上的非虚基类实现（super/基类原型调用），避免再次虚分派回 JS。 */
         std::any (*InvokeBaseObject)(const Registry&, const NativeObject&, std::span<const std::any>) = nullptr;
+        /** TSAsync 方法由 N-API 在工作线程执行 InvokeObject 并返回 Promise。 */
+        bool Async = false;
+        /** TSThreadSafe 允许非 JS 线程通过 ScriptDispatcher::InvokeSync 回派。 */
+        bool ThreadSafe = false;
     };
 
     /** 类型导出同时保留 TS 名称和原生反射描述；两者不要求相同。 */
@@ -276,6 +312,7 @@ namespace AgentEngine::Interop
     {
     public:
         [[nodiscard]] RegistrationResult AddFunction(Function Entry);
+        [[nodiscard]] RegistrationResult AddAsyncFunction(AsyncFunction Entry);
         [[nodiscard]] RegistrationResult AddType(TypeExport Entry);
         [[nodiscard]] RegistrationResult AddStaticValue(StaticValue Entry);
         /** 登记复合值描述；相同形状重复登记幂等，形状冲突返回错误且不覆盖。 */
@@ -298,6 +335,7 @@ namespace AgentEngine::Interop
         const AgentEngine::TypeRegistry& Types() const { return Reflection; }
 
         std::span<const Function> Functions() const { return FunctionEntries; }
+        std::span<const AsyncFunction> AsyncFunctions() const { return AsyncFunctionEntries; }
         std::span<const TypeExport> TypeExports() const { return TypeEntries; }
         std::span<const StaticValue> StaticValues() const { return StaticEntries; }
         std::span<const DelegateDescriptor> Delegates() const { return DelegateEntries; }
@@ -309,6 +347,7 @@ namespace AgentEngine::Interop
 
         AgentEngine::TypeRegistry Reflection;
         std::vector<Function> FunctionEntries;
+        std::vector<AsyncFunction> AsyncFunctionEntries;
         std::vector<TypeExport> TypeEntries;
         std::vector<StaticValue> StaticEntries;
         std::map<std::string, std::string, std::less<>> ExportNames;

@@ -98,6 +98,12 @@ namespace TsFixture
         AGENT_FUNCTION(TSExport)
         int Bump(int Delta = 2);
 
+        AGENT_FUNCTION(TSExport, TSAsync, TSName = "addAsync")
+        int AddAsync(int Delta);
+
+        AGENT_FUNCTION(TSExport, TSAsync, TSName = "twiceAsync")
+        static int TwiceAsync(int Input);
+
         ~NativeCounter();
     };
 
@@ -126,6 +132,9 @@ namespace TsFixture
 
         AGENT_FUNCTION(TSExport)
         virtual std::string Describe() const;
+
+        AGENT_FUNCTION(TSExport, TSOverride, TSThreadSafe, TSName = "threadValue")
+        virtual int ThreadValue(int Input);
 
         inline static std::atomic<int> Destroyed{0};
         virtual ~NativeTask();
@@ -194,6 +203,9 @@ namespace TsFixture
     AGENT_DELEGATE(TSExport)
     using FTransform = AgentEngine::TDelegate<int(int)>;
 
+    AGENT_DELEGATE(TSExport, TSThreadSafe)
+    using FTransformThreadSafe = AgentEngine::TDelegate<int(int, int)>;
+
     AGENT_CLASS(TSExport, TSName = "EventSource")
     class NativeEventSource
     {
@@ -211,6 +223,9 @@ namespace TsFixture
         AGENT_PROPERTY(TSExport, TSReadWrite, TSName = "transform")
         FTransform Transform;
 
+        AGENT_PROPERTY(TSExport, TSReadWrite, TSName = "transformThreadSafe")
+        FTransformThreadSafe TransformThreadSafe;
+
         AGENT_FUNCTION(TSExport, TSName = "firePing")
         void FirePing(int Value) { OnPing.Broadcast(Value); }
 
@@ -219,10 +234,40 @@ namespace TsFixture
 
         AGENT_FUNCTION(TSExport, TSName = "runTransform")
         int RunTransform(int Value) { return Transform.ExecuteIfBound(Value).value_or(-1); }
+
+        AGENT_FUNCTION(TSExport, TSName = "startPingThread")
+        void StartPingThread(int Value);
+
+        AGENT_FUNCTION(TSExport, TSName = "startTransformThread")
+        void StartTransformThread(int Value);
+
+        AGENT_FUNCTION(TSExport, TSName = "readTransformThreadResult")
+        int ReadTransformThreadResult();
+
+        AGENT_FUNCTION(TSExport, TSName = "startDeadlockTest")
+        int StartDeadlockTest(int Value);
     };
 
     AGENT_FUNCTION(TSExport, TSName = "invokeTransform")
     int InvokeTransform(FTransform Filter, int Value);
+
+    AGENT_FUNCTION(TSExport, TSAsync)
+    int ComputeAsync(int Value);
+
+    AGENT_FUNCTION(TSExport, TSAsync)
+    std::expected<int, std::string> FailAsync(bool Fail);
+
+    AGENT_FUNCTION(TSExport, TSAsync)
+    int ThrowAsync();
+
+    AGENT_FUNCTION(TSExport, TSAsync)
+    void VoidAsync();
+
+    AGENT_FUNCTION(TSExport, TSName = "startTaskThread")
+    void StartTaskThread(NativeTask& Task, int Input);
+
+    AGENT_FUNCTION(TSExport, TSName = "readTaskThreadResult")
+    int ReadTaskThreadResult();
 
     AGENT_PROPERTY(TSExport, TSReadOnly, TSName = "answer")
     inline constexpr int GlobalAnswer = 42;
