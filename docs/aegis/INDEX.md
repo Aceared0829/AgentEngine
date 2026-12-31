@@ -44,3 +44,18 @@ Entries are workspace records, not authoritative runtime decisions.
 | 2026-12-30 | plan | docs/aegis/plans/2026-12-30-typescript-stage3.md | TypeScript 绑定阶段三实施 |
 | 2026-12-31 | artifact | docs/aegis/work/2026-12-30-typescript-stage3/evidence-bundle-draft-stage3.json | 2026-12-30-typescript-stage3 evidence stage3 |
 | 2026-12-31 | artifact | docs/aegis/work/2026-12-30-typescript-stage3/resume-state-hint.json | 2026-12-30-typescript-stage3 resume state hint |
+| 2026-12-31 | plan | docs/aegis/plans/2026-12-31-existing-surface-hardening.md | 现有功能补强 |
+| 2026-12-31 | work | docs/aegis/work/2026-12-31-existing-surface-hardening/10-intent.md | 现有功能补强 intent |
+| 2026-12-31 | work | docs/aegis/work/2026-12-31-existing-surface-hardening/20-checkpoint.md | 现有功能补强 checkpoint |
+| 2026-12-31 | work | docs/aegis/work/2026-12-31-existing-surface-hardening/90-evidence.md | 现有功能补强 evidence |
+| 2026-12-31 | work | docs/aegis/work/2026-12-31-existing-surface-hardening/99-reflection.md | 现有功能补强 reflection |
+| 2026-12-31 | artifact | docs/aegis/work/2026-12-31-existing-surface-hardening/task-intent-draft.json | 现有功能补强 task intent draft |
+| 2026-12-31 | artifact | docs/aegis/work/2026-12-31-existing-surface-hardening/baseline-read-set-hint.json | 现有功能补强 baseline read-set hint |
+| 2026-12-31 | artifact | docs/aegis/work/2026-12-31-existing-surface-hardening/baseline-usage-draft.json | 现有功能补强 baseline usage draft |
+| 2026-12-31 | artifact | docs/aegis/work/2026-12-31-existing-surface-hardening/impact-statement-draft.json | 现有功能补强 impact statement draft |
+| 2026-12-31 | artifact | docs/aegis/work/2026-12-31-existing-surface-hardening/todo-checkpoint-draft.json | 现有功能补强 todo checkpoint draft |
+| 2026-12-31 | artifact | docs/aegis/work/2026-12-31-existing-surface-hardening/drift-check-draft.json | 现有功能补强 drift check draft |
+| 2026-12-31 | artifact | docs/aegis/work/2026-12-31-existing-surface-hardening/resume-state-hint.json | 2026-12-31-existing-surface-hardening resume state hint |
+| 2026-12-31 | artifact | docs/aegis/work/2026-12-31-existing-surface-hardening/evidence-bundle-draft-verification.json | 2026-12-31-existing-surface-hardening evidence verification |
+| 2026-12-31 | artifact | docs/aegis/work/2026-12-31-existing-surface-hardening/gate-input-pack.json | 2026-12-31-existing-surface-hardening gate input pack |
+| 2026-12-31 | work | docs/aegis/work/2026-12-31-existing-surface-hardening/proof-bundle.md | 2026-12-31-existing-surface-hardening proof bundle |

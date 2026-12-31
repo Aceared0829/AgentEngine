@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "baselineRefs": [
+    "Docs/SystemDesign/ReflectionTypeScript.md",
+    "Docs/SystemDesign/ReflectionCLI.md",
+    "Docs/SystemDesign/Reflection.md"
+  ],
+  "impactStatement": "docs/aegis/work/2026-12-31-existing-surface-hardening/impact-statement-draft.json",
+  "compatPlan": "错误码、float/double 规则、/** */ 提取和阶段一至三类型保持",
+  "retirementPlan": "无条件 double 子集和无注释提取已退出；未知 long double 布局仍保守拒绝",
+  "evidenceBundle": [
+    "docs/aegis/work/2026-12-31-existing-surface-hardening/evidence-bundle-draft-verification.json"
+  ]
+}
