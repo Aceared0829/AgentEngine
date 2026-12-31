@@ -578,7 +578,7 @@ namespace AgentEngine.ReflectionCodeGen
                     HelperName, OwnerType, bInstance, PointerType));
             }
             var TypeScript = ScanTypeScript(Markers, Declarations, Variables, FunctionTargets,
-                ParsedOptions, Source, Expansions, Types);
+                ParsedOptions, Source, Expansions, Types, Unit);
             if (TypeScript == null)
             {
                 return null;

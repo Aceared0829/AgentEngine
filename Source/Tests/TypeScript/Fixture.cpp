@@ -30,6 +30,14 @@ namespace TsFixture
         return Value;
     }
 
+    NativeTask::NativeTask(int Start) : Seed(Start) {}
+    NativeTask::~NativeTask() { ++Destroyed; }
+    int NativeTask::Compute(int Input) { return Seed + Input * 2; }
+    int NativeTask::Execute(int Input) { return Compute(Input) + 100; }
+    std::string NativeTask::Describe() const { return "native"; }
+    int CallTask(NativeTask& Task, int Input) { return Task.Compute(Input); }
+    int TaskDestroyedCount() { return NativeTask::Destroyed; }
+
     namespace
     {
         NativeCounter Borrowed{7};

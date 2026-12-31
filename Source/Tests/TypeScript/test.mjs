@@ -156,6 +156,121 @@ test('containers, optional values and ownership transfer', () => {
     tried.dispose();
 });
 
+test('TypeScript subclass virtual override, super and exceptions', () => {
+    const direct = new api.Task(2);
+    assert.equal(direct.Compute(3), 8);
+    assert.equal(direct.Execute(3), 108);
+    direct.dispose();
+
+    class JsTask extends api.Task {
+        constructor(seed = 1) {
+            super(seed);
+        }
+        Compute(input) {
+            return input + 10;
+        }
+        Describe() {
+            return 'js';
+        }
+    }
+    const task = new JsTask(2);
+    assert.equal(task.Compute(3), 13);
+    assert.equal(task.Execute(3), 113);
+    assert.equal(task.Describe(), 'js');
+    assert.equal(api.CallTask(task, 3), 13);
+
+    class SuperTask extends api.Task {
+        constructor() {
+            super(1);
+        }
+        Compute(input) {
+            return super.Compute(input) + 1;
+        }
+        Describe() {
+            return super.Describe() + '+js';
+        }
+    }
+    const superTask = new SuperTask();
+    assert.equal(superTask.Compute(3), 8);
+    assert.equal(superTask.Execute(3), 108);
+    assert.equal(superTask.Describe(), 'native+js');
+
+    class BaseTask extends api.Task {}
+    const baseTask = new BaseTask();
+    assert.equal(baseTask.Compute(3), 7);
+    assert.equal(baseTask.Execute(3), 107);
+
+    class ThrowingTask extends api.Task {
+        constructor() {
+            super(1);
+        }
+        Compute() {
+            throw new Error('boom');
+        }
+    }
+    const throwingTask = new ThrowingTask();
+    assert.throws(() => throwingTask.Execute(3), error => /boom/.test(error.message));
+    assert.throws(() => api.CallTask(throwingTask, 3), error => /boom/.test(error.message));
+});
+
+test('TypeScript subclass pure virtual and protected construction', () => {
+    assert.throws(() => new api.PureTask(), /protected|constructor/i);
+
+    class JsPure extends api.PureTask {
+        constructor() {
+            super();
+        }
+        Value() {
+            return 42;
+        }
+    }
+    const pure = new JsPure();
+    assert.equal(pure.Read(), 42);
+
+    class MissingPure extends api.PureTask {
+        constructor() {
+            super();
+        }
+    }
+    assert.throws(() => new MissingPure(), error => /pure|implement|Value/i.test(error.message));
+});
+
+test('TypeScript subclass dispose and override-time disposal', () => {
+    const before = api.TaskDestroyedCount();
+    const task = new api.Task(1);
+    task.dispose();
+    assert.equal(api.TaskDestroyedCount(), before + 1);
+    assert.throws(() => task.Execute(1), error => error.code === 'DISPOSED_OBJECT');
+    assert.doesNotThrow(() => task.dispose());
+
+    class DerivedTask extends api.Task {
+        constructor() {
+            super(1);
+        }
+        Compute() {
+            return 1;
+        }
+    }
+    const derived = new DerivedTask();
+    const derivedBefore = api.TaskDestroyedCount();
+    derived.dispose();
+    assert.equal(api.TaskDestroyedCount(), derivedBefore + 1);
+    assert.throws(() => derived.Execute(1), error => error.code === 'DISPOSED_OBJECT');
+
+    class DisposingTask extends api.Task {
+        constructor() {
+            super(1);
+        }
+        Compute() {
+            this.dispose();
+            return 1;
+        }
+    }
+    const disposing = new DisposingTask();
+    assert.throws(() => disposing.Execute(3), error => /dispose|override/i.test(error.message));
+    disposing.dispose();
+});
+
 test('declarations use qualified cross-namespace type names', () => {
     const declaration = fs.readFileSync(path.join(directory, 'AgentTsFixture.d.ts'), 'utf8');
     assert.equal(fs.readFileSync(path.join(directory, 'AgentTsFixture.d.mts'), 'utf8'), declaration);

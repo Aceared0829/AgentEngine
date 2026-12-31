@@ -426,6 +426,19 @@ namespace AgentEngine.ReflectionCodeGen
             return bDeleted;
         }
 
+        private static unsafe bool HasPrivateDestructor(CXCursor Type)
+        {
+            bool bPrivate = false;
+            Type.VisitChildren((Child, _, _) =>
+            {
+                if (Child.Kind == CXCursor_Destructor &&
+                    clang.getCXXAccessSpecifier(Child) == CX_CXXAccessSpecifier.CX_CXXPrivate)
+                    bPrivate = true;
+                return CXChildVisit_Continue;
+            }, default);
+            return bPrivate;
+        }
+
         private static unsafe bool IsAggregateType(CXCursor Type)
         {
             bool bAggregate = true;
@@ -443,11 +456,138 @@ namespace AgentEngine.ReflectionCodeGen
             return bAggregate;
         }
 
+        private static unsafe bool HasFinalAttribute(CXCursor Cursor)
+        {
+            bool bFinal = false;
+            Cursor.VisitChildren((Child, _, _) =>
+            {
+                if (Child.Kind == CXCursor_CXXFinalAttr)
+                    bFinal = true;
+                return CXChildVisit_Continue;
+            }, default);
+            return bFinal;
+        }
+
+        private static CXCursor_ExceptionSpecificationKind ExceptionSpecification(CXCursor Method) =>
+            (CXCursor_ExceptionSpecificationKind)clang.getCursorExceptionSpecificationType(Method);
+
+        // noexcept(false) 允许生成可能抛出的 override；其余计算式无法可靠求值时拒绝。
+        private static string? ComputedNoexceptExpression(CXCursor Method, CXTranslationUnit Unit)
+        {
+            var Tokens = Unit.Tokenize(Method.Extent);
+            try
+            {
+                for (int Index = 0; Index + 1 < Tokens.Length; ++Index)
+                {
+                    if (GetSpelling(Tokens[Index].GetSpelling(Unit)) != "noexcept")
+                        continue;
+                    if (GetSpelling(Tokens[Index + 1].GetSpelling(Unit)) != "(")
+                        continue;
+                    var Expression = new StringBuilder();
+                    int Depth = 0;
+                    for (int Inner = Index + 1; Inner < Tokens.Length; ++Inner)
+                    {
+                        string Text = GetSpelling(Tokens[Inner].GetSpelling(Unit));
+                        if (Text == "(")
+                        {
+                            if (Depth++ > 0)
+                                Expression.Append('(');
+                        }
+                        else if (Text == ")")
+                        {
+                            if (--Depth == 0)
+                                break;
+                            Expression.Append(')');
+                        }
+                        else
+                            Expression.Append(Text);
+                    }
+                    return Expression.ToString();
+                }
+            }
+            finally
+            {
+                Unit.DisposeTokens(Tokens);
+            }
+            return null;
+        }
+
+        // 顶层 cv 不参与函数类型/虚覆盖匹配；引用与指针指向对象的 const/volatile 保留。
+        private static string NormalizeSignatureType(string Type)
+        {
+            Type = Regex.Replace(Type, @"\s+", " ").Trim();
+            if (Type.EndsWith("&", StringComparison.Ordinal))
+                return Type;
+            int Star = Type.LastIndexOf('*');
+            if (Star >= 0)
+            {
+                string Tail = Type[(Star + 1)..].Trim();
+                if (Tail.Length == 0 || Regex.IsMatch(Tail, @"^(?:(?:const|volatile)\s*)+$"))
+                    return Type[..(Star + 1)].TrimEnd();
+            }
+            Type = Regex.Replace(Type, @"^(?:(?:const|volatile)\s+)+", "");
+            Type = Regex.Replace(Type, @"(?:\s+(?:const|volatile))+$", "");
+            return Type.Trim();
+        }
+
+        // 用于跨继承层匹配同名同签名的虚覆盖：参数按规范化类型比较，返回类型不参与。
+        private static unsafe string MethodKey(CXCursor Method)
+        {
+            var Parts = new List<string> { GetSpelling(Method.Spelling) };
+            for (uint Index = 0; Index < clang.Cursor_getNumArguments(Method); ++Index)
+            {
+                var Argument = clang.Cursor_getArgument(Method, Index);
+                Parts.Add(NormalizeSignatureType(Canonical(clang.getCursorType(Argument))));
+            }
+            Parts.Add(clang.CXXMethod_isConst(Method) != 0 ? "const" : "");
+            var Ref = clang.Type_getCXXRefQualifier(clang.getCursorType(Method));
+            Parts.Add(Ref == CXRefQualifierKind.CXRefQualifier_LValue ? "&" :
+                Ref == CXRefQualifierKind.CXRefQualifier_RValue ? "&&" : "");
+            return string.Join("|", Parts);
+        }
+
+        private static string MethodMetadataKey(FSTSMethod Method) =>
+            string.Join("|", new[] { Method.NativeName }
+                .Concat(Method.Parameters.Select(Parameter => NormalizeSignatureType(Parameter.Type.NativeType)))
+                .Concat(new[] { Method.Const ? "const" : "", Method.LValueQualified ? "&" : "" }));
+
+        // 收集类自身与继承链中仍未覆盖的纯虚方法，返回需要由 TSOverride 显式覆盖的签名。
+        private static unsafe void CollectPureVirtuals(CXCursor Type, HashSet<string> Overrides,
+            List<(string Key, string Name)> Pending)
+        {
+            var Declared = new List<CXCursor>();
+            Type.VisitChildren((Child, _, _) =>
+            {
+                if (Child.Kind == CXCursor_CXXMethod)
+                    Declared.Add(Child);
+                return CXChildVisit_Continue;
+            }, default);
+            foreach (var Method in Declared)
+            {
+                string Key = MethodKey(Method);
+                if (clang.CXXMethod_isPureVirtual(Method) != 0 && !Overrides.Contains(Key))
+                    Pending.Add((Key, GetSpelling(Method.Spelling)));
+            }
+            var Next = new HashSet<string>(Overrides, StringComparer.Ordinal);
+            foreach (var Method in Declared)
+                Next.Add(MethodKey(Method));
+            Type.VisitChildren((Child, _, _) =>
+            {
+                if (Child.Kind == CXCursor_CXXBaseSpecifier)
+                {
+                    var Base = clang.getTypeDeclaration(clang.getCursorType(Child));
+                    if (Base.Kind == CXCursor_ClassDecl || Base.Kind == CXCursor_StructDecl)
+                        CollectPureVirtuals(Base, Next, Pending);
+                }
+                return CXChildVisit_Continue;
+            }, default);
+        }
+
         private static unsafe FSTypeScriptModule? ScanTypeScript(
             List<CXCursor> Markers, Dictionary<uint, CXCursor> Declarations,
             Dictionary<uint, CXCursor> Variables, Dictionary<uint, CXCursor> FunctionTargets,
             Dictionary<uint, FAnnotationOptions> ParsedOptions, byte[] Source,
-            Dictionary<uint, uint> Expansions, List<FReflectedType> ReflectedTypes)
+            Dictionary<uint, uint> Expansions, List<FReflectedType> ReflectedTypes, CXTranslationUnit Unit)
         {
             var Types = new List<FSTSType>();
             var Functions = new List<FSTSFunction>();
@@ -461,8 +601,8 @@ namespace AgentEngine.ReflectionCodeGen
                 ParsedOptions.TryGetValue(Start, out var Options);
                 if (Options == null)
                     continue;
-                if (Options.TSSubclassable)
-                    return Error<FSTypeScriptModule>($"{HeaderPath(Marker)}: TSSubclassable is not implemented in TypeScript stage 3");
+                if (Options.TSSubclassable && Annotation != "AGENT_CLASS")
+                    return Error<FSTypeScriptModule>($"{HeaderPath(Marker)}: TSSubclassable is only valid on AGENT_CLASS");
                 if (!Options.TSExport || Annotation is not ("AGENT_ENUM" or "AGENT_CLASS" or "AGENT_STRUCT"))
                     continue;
                 uint Offset = GetDeclarationOffset(Marker, Source, Expansions, Declarations.Keys);
@@ -478,10 +618,14 @@ namespace AgentEngine.ReflectionCodeGen
                     return Error<FSTypeScriptModule>($"{HeaderPath(Marker)}: TypeScript stage 2 structs must be aggregates");
                 if (Reflected.Kind == "Class" && HasDeletedDestructor(NativeType))
                     return Error<FSTypeScriptModule>($"{HeaderPath(Marker)}: class '{NativeName}' has a deleted destructor and cannot be wrapped");
+                if (Options.TSSubclassable && HasFinalAttribute(NativeType))
+                    return Error<FSTypeScriptModule>($"{HeaderPath(Marker)}: TSSubclassable cannot be used on final class '{NativeName}'");
+                if (Options.TSSubclassable && HasPrivateDestructor(NativeType))
+                    return Error<FSTypeScriptModule>($"{HeaderPath(Marker)}: TSSubclassable class '{NativeName}' has a private destructor");
                 string Name = Options.TSName ?? NativeName.Split("::")[^1];
                 string Path = CombinePath(NativeNamespacePath(NativeName), Name);
                 string Description = GetDocumentation(Encoding.UTF8.GetString(Source, 0, (int)GetOffset(Marker.Location)));
-                Types.Add(new(NativeName, Name, Path, Reflected.Kind, false, Description,
+                Types.Add(new(NativeName, Name, Path, Reflected.Kind, Options.TSSubclassable, Description,
                     HeaderPath(Marker), [], [], [], [], Reflected.Values));
                 TypeCursors[NativeName] = NativeType;
             }
@@ -543,19 +687,54 @@ namespace AgentEngine.ReflectionCodeGen
                     else if (Annotation == "AGENT_FUNCTION" && Target.Kind == CXCursor_CXXMethod)
                     {
                         bool bStatic = clang.CXXMethod_isStatic(Target) != 0;
+                        bool bVirtual = clang.CXXMethod_isVirtual(Target) != 0;
+                        bool bPureVirtual = clang.CXXMethod_isPureVirtual(Target) != 0;
+                        bool bFinal = HasFinalAttribute(Target);
+                        bool bNoexceptOverride = false;
                         if (Type.Kind == "Struct")
                             return Error<FSTypeScriptModule>($"{Origin}: struct methods are not supported in TypeScript stage 2");
                         if (Options.TSOverride)
                         {
-                            if (clang.CXXMethod_isVirtual(Target) == 0)
+                            if (bStatic)
+                                return Error<FSTypeScriptModule>($"{Origin}: TSOverride requires a non-static virtual method");
+                            if (!bVirtual)
                                 return Error<FSTypeScriptModule>($"{Origin}: TSOverride requires a virtual method");
-                            if (!ParsedOptions.Values.Any(Value => Value.TSSubclassable))
+                            if (bFinal)
+                                return Error<FSTypeScriptModule>($"{Origin}: TSOverride cannot be used on a final method");
+                            var Spec = ExceptionSpecification(Target);
+                            if (Spec is CXCursor_ExceptionSpecificationKind.CXCursor_ExceptionSpecificationKind_BasicNoexcept or
+                                CXCursor_ExceptionSpecificationKind.CXCursor_ExceptionSpecificationKind_NoThrow)
+                                return Error<FSTypeScriptModule>($"{Origin}: TSOverride methods with non-throwing exception specifications are not supported in TypeScript stage 3");
+                            if (Spec == CXCursor_ExceptionSpecificationKind.CXCursor_ExceptionSpecificationKind_ComputedNoexcept)
+                            {
+                                string? Expression = ComputedNoexceptExpression(Target, Unit);
+                                if (Expression is "true" or "1")
+                                    return Error<FSTypeScriptModule>($"{Origin}: TSOverride methods with non-throwing exception specifications are not supported in TypeScript stage 3");
+                                if (Expression is not ("false" or "0"))
+                                    return Error<FSTypeScriptModule>($"{Origin}: TSOverride methods with computed noexcept specifications other than noexcept(false) are not supported in TypeScript stage 3");
+                            }
+                            else if (Spec == CXCursor_ExceptionSpecificationKind.CXCursor_ExceptionSpecificationKind_DynamicNone)
+                                bNoexceptOverride = true;
+                            else if (Spec != CXCursor_ExceptionSpecificationKind.CXCursor_ExceptionSpecificationKind_None)
+                                return Error<FSTypeScriptModule>($"{Origin}: TSOverride methods with exception specifications are not supported in TypeScript stage 3");
+                            if (!Type.Subclassable)
                                 return Error<FSTypeScriptModule>($"{Origin}: TSOverride requires TSSubclassable on the class");
-                            return Error<FSTypeScriptModule>($"{Origin}: TSOverride is not implemented in TypeScript stage 3");
                         }
+                        if (bPureVirtual && Type.Subclassable && !Options.TSOverride)
+                            return Error<FSTypeScriptModule>($"{Origin}: TSSubclassable class pure virtual method '{NativeMember}' must be marked AGENT_FUNCTION(TSExport, TSOverride)");
                         if (clang.Cursor_isVariadic(Target) != 0)
                             return Error<FSTypeScriptModule>($"{Origin}: variadic methods are not supported");
-                        if (clang.Type_getCXXRefQualifier(clang.getCursorType(Target)) == CXRefQualifierKind.CXRefQualifier_RValue)
+                        if (Options.TSOverride)
+                        {
+                            for (uint Index = 0; Index < clang.Cursor_getNumArguments(Target); ++Index)
+                            {
+                                var ArgumentType = Canonical(clang.getCursorType(clang.Cursor_getArgument(Target, Index)));
+                                if (ArgumentType.StartsWith("std::unique_ptr<", StringComparison.Ordinal))
+                                    return Error<FSTypeScriptModule>($"{Origin}: std::unique_ptr parameters are not supported for TSOverride methods in TypeScript stage 3");
+                            }
+                        }
+                        var RefQualifier = clang.Type_getCXXRefQualifier(clang.getCursorType(Target));
+                        if (RefQualifier == CXRefQualifierKind.CXRefQualifier_RValue)
                             return Error<FSTypeScriptModule>($"{Origin}: rvalue-qualified methods are not supported");
                         var Parameters = ReadTSParameters(Target, Origin, Types);
                         if (Parameters == null)
@@ -563,10 +742,16 @@ namespace AgentEngine.ReflectionCodeGen
                         var ReturnType = ReadTSReturn(Target, Origin, Types);
                         if (ReturnType == null)
                             return null;
+                        if (Options.TSOverride && ReturnType.Expected)
+                            return Error<FSTypeScriptModule>($"{Origin}: std::expected return values are not supported for TSOverride methods in TypeScript stage 3");
+                        if (Options.TSOverride && ReturnType.UniquePtr)
+                            return Error<FSTypeScriptModule>($"{Origin}: std::unique_ptr return values are not supported for TSOverride methods in TypeScript stage 3");
                         if (!bStatic && ReturnType.UniquePtr)
                             return Error<FSTypeScriptModule>($"{Origin}: instance methods returning std::unique_ptr are not supported in TypeScript stage 2 (std::any cannot hold move-only results); use a free function or static member");
                         if (!bStatic && ReturnType.Kind == FTSTypeKind.Class && ReturnType.IsReference)
                             return Error<FSTypeScriptModule>($"{Origin}: member methods returning class references are not supported in TypeScript stage 2 (object identity/lifetime)");
+                        if (Options.TSOverride && ReturnType.IsReference)
+                            return Error<FSTypeScriptModule>($"{Origin}: TSOverride methods returning non-class references are not supported in TypeScript stage 3");
                         int Defaults = CountDefaults(Target, Source);
                         var DefaultValues = Defaults == 0 ? [] : LiteralDefaults(Target, Defaults, Source);
                         if (DefaultValues == null)
@@ -575,33 +760,62 @@ namespace AgentEngine.ReflectionCodeGen
                             Parameters[Index] = Parameters[Index] with { Optional = true };
                         Type.Methods.Add(new(NativeMember, Name, Path, NativePath,
                             GetSpelling(clang.getCursorType(Target).Spelling), ReturnType, Parameters,
-                            Defaults, DefaultValues, bStatic, false, Description, Origin,
-                            Const: clang.CXXMethod_isConst(Target) != 0));
+                            Defaults, DefaultValues, bStatic, Options.TSOverride, Description, Origin,
+                            Const: clang.CXXMethod_isConst(Target) != 0,
+                            PureVirtual: bPureVirtual && Options.TSOverride,
+                            LValueQualified: RefQualifier == CXRefQualifierKind.CXRefQualifier_LValue,
+                            Noexcept: bNoexceptOverride));
                     }
                     else if (Annotation == "AGENT_CONSTRUCTOR" && Target.Kind == CXCursor_Constructor)
                     {
                         if (Type.Kind == "Struct")
                             return Error<FSTypeScriptModule>($"{Origin}: struct constructors are not supported; use an aggregate literal");
-                        if (clang.CXXRecord_isAbstract(TypeCursors[Type.NativeName]) != 0)
+                        bool bAbstract = clang.CXXRecord_isAbstract(TypeCursors[Type.NativeName]) != 0;
+                        if (bAbstract && !Type.Subclassable)
                             return Error<FSTypeScriptModule>($"{Origin}: abstract class '{Type.NativeName}' cannot expose a TypeScript constructor");
                         if (clang.CXXMethod_isDeleted(Target) != 0)
                             return Error<FSTypeScriptModule>($"{Origin}: deleted constructor cannot be exported to TypeScript");
-                        if (clang.getCXXAccessSpecifier(Target) != CX_CXXAccessSpecifier.CX_CXXPublic)
-                            return Error<FSTypeScriptModule>($"{Origin}: protected/private constructors require TSSubclassable, which is not implemented in TypeScript stage 3");
+                        var Access = clang.getCXXAccessSpecifier(Target);
+                        if (Access == CX_CXXAccessSpecifier.CX_CXXPrivate)
+                            return Error<FSTypeScriptModule>($"{Origin}: private constructors cannot be exported to TypeScript");
+                        bool bProtected = Access == CX_CXXAccessSpecifier.CX_CXXProtected ||
+                            (Type.Subclassable && bAbstract);
+                        if (bProtected && !Type.Subclassable)
+                            return Error<FSTypeScriptModule>($"{Origin}: protected constructors require TSSubclassable");
                         if (clang.Cursor_isVariadic(Target) != 0)
                             return Error<FSTypeScriptModule>($"{Origin}: variadic constructors are not supported");
                         var Parameters = ReadTSParameters(Target, Origin, Types);
                         if (Parameters == null)
                             return null;
                         int Defaults = CountDefaults(Target, Source);
+                        string[]? DefaultValues = Defaults == 0 ? [] : LiteralDefaults(Target, Defaults, Source);
+                        if (DefaultValues == null)
+                        {
+                            if (Type.Subclassable)
+                                return Error<FSTypeScriptModule>($"{Origin}: TypeScript subclassable constructor defaults must be literals");
+                            DefaultValues = [];
+                        }
                         for (int Index = Parameters.Count - Defaults; Index < Parameters.Count; ++Index)
                             Parameters[Index] = Parameters[Index] with { Optional = true };
-                        Type.Constructors.Add(new(GetSpelling(Target.DisplayName), Parameters, Defaults, Origin));
+                        Type.Constructors.Add(new(GetSpelling(Target.DisplayName), Parameters, Defaults, Origin, DefaultValues, bProtected));
                     }
                     else
                     {
                         return Error<FSTypeScriptModule>($"{Origin}: misplaced {Annotation}");
                     }
+                }
+            }
+
+            foreach (var Type in Types.Where(Type => Type.Subclassable))
+            {
+                if (Type.Constructors.Count == 0)
+                    return Error<FSTypeScriptModule>($"{Type.Origin}: TSSubclassable class '{Type.NativeName}' requires an exported AGENT_CONSTRUCTOR(TSExport)");
+                var Pending = new List<(string Key, string Name)>();
+                CollectPureVirtuals(TypeCursors[Type.NativeName], new HashSet<string>(StringComparer.Ordinal), Pending);
+                foreach (var (Key, Name) in Pending)
+                {
+                    if (!Type.Methods.Any(Method => Method.Override && MethodMetadataKey(Method) == Key))
+                        return Error<FSTypeScriptModule>($"{Type.Origin}: TSSubclassable class '{Type.NativeName}' has pure virtual method '{Name}' that must be declared with AGENT_FUNCTION(TSExport, TSOverride)");
                 }
             }
 

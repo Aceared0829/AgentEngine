@@ -29,7 +29,31 @@ if (owned) {
     owned.cap = cap;
     owned.dispose();
 }
-void [maybeName, echoedBag, words, values, nested];
+class MyTask extends TsFixture.Task {
+    constructor(seed = 1) {
+        super(seed);
+    }
+    override Compute(input: number): number {
+        return input + 10;
+    }
+    override Describe(): string {
+        return "js";
+    }
+}
+const myTask = new MyTask(2);
+const computed: number = myTask.Execute(3);
+const described: string = myTask.Describe();
+class MyPure extends TsFixture.PureTask {
+    constructor() {
+        super();
+    }
+    override Value(): number {
+        return 7;
+    }
+}
+const myPure = new MyPure();
+const pureValue: number = myPure.Read();
+void [maybeName, echoedBag, words, values, nested, computed, described, pureValue];
 let current = 0;
 const readonly = TsFixture.ReadOnlyCounter();
 if (readonly) {

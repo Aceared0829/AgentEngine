@@ -58,7 +58,7 @@ void ImportAssetTo(AAsset* Asset, const std::string& To);
 
 在这个例子中，C++ 函数仍名为 `ImportAssetTo`，CLI 以分类 `asset` 和命令名 `import` 公开它。`@param` 之前的多行正文作为函数和命令说明进入查询表，供 Agent 查阅；`@param` 段落及其续行仅保留在源码注释中。参数名和类型从 C++ 签名取得，命令行使用 `<category> <name>` 加 `--<形参 kebab-case>` 命名选项。`CLIDefault` 只定义 CLI 默认值，与 C++ 原生默认实参独立；省略 `--to` 时使用示例中的默认路径。
 
-同一份已标记的函数元数据可供反射查询和 CLI 帮助使用。CLI 与 TypeScript 导出分别声明，让宿主选择每项能力的公开范围。TypeScript 绑定阶段一、二已实现，阶段三尚未实现。
+同一份已标记的函数元数据可供反射查询和 CLI 帮助使用。CLI 与 TypeScript 导出分别声明，让宿主选择每项能力的公开范围。TypeScript 绑定阶段一、二、三已实现。
 
 ## 构建期生成与运行时查询
 
@@ -77,14 +77,13 @@ void ImportAssetTo(AAsset* Asset, const std::string& To);
 
 ## 跨语言交互规划与当前范围
 
-TypeScript 绑定的阶段一、二已实现，阶段三尚未实现。阶段一覆盖 C++ 函数、public 构造、类实例与静态成员、枚举、结构体，以及标量、字符串和类句柄；阶段二增加容器、`std::optional` 和返回 `std::unique_ptr` 的所有权转移。TypeScript 可以调用已导出的函数与方法、访问公开的变量与字段、使用枚举和结构体。生成 TypeScript 类型声明与生成可执行绑定是两个产物，详见 [Reflection 层设计中的 TypeScript 导出](SystemDesign/ReflectionTypeScript.md)。
+TypeScript 绑定的阶段一、二、三已实现。阶段一覆盖 C++ 函数、public 构造、类实例与静态成员、枚举、结构体，以及标量、字符串和类句柄；阶段二增加容器、`std::optional` 和返回 `std::unique_ptr` 的所有权转移；阶段三支持 `TSSubclassable` 类、`TSOverride` 虚函数回派、`super` 基类调用、纯虚检查和 JS 异常映射。TypeScript 可以调用已导出的函数与方法、访问公开的变量与字段、使用枚举和结构体。生成 TypeScript 类型声明与生成可执行绑定是两个产物，详见 [Reflection 层设计中的 TypeScript 导出](SystemDesign/ReflectionTypeScript.md)。
 
-设计以 Node.js 原生扩展（N-API）为宿主，与宿主 C++ 代码处于同一进程；产物包括 `.d.ts`、`.d.mts`、C++ 适配源码（编译为 `.node` 扩展）和轻量 ESM 入口。导出沿用现有基础宏上的标签：`TSExport`、`TSReadOnly`、`TSReadWrite` 和 `TSName`；`TSSubclassable`、`TSOverride` 随阶段三实现。具体用法见[五个宏的用法示例](SystemDesign/ReflectionTypeScript.md#五个宏的用法示例)，示例中的继承部分尚未可用。
+设计以 Node.js 原生扩展（N-API）为宿主，与宿主 C++ 代码处于同一进程；产物包括 `.d.ts`、`.d.mts`、C++ 适配源码（编译为 `.node` 扩展）和轻量 ESM 入口。导出沿用现有基础宏上的标签：`TSExport`、`TSReadOnly`、`TSReadWrite`、`TSName`、`TSSubclassable`、`TSOverride`。具体用法见[五个宏的用法示例](SystemDesign/ReflectionTypeScript.md#五个宏的用法示例)。
 
 TypeScript 与 CLI 共享反射元数据，并各自转换输入和输出。以 `AAsset*` 为例，CLI 接收宿主可解析的资源 ID 或路径；TypeScript 绑定使用进程内的对象包装，所有权随创建方。对象所有权、错误传递、同步调用与继承契约已在设计文档中定稿，实施分三个阶段。
 
 当前仍待后续讨论的事项：
 
-- 阶段三的 TypeScript 继承、虚函数重写与回调。
 - 跨线程从 C++ 进入脚本的调度与错误传递。
 - 其他 JavaScript 宿主，以及接口或委托专用宏。

@@ -80,6 +80,7 @@ namespace AgentEngine.ReflectionCodeGen
 
         internal static string TypeScriptDescribeName(string Module, int Index) => $"Describe{Module}TypeScriptType{Index}";
         internal static string TypeScriptAdoptName(string Module, int Index) => $"Adopt{Module}TypeScriptType{Index}";
+        internal static string TypeScriptAdoptProxyName(string Module, int Index) => $"AdoptProxy{Module}TypeScriptType{Index}";
 
         // 生成单个显式注册入口，宿主通过符号引用保留静态库中的注册代码。
         public static string? Generate(string Module, List<string> Headers, List<FCommand> Commands, List<FReflectedType> Types,
@@ -88,8 +89,17 @@ namespace AgentEngine.ReflectionCodeGen
             var TypeScriptTypes = new Dictionary<string, int>(StringComparer.Ordinal);
             if (TypeScriptTypeNames != null)
             {
+                // 索引必须与 TypeScriptGenerator 使用的 Data.Types 下标一致，不能按去重后的数量递增。
+                int Index = 0;
                 foreach (string Name in TypeScriptTypeNames)
-                    TypeScriptTypes.TryAdd(Name, TypeScriptTypes.Count);
+                {
+                    if (!TypeScriptTypes.TryAdd(Name, Index))
+                    {
+                        Console.Error.WriteLine($"AgentHeaderTool: duplicate TypeScript type '{Name}'");
+                        return null;
+                    }
+                    ++Index;
+                }
             }
             var CppSource = new StringBuilder("#include <memory>\n#include <new>\n#include <utility>\n#include <AgentEngine/Reflection/Types.h>\n#include <AgentEngine/Reflection/Annotations.h>\n");
             if (Commands.Count > 0)
@@ -216,6 +226,11 @@ namespace AgentEngine.ReflectionCodeGen
                     CppSource.AppendLine("    {");
                     CppSource.AppendLine($"        return AgentEngine::DynamicObject(Object.release(), [](void* Pointer) {{ delete static_cast<{Owner}*>(Pointer); }});");
                     CppSource.AppendLine("    }");
+                    // 脚本代理由基类指针和具体类型删除器接管，DynamicObject 的 NativeType 仍是基类。
+                    CppSource.AppendLine($"    static AgentEngine::DynamicObject AdoptProxy({Owner}* Object, void (*Destroy)(void*))");
+                    CppSource.AppendLine("    {");
+                    CppSource.AppendLine("        return AgentEngine::DynamicObject(Object, Destroy);");
+                    CppSource.AppendLine("    }");
                 }
                 CppSource.AppendLine("};");
                 if (TypeScriptTypes.TryGetValue(NativeType.Name, out int TSIndex))
@@ -231,6 +246,11 @@ namespace AgentEngine.ReflectionCodeGen
                         CppSource.AppendLine($"AgentEngine::DynamicObject {Adopt}(std::unique_ptr<{Owner}> Object)");
                         CppSource.AppendLine("{");
                         CppSource.AppendLine($"    return AgentEngine::Detail::TypeAccess<{Owner}>::Adopt(std::move(Object));");
+                        CppSource.AppendLine("}");
+                        string AdoptProxy = TypeScriptAdoptProxyName(Module, TSIndex);
+                        CppSource.AppendLine($"AgentEngine::DynamicObject {AdoptProxy}({Owner}* Object, void (*Destroy)(void*))");
+                        CppSource.AppendLine("{");
+                        CppSource.AppendLine($"    return AgentEngine::Detail::TypeAccess<{Owner}>::AdoptProxy(Object, Destroy);");
                         CppSource.AppendLine("}");
                     }
                 }

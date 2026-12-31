@@ -105,6 +105,54 @@ namespace TsFixture
         NativeOther() = default;
     };
 
+    AGENT_CLASS(TSExport, TSSubclassable, TSName = "Task")
+    class NativeTask
+    {
+        AGENT_GENERATED_BODY()
+    public:
+        AGENT_CONSTRUCTOR(TSExport)
+        explicit NativeTask(int Seed = 1);
+
+        AGENT_FUNCTION(TSExport, TSOverride)
+        virtual int Compute(int Input);
+
+        AGENT_FUNCTION(TSExport)
+        int Execute(int Input);
+
+        AGENT_FUNCTION(TSExport)
+        virtual std::string Describe() const;
+
+        inline static int Destroyed = 0;
+        virtual ~NativeTask();
+
+    private:
+        int Seed;
+    };
+
+    AGENT_CLASS(TSExport, TSSubclassable, TSName = "PureTask")
+    class NativePureTask
+    {
+        AGENT_GENERATED_BODY()
+    public:
+        AGENT_FUNCTION(TSExport)
+        int Read() { return Value(); }
+
+        virtual ~NativePureTask() = default;
+
+    protected:
+        AGENT_CONSTRUCTOR(TSExport)
+        NativePureTask() = default;
+
+        AGENT_FUNCTION(TSExport, TSOverride)
+        virtual int Value() = 0;
+    };
+
+    AGENT_FUNCTION(TSExport)
+    int CallTask(NativeTask& Task, int Input);
+
+    AGENT_FUNCTION(TSExport)
+    int TaskDestroyedCount();
+
     AGENT_PROPERTY(TSExport, TSReadOnly, TSName = "answer")
     inline constexpr int GlobalAnswer = 42;
 

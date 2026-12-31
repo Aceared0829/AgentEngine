@@ -6,6 +6,31 @@
 
 namespace AgentEngine::Interop
 {
+    ProxyState::ProxyState(void* InContext, ProxyCallbacks InCallbacks)
+        : Context(InContext), Callbacks(InCallbacks) {}
+
+    ProxyState::~ProxyState()
+    {
+        if (Context && Callbacks.Destroy)
+            Callbacks.Destroy(Context);
+    }
+
+    std::any ProxyState::Invoke(std::string_view Name, std::span<const std::any> Args) const
+    {
+        ActiveGuard Guard(*this);
+        if (!Callbacks.Invoke)
+            throw Error("INTERNAL_ERROR", "Proxy state has no invoke callback");
+        return Callbacks.Invoke(Context, Name, Args);
+    }
+
+    bool ProxyState::HasOverride(std::string_view Name) const
+    {
+        ActiveGuard Guard(*this);
+        if (!Callbacks.HasOverride)
+            return false;
+        return Callbacks.HasOverride(Context, Name);
+    }
+
     namespace
     {
         std::string DescribeName(std::string_view Name, std::string_view Kind)
@@ -139,6 +164,17 @@ namespace AgentEngine::Interop
             return std::unexpected("Type '" + Entry.Name + "' has duplicate property names");
         if (HasDuplicateNames(Entry.Methods))
             return std::unexpected("Type '" + Entry.Name + "' has duplicate method names");
+        if (!Entry.ConstructorPublic.empty() &&
+            Entry.ConstructorPublic.size() != Entry.ConstructorSignatures.size())
+            return std::unexpected("Type '" + Entry.Name +
+                                   "' has mismatched constructor visibility entries");
+        if (Entry.Subclassable)
+        {
+            if (!Entry.CreateProxy)
+                return std::unexpected("Subclassable class '" + Entry.Name + "' has no proxy factory");
+            if (Entry.ConstructorSignatures.empty())
+                return std::unexpected("Subclassable class '" + Entry.Name + "' has no exported constructor");
+        }
 
         for (const auto& Property : Entry.Properties)
         {
@@ -192,6 +228,8 @@ namespace AgentEngine::Interop
         if (Native.Kind != Entry.Kind)
             return std::unexpected("Type '" + Entry.Name +
                                    "' disagrees with its native TypeInfo kind");
+        if (Entry.Subclassable && Native.Constructors.empty())
+            return std::unexpected("Subclassable class '" + Entry.Name + "' has no native constructor");
         for (const auto& Method : Entry.Methods)
         {
             if (Method.ParameterNames.empty())

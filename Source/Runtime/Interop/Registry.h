@@ -3,6 +3,7 @@
 #include <AgentEngine/Reflection/Types.h>
 
 #include <any>
+#include <atomic>
 #include <map>
 #include <limits>
 #include <memory>
@@ -26,6 +27,54 @@ namespace AgentEngine::Interop
     };
 
     class Registry;
+
+    /**
+     * 脚本代理的类型擦除回调。Context 由创建方持有，N-API 层用其弱引用 JS 派生对象；
+     * 回调不接触 Node 头文件，由生成器生成的代理类经 ProxyState 调用。
+     */
+    struct ProxyCallbacks
+    {
+        std::any (*Invoke)(void* Context, std::string_view Name, std::span<const std::any> Args) = nullptr;
+        bool (*HasOverride)(void* Context, std::string_view Name) = nullptr;
+        void (*Destroy)(void* Context) = nullptr;
+    };
+
+    /** 脚本代理持有的虚调用回派状态；析构时调用 Destroy 释放上下文。 */
+    class ProxyState
+    {
+    public:
+        ProxyState(void* Context, ProxyCallbacks Callbacks);
+        ~ProxyState();
+        ProxyState(const ProxyState&) = delete;
+        ProxyState& operator=(const ProxyState&) = delete;
+
+        /** 调用 JS 覆盖实现；参数与返回值使用原生存储类型 any。 */
+        std::any Invoke(std::string_view Name, std::span<const std::any> Args) const;
+        /** JS 派生对象是否提供了不同于基类原型的同名方法。 */
+        bool HasOverride(std::string_view Name) const;
+        /** 当前进行中的回派层数；回派期间 dispose 被拒绝，避免销毁代理造成 UAF。 */
+        std::size_t ActiveDepth() const noexcept { return Active.load(std::memory_order_relaxed); }
+
+    private:
+        struct ActiveGuard
+        {
+            explicit ActiveGuard(const ProxyState& InState) noexcept : State(InState)
+            {
+                State.Active.fetch_add(1, std::memory_order_relaxed);
+            }
+            ~ActiveGuard()
+            {
+                State.Active.fetch_sub(1, std::memory_order_relaxed);
+            }
+            ActiveGuard(const ActiveGuard&) = delete;
+            ActiveGuard& operator=(const ActiveGuard&) = delete;
+            const ProxyState& State;
+        };
+
+        void* Context;
+        ProxyCallbacks Callbacks;
+        mutable std::atomic<std::size_t> Active{0};
+    };
 
     /** 复合值的原生类型引用；ClassHandle 表示 any 中携带 NativeObject 而不是原生存储类型。 */
     struct ValueRef
@@ -115,6 +164,12 @@ namespace AgentEngine::Interop
         std::any (*InvokeObject)(const Registry&, const NativeObject&, std::span<const std::any>) = nullptr;
         /** 与原生参数等长，用于输入转换错误上下文。 */
         std::vector<std::string> ParameterNames;
+        /** 纯虚 TSOverride 方法；JS 派生类必须实现，且不能直接调用基类原型。 */
+        bool PureVirtual = false;
+        /** 回派返回值转回原生 any 时使用的存储类型；void 为空 any。 */
+        std::type_index ReturnType{typeid(void)};
+        /** 脚本代理上的非虚基类实现（super/基类原型调用），避免再次虚分派回 JS。 */
+        std::any (*InvokeBaseObject)(const Registry&, const NativeObject&, std::span<const std::any>) = nullptr;
     };
 
     /** 类型导出同时保留 TS 名称和原生反射描述；两者不要求相同。 */
@@ -122,11 +177,13 @@ namespace AgentEngine::Interop
     {
         std::string Name;
         AgentEngine::TypeKind Kind{AgentEngine::TypeKind::Class};
-        /** 阶段三继承能力预留；阶段一生成器应保持 false。 */
+        /** 允许 TypeScript extends 派生；需要 CreateProxy 与至少一个导出构造。 */
         bool Subclassable = false;
         std::vector<Property> Properties;
         std::vector<Method> Methods;
         std::vector<std::string> ConstructorSignatures;
+        /** 与 ConstructorSignatures 平行；空表示全部 public（兼容旧模块）。 */
+        std::vector<bool> ConstructorPublic;
         AgentEngine::TypeInfo (*Describe)() = nullptr;
         /** 结构体按 Properties 顺序接收已转换字段并返回原生值 any。 */
         std::any (*Construct)(std::span<const std::any>) = nullptr;
@@ -135,6 +192,10 @@ namespace AgentEngine::Interop
         /** 含对象参数的类构造：生成器把 NativeObject 解包为真实存储类型后调用 TypeRegistry::Create。 */
         AgentEngine::CreationResult (*CreateObject)(const Registry&, std::span<const std::any>,
                                                      std::string_view Signature) = nullptr;
+        /** Subclassable 类的脚本代理工厂；生成器创建代理并持有传入的 ProxyState。 */
+        AgentEngine::CreationResult (*CreateProxy)(const Registry&, std::span<const std::any>,
+                                                   std::string_view Signature,
+                                                   std::shared_ptr<ProxyState>) = nullptr;
         /** AddType 校验后缓存，N-API 热路径不重复调用 Describe。 */
         std::string NativeName;
         std::type_index NativeType{typeid(void)};

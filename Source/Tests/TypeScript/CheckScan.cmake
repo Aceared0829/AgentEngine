@@ -51,7 +51,14 @@ set(Cases
     "Name^AGENT_FUNCTION(TSExport, TSName=\"not-valid\") int Bad()@SEMI@^identifier|TSName"
     "UniquePtrParam^#include <memory>\nAGENT_FUNCTION(TSExport) int Bad(std::unique_ptr<int> Value)@SEMI@^unique_ptr|ownership|TypeScript"
     "ScalarPointer^AGENT_FUNCTION(TSExport) int Bad(int* Value)@SEMI@^unsupported|pointer|TypeScript"
-    "Override^AGENT_FUNCTION(TSExport, TSOverride) int Bad()@SEMI@^not implemented|TSOverride")
+    "Override^AGENT_FUNCTION(TSExport, TSOverride) int Bad()@SEMI@^only valid on member methods"
+    "NoexceptOverride^AGENT_CLASS(TSExport, TSSubclassable) class Bad { public: AGENT_CONSTRUCTOR(TSExport) Bad() = default@SEMI@ AGENT_FUNCTION(TSExport, TSOverride) virtual int Method() noexcept@SEMI@ }@SEMI@^noexcept|non-throwing"
+    "ExpectedOverride^#include <expected>\n#include <string>\nAGENT_CLASS(TSExport, TSSubclassable) class Bad { public: AGENT_CONSTRUCTOR(TSExport) Bad() = default@SEMI@ AGENT_FUNCTION(TSExport, TSOverride) virtual std::expected<int, std::string> Method()@SEMI@ }@SEMI@^expected"
+    "FinalSubclass^AGENT_CLASS(TSExport, TSSubclassable) class Bad final { public: AGENT_CONSTRUCTOR(TSExport) Bad() = default@SEMI@ }@SEMI@^final class"
+    "NonVirtualOverride^AGENT_CLASS(TSExport, TSSubclassable) class Bad { public: AGENT_CONSTRUCTOR(TSExport) Bad() = default@SEMI@ AGENT_FUNCTION(TSExport, TSOverride) int Method()@SEMI@ }@SEMI@^virtual method"
+    "OverrideNoSubclassable^AGENT_CLASS(TSExport) class Bad { public: AGENT_FUNCTION(TSExport, TSOverride) virtual int Method()@SEMI@ }@SEMI@^TSSubclassable"
+    "PureMissing^AGENT_CLASS(TSExport, TSSubclassable) class Bad { public: AGENT_CONSTRUCTOR(TSExport) Bad() = default@SEMI@ AGENT_FUNCTION(TSExport) virtual int Method() = 0@SEMI@ }@SEMI@^pure virtual"
+    "SubclassNoCtor^AGENT_CLASS(TSExport, TSSubclassable) class Bad { public: AGENT_FUNCTION(TSExport, TSOverride) virtual int Method()@SEMI@ }@SEMI@^requires an exported AGENT_CONSTRUCTOR")
 foreach(case IN LISTS Cases)
     string(REPLACE "^" ";" fields "${case}")
     list(GET fields 0 name)

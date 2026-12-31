@@ -10,6 +10,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -65,6 +66,10 @@ namespace AgentEngine::Interop
             IdentityKey Key{nullptr, typeid(void), true};
             napi_ref IdentityReference = nullptr;
             bool Disposed = false;
+            /** 由 TypeScript 派生类 super() 创建的原生代理实例。 */
+            bool ScriptProxy = false;
+            /** 与代理共享的 ProxyState；用于回派期间拒绝 dispose 与安全释放。 */
+            std::shared_ptr<ProxyState> Proxy{};
         };
 
         struct ExternalData
@@ -829,6 +834,269 @@ namespace AgentEngine::Interop
             }
         }
 
+        bool TryGetString(napi_env Env, napi_value Value, std::string& Out)
+        {
+            std::size_t Length = 0;
+            if (napi_get_value_string_utf8(Env, Value, nullptr, 0, &Length) != napi_ok)
+                return false;
+            std::string Text(Length + 1, '\0');
+            if (Length && napi_get_value_string_utf8(Env, Value, Text.data(), Text.size(), &Length) != napi_ok)
+                return false;
+            Text.resize(Length);
+            Out = std::move(Text);
+            return true;
+        }
+
+        std::string ExceptionMessage(napi_env Env, napi_value Exception)
+        {
+            if (!Exception)
+                return {};
+            napi_valuetype Kind = napi_undefined;
+            if (napi_typeof(Env, Exception, &Kind) != napi_ok)
+                return {};
+            if (Kind == napi_object || Kind == napi_function)
+            {
+                napi_value Message = nullptr;
+                napi_status Status = napi_get_named_property(Env, Exception, "message", &Message);
+                if (Status == napi_pending_exception)
+                {
+                    napi_value Ignored = nullptr;
+                    napi_get_and_clear_last_exception(Env, &Ignored);
+                }
+                else if (Status == napi_ok && Message)
+                {
+                    napi_valuetype MessageKind = napi_undefined;
+                    if (napi_typeof(Env, Message, &MessageKind) == napi_ok && MessageKind == napi_string)
+                    {
+                        std::string Text;
+                        if (TryGetString(Env, Message, Text) && !Text.empty())
+                            return Text;
+                    }
+                }
+            }
+            napi_value Coerced = nullptr;
+            napi_status Status = napi_coerce_to_string(Env, Exception, &Coerced);
+            if (Status == napi_pending_exception)
+            {
+                napi_value Ignored = nullptr;
+                napi_get_and_clear_last_exception(Env, &Ignored);
+                return {};
+            }
+            if (Status == napi_ok && Coerced)
+            {
+                napi_valuetype CoercedKind = napi_undefined;
+                if (napi_typeof(Env, Coerced, &CoercedKind) == napi_ok && CoercedKind == napi_string)
+                {
+                    std::string Text;
+                    if (TryGetString(Env, Coerced, Text))
+                        return Text;
+                }
+            }
+            return {};
+        }
+
+        void ClearPendingException(napi_env Env)
+        {
+            bool bPending = false;
+            if (napi_is_exception_pending(Env, &bPending) == napi_ok && bPending)
+            {
+                napi_value Ignored = nullptr;
+                napi_get_and_clear_last_exception(Env, &Ignored);
+            }
+        }
+
+        [[noreturn]] void ThrowPendingException(napi_env Env, std::string_view Context)
+        {
+            napi_value Exception = nullptr;
+            napi_status Status = napi_get_and_clear_last_exception(Env, &Exception);
+            std::string Message = Status == napi_ok ? ExceptionMessage(Env, Exception) : std::string{};
+            if (Message.empty())
+                Message = std::string(Context) + ": JavaScript exception";
+            throw Error("INTERNAL_ERROR", std::move(Message));
+        }
+
+        napi_value GetNamedPropertySafe(napi_env Env, napi_value Object, std::string_view Name,
+                                        std::string_view Context)
+        {
+            std::string Key(Name);
+            napi_value Result = nullptr;
+            napi_status Status = napi_get_named_property(Env, Object, Key.c_str(), &Result);
+            if (Status == napi_pending_exception)
+                ThrowPendingException(Env, Context);
+            if (Status != napi_ok || !Result)
+                throw Error("COMMAND_FAILED",
+                            std::string(Context) + ": failed to read property '" + Key + "'");
+            return Result;
+        }
+
+        const Method* FindExportMethod(const TypeExport& Export, std::string_view Name)
+        {
+            for (const auto& Entry : Export.Methods)
+                if (Entry.Name == Name)
+                    return &Entry;
+            return nullptr;
+        }
+
+        struct ProxyContext
+        {
+            napi_env Env = nullptr;
+            napi_ref WeakObject = nullptr;
+            std::shared_ptr<Runtime> Owner;
+            const TypeExport* Export = nullptr;
+            std::thread::id Thread{};
+        };
+
+        void CheckProxyThread(const ProxyContext& Context)
+        {
+            if (std::this_thread::get_id() != Context.Thread)
+                throw Error("INTERNAL_ERROR",
+                            "TypeScript override invocation from another thread is not supported");
+        }
+
+        napi_value ProxyObject(napi_env Env, napi_ref WeakObject)
+        {
+            napi_value Object = nullptr;
+            napi_status Status = napi_get_reference_value(Env, WeakObject, &Object);
+            if (Status != napi_ok || !Object)
+                throw Error("DISPOSED_OBJECT", "Disposed class object");
+            napi_valuetype Kind = napi_undefined;
+            if (napi_typeof(Env, Object, &Kind) != napi_ok || Kind == napi_undefined ||
+                Kind == napi_null)
+                throw Error("DISPOSED_OBJECT", "Disposed class object");
+            return Object;
+        }
+
+        napi_value BasePrototype(napi_env Env, Runtime& Owner, const TypeExport& Export)
+        {
+            auto Constructor = Owner.Constructors.find(Export.NativeName);
+            if (Constructor == Owner.Constructors.end())
+                throw Error("INTERNAL_ERROR",
+                            "Missing registered class constructor for '" + Export.NativeName + "'");
+            napi_value Function = nullptr;
+            napi_status Status = napi_get_reference_value(Env, Constructor->second, &Function);
+            if (Status != napi_ok || !Function)
+                throw Error("INTERNAL_ERROR",
+                            "Missing registered class constructor for '" + Export.NativeName + "'");
+            napi_valuetype Kind = napi_undefined;
+            if (napi_typeof(Env, Function, &Kind) != napi_ok || Kind == napi_undefined ||
+                Kind == napi_null)
+                throw Error("INTERNAL_ERROR",
+                            "Missing registered class constructor for '" + Export.NativeName + "'");
+            return GetNamedPropertySafe(Env, Function, "prototype", "class '" + Export.NativeName + "'");
+        }
+
+        bool ProxyHasOverride(void* RawContext, std::string_view Name)
+        {
+            auto& Context = *static_cast<ProxyContext*>(RawContext);
+            CheckProxyThread(Context);
+            napi_env Env = Context.Env;
+            napi_ref WeakObject = Context.WeakObject;
+            std::shared_ptr<Runtime> Owner = Context.Owner;
+            const TypeExport* Export = Context.Export;
+            napi_value Object = ProxyObject(Env, WeakObject);
+            const std::string Key(Name);
+            napi_value Current = GetNamedPropertySafe(Env, Object, Name, "reading override '" + Key + "'");
+            napi_valuetype Kind = napi_undefined;
+            if (napi_typeof(Env, Current, &Kind) != napi_ok)
+                throw Error("COMMAND_FAILED", "Failed to inspect TypeScript override '" + Key + "'");
+            if (Kind != napi_function)
+                return false;
+            napi_value Prototype = BasePrototype(Env, *Owner, *Export);
+            napi_value Base =
+                GetNamedPropertySafe(Env, Prototype, Name, "reading base method '" + Key + "'");
+            bool bSame = false;
+            napi_status Status = napi_strict_equals(Env, Current, Base, &bSame);
+            if (Status != napi_ok)
+                throw Error("COMMAND_FAILED", "Failed to compare TypeScript override '" + Key + "'");
+            return !bSame;
+        }
+
+        std::any ProxyInvoke(void* RawContext, std::string_view Name, std::span<const std::any> Args)
+        {
+            auto& Context = *static_cast<ProxyContext*>(RawContext);
+            CheckProxyThread(Context);
+            napi_env Env = Context.Env;
+            napi_ref WeakObject = Context.WeakObject;
+            std::shared_ptr<Runtime> Owner = Context.Owner;
+            const TypeExport* Export = Context.Export;
+            napi_value Object = ProxyObject(Env, WeakObject);
+            const std::string Key(Name);
+            napi_value Function =
+                GetNamedPropertySafe(Env, Object, Name, "reading override '" + Key + "'");
+            napi_valuetype Kind = napi_undefined;
+            if (napi_typeof(Env, Function, &Kind) != napi_ok)
+                throw Error("COMMAND_FAILED", "Failed to inspect TypeScript override '" + Key + "'");
+            if (Kind != napi_function)
+                throw Error("COMMAND_FAILED", "TypeScript override '" + Key + "' is not a function");
+            const Method* Entry = FindExportMethod(*Export, Name);
+            if (!Entry)
+                throw Error("INTERNAL_ERROR", "Unknown TypeScript override method '" + Key + "'");
+            std::vector<napi_value> Values;
+            Values.reserve(Args.size());
+            try
+            {
+                for (const auto& Arg : Args)
+                    Values.push_back(ToJS(Env, *Owner, Arg));
+            }
+            catch (...)
+            {
+                ClearPendingException(Env);
+                throw;
+            }
+            napi_value Result = nullptr;
+            napi_status Status =
+                napi_call_function(Env, Object, Function, Values.size(), Values.data(), &Result);
+            if (Status == napi_pending_exception)
+                ThrowPendingException(Env, "invoking TypeScript override '" + Key + "'");
+            if (Status != napi_ok)
+                throw Error("COMMAND_FAILED",
+                            "Failed to invoke TypeScript override '" + Key + "' (napi_status " +
+                                std::to_string(static_cast<int>(Status)) + ")");
+            if (Entry->ReturnType == typeid(void))
+                return {};
+            try
+            {
+                return ToNativeWithContext(Env, *Owner, Result, Entry->ReturnType,
+                                           "result of TypeScript override '" + Key + "'");
+            }
+            catch (...)
+            {
+                ClearPendingException(Env);
+                throw;
+            }
+        }
+
+        void DestroyProxyContext(void* RawContext)
+        {
+            auto* Context = static_cast<ProxyContext*>(RawContext);
+            if (!Context)
+                return;
+            if (Context->WeakObject)
+            {
+                napi_delete_reference(Context->Env, Context->WeakObject);
+                Context->WeakObject = nullptr;
+            }
+            delete Context;
+        }
+
+        std::shared_ptr<ProxyState> MakeProxyState(napi_env Env, const std::shared_ptr<Runtime>& Owner,
+                                                   const TypeExport* Export, napi_value Object)
+        {
+            napi_ref Weak = nullptr;
+            Check(napi_create_reference(Env, Object, 0, &Weak), "napi_create_reference proxy");
+            auto* Context = new ProxyContext{Env, Weak, Owner, Export, std::this_thread::get_id()};
+            ProxyCallbacks Callbacks{&ProxyInvoke, &ProxyHasOverride, &DestroyProxyContext};
+            try
+            {
+                return std::make_shared<ProxyState>(Context, Callbacks);
+            }
+            catch (...)
+            {
+                DestroyProxyContext(Context);
+                throw;
+            }
+        }
+
         void FinalizeObject(napi_env, void* Data, void*)
         {
             auto* Record = static_cast<ObjectRecord*>(Data);
@@ -841,6 +1109,9 @@ namespace AgentEngine::Interop
                     Record->Owner->Identity.erase(It);
                 }
             }
+            // 先释放代理持有对象，再释放共享的 ProxyState，确保弱引用/上下文在最后销毁。
+            Record->Owned.reset();
+            Record->Proxy.reset();
             delete Record;
         }
 
@@ -1031,20 +1302,18 @@ namespace AgentEngine::Interop
                     throw std::runtime_error("Missing constructor type description");
                 const auto& Export = *Data.TypeEntry;
                 const auto* Native = RequireType(*Runtime, Export.NativeType);
-                if (!Export.Subclassable)
-                {
-                    const auto Constructor = Runtime->Constructors.find(Native->Name);
-                    if (Constructor == Runtime->Constructors.end())
-                        throw std::runtime_error("Missing registered class constructor");
-                    napi_value Expected = nullptr;
-                    Check(napi_get_reference_value(Env, Constructor->second, &Expected),
-                          "napi_get_reference_value new target");
-                    bool bSame = false;
-                    Check(napi_strict_equals(Env, Target, Expected, &bSame), "napi_strict_equals new target");
-                    if (!bSame)
-                        throw Error("INVALID_VALUE",
-                                    "TypeScript subclassing is not implemented in stage 1");
-                }
+                const auto Constructor = Runtime->Constructors.find(Native->Name);
+                if (Constructor == Runtime->Constructors.end())
+                    throw std::runtime_error("Missing registered class constructor");
+                napi_value Expected = nullptr;
+                Check(napi_get_reference_value(Env, Constructor->second, &Expected),
+                      "napi_get_reference_value new target");
+                bool bSame = false;
+                Check(napi_strict_equals(Env, Target, Expected, &bSame), "napi_strict_equals new target");
+                const bool bScriptProxy = !bSame;
+                if (bScriptProxy && !Export.Subclassable)
+                    throw Error("INVALID_VALUE",
+                                "Type '" + Export.Name + "' is not subclassable from TypeScript");
                 std::size_t Count = 0;
                 Check(napi_get_cb_info(Env, Info, &Count, nullptr, nullptr, nullptr), "napi_get_cb_info");
                 std::vector<napi_value> Values(Count);
@@ -1103,6 +1372,60 @@ namespace AgentEngine::Interop
                 if (Best.size() != 1)
                     throw Error("AMBIGUOUS_OVERLOAD", "Ambiguous native constructor for '" + Export.Name + "'");
                 const auto& Selected = *Best.front();
+                bool bListed = true;
+                bool bPublic = true;
+                if (!Export.ConstructorPublic.empty())
+                {
+                    const auto It =
+                        std::ranges::find(Export.ConstructorSignatures, Selected.Info->Signature);
+                    bListed = It != Export.ConstructorSignatures.end();
+                    bPublic = bListed && Export.ConstructorPublic[static_cast<std::size_t>(
+                                                    It - Export.ConstructorSignatures.begin())];
+                }
+                if (bScriptProxy)
+                {
+                    if (!bListed)
+                        throw Error("INVALID_VALUE",
+                                    "Constructor of '" + Export.Name + "' is not exposed to TypeScript");
+                    if (!Export.CreateProxy)
+                        throw std::runtime_error("Subclassable class '" + Export.Name +
+                                                 "' has no proxy factory");
+                    napi_value This = GetThis(Env, Info);
+                    auto State = MakeProxyState(Env, Runtime, &Export, This);
+                    for (const auto& Method : Export.Methods)
+                    {
+                        if (!Method.PureVirtual)
+                            continue;
+                        if (!State->HasOverride(Method.Name))
+                            throw Error("INVALID_VALUE",
+                                        "TypeScript subclass of '" + Export.Name +
+                                            "' does not implement pure virtual method '" + Method.Name + "'");
+                    }
+                    CreationResult Created = Export.CreateProxy(Runtime->Types, Selected.Args,
+                                                                Selected.Info->Signature, State);
+                    if (!Created)
+                        throw Error("CONSTRUCTION_FAILED", ReflectionMessage(Created.error()));
+                    auto Owned = std::make_shared<DynamicObject>(std::move(*Created));
+                    NativeObject Handle = Export.Handle(*Owned);
+                    if (!Handle.Pointer || Handle.Type != Native->NativeType)
+                        throw std::runtime_error("Proxy factory returned an invalid native object handle");
+                    NativeObject Stored = Handle;
+                    Stored.Owned.reset();
+                    auto* Record = new ObjectRecord{Runtime->shared_from_this(), Stored, std::move(Owned),
+                                                   {Stored.Pointer, Stored.Type, Stored.ReadOnly}};
+                    Record->ScriptProxy = true;
+                    Record->Proxy = State;
+                    Check(napi_wrap(Env, This, Record, FinalizeObject, nullptr, nullptr),
+                          "napi_wrap constructed proxy");
+                    Check(napi_create_reference(Env, This, 0, &Record->IdentityReference),
+                          "napi_create_reference constructed proxy");
+                    Runtime->Identity.emplace(Record->Key, Record->IdentityReference);
+                    return This;
+                }
+                if (!bPublic)
+                    throw Error("INVALID_VALUE",
+                                "Constructor of '" + Export.Name +
+                                    "' is protected or not accessible from TypeScript");
                 CreationResult Created = std::unexpected(ReflectionError::NotConstructible);
                 if (Export.CreateObject)
                     Created = Export.CreateObject(Runtime->Types, Selected.Args, Selected.Info->Signature);
@@ -1142,6 +1465,9 @@ namespace AgentEngine::Interop
                     throw std::runtime_error("Invalid class wrapper");
                 if (Record->Disposed)
                     return Undefined(Env);
+                if (Record->ScriptProxy && Record->Proxy && Record->Proxy->ActiveDepth() > 0)
+                    throw Error("INVALID_VALUE",
+                                "Cannot dispose a TypeScript subclass object during an override call");
                 if (Record->IdentityReference)
                 {
                     auto It = Record->Owner->Identity.find(Record->Key);
@@ -1154,6 +1480,7 @@ namespace AgentEngine::Interop
                     Record->IdentityReference = nullptr;
                 }
                 Record->Owned.reset();
+                Record->Proxy.reset();
                 Record->Native.Pointer = nullptr;
                 Record->Disposed = true;
                 return Undefined(Env);
@@ -1176,6 +1503,8 @@ namespace AgentEngine::Interop
                 ObjectRecord* Instance = NativeMethod->bStatic ? nullptr : &GetObject(Env, This);
                 if (Instance && Instance->Native.Type != Data.TypeEntry->NativeType)
                     throw Error("INVALID_VALUE", "Class object type mismatch");
+                if (Instance && Instance->ScriptProxy && Data.MethodEntry->PureVirtual)
+                    throw Error("INVALID_VALUE", "Pure virtual method cannot be called directly");
                 std::size_t Count = 0;
                 Check(napi_get_cb_info(Env, Info, &Count, nullptr, nullptr, nullptr), "napi_get_cb_info");
                 std::vector<napi_value> Values(Count);
@@ -1190,6 +1519,9 @@ namespace AgentEngine::Interop
                                              Data.MethodEntry->ParameterNames);
                 if (NativeMethod->bStatic)
                     return ToJS(Env, *Runtime, Data.MethodEntry->InvokeObject(Runtime->Types, NativeObject{}, Args));
+                if (Instance->ScriptProxy && Data.MethodEntry->InvokeBaseObject)
+                    return ToJS(Env, *Runtime,
+                                Data.MethodEntry->InvokeBaseObject(Runtime->Types, Instance->Native, Args));
                 return ToJS(Env, *Runtime, Data.MethodEntry->InvokeObject(Runtime->Types, Instance->Native, Args));
             });
         }

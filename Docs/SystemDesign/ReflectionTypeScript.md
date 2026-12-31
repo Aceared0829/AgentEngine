@@ -2,13 +2,13 @@
 
 [返回 Reflection 设计索引](Reflection.md)
 
-> **状态：阶段一、二已实现，阶段三尚未实现。** 当前扫描器接受 `TSExport`、`TSReadOnly`、`TSReadWrite`、`TSName`，并生成 TypeScript 声明、ESM 入口和 N-API 适配代码；容器、`std::optional<T>` 和返回 `std::unique_ptr<T>` 的所有权转移已实现。`TSSubclassable` 与 `TSOverride` 在阶段三实现，当前报告尚未实现。已实现范围与阶段边界见[实施阶段](#实施阶段)，CLI 能力见 [Reflection CLI 导出设计](ReflectionCLI.md)，构建流程见 [Reflection 构建与代码生成](ReflectionBuild.md)。
+> **状态：阶段一、二、三已实现。** 当前扫描器接受 `TSExport`、`TSReadOnly`、`TSReadWrite`、`TSName`、`TSSubclassable`、`TSOverride`，并生成 TypeScript 声明、ESM 入口和 N-API 适配代码；容器、`std::optional<T>`、返回 `std::unique_ptr<T>` 的所有权转移以及 TypeScript 继承/虚函数重写已实现。已实现范围与阶段边界见[实施阶段](#实施阶段)，CLI 能力见 [Reflection CLI 导出设计](ReflectionCLI.md)，构建流程见 [Reflection 构建与代码生成](ReflectionBuild.md)。
 
 ## 目标与范围
 
 TypeScript 绑定以 Node.js 原生扩展（N-API）运行，与宿主 C++ 代码处于同一进程。每个启用 TS 导出的目标生成 TypeScript 类型声明（`.d.ts` 与 Node ESM 使用的 `.d.mts`）、C++ 适配代码（编译为 `.node` 扩展）和一层轻量的 ESM 入口。脚本通过 `import` 取得导出项，同步调用已导出的 C++ 函数、变量、类、枚举和结构体。
 
-设计覆盖从 TypeScript 继承 C++ 类（`TSSubclassable`、`TSOverride`）的完整契约。阶段一值导出与类句柄、阶段二容器/optional/所有权转移已实现；阶段三继承与虚函数重写尚未实现。
+设计覆盖从 TypeScript 继承 C++ 类（`TSSubclassable`、`TSOverride`）的完整契约。阶段一值导出与类句柄、阶段二容器/optional/所有权转移、阶段三继承与虚函数重写均已实现。
 
 不在本期范围：
 
@@ -32,7 +32,7 @@ TypeScript 绑定以 Node.js 原生扩展（N-API）运行，与宿主 C++ 代�
 
 `TSExport` 表达对 TypeScript 可见，`TSReadOnly` 和 `TSReadWrite` 表达属性访问范围，`TSSubclassable` 单独开放继承，`TSOverride` 单独开放重写，`TSName` 与其他标签一样是宏标签，可覆盖枚举、结构体、类、属性、函数和方法的 TS 侧名称。例如 `AGENT_FUNCTION(TSExport, TSName="importAsset")` 把 C++ 函数以 `importAsset` 导出到 TS。类型和成员各自标注导出范围。
 
-`AGENT_CONSTRUCTOR(TSExport)` 按重载开放构造。阶段一只开放 public 构造；protected/private 构造随阶段三继承代理实现。析构路径由绑定按类型生成。
+`AGENT_CONSTRUCTOR(TSExport)` 按重载开放构造。public 构造允许 TS 直接 `new`，也允许 TS 派生类 `super(...)`；protected 构造仅允许 TS 派生类 `super(...)`，且仅对 `TSSubclassable` 类开放；private 构造在生成期拒绝。析构路径由绑定按类型生成。
 
 生成期诊断以下冲突并给出来源位置：`TSReadWrite` 用于原生只读或 `const` 字段、`TSOverride` 用于非虚或 `final` 方法或非 `TSSubclassable` 类、`TSSubclassable` 用于 `final` 类、同一作用域内重名导出、无法映射的签名，以及缺少 `TSName` 的同名重载。
 
@@ -218,9 +218,10 @@ TS 创建的实例可以作为指针或引用参数传回 C++，与 C++ 实例�
 
 - TS 派生对象关联一个原生 C++ 代理实例。C++ 对 `TSOverride` 虚函数的调用（在 JS 线程上）分派到 JS 实现；`super.Method(...)` 直接调用基类原生实现，不再次分派。
 - 开放继承的类须提供 TS 可用的构造与销毁路径：TS 派生类的 `super(...)` 调用 `AGENT_CONSTRUCTOR(TSExport)` 开放的构造（public 或 protected）；`final` 类不能 `TSSubclassable`，`final` 或非虚方法不能 `TSOverride`。
-- 纯虚函数：开放继承的类若含纯虚的 `TSOverride` 方法，TS 派生类必须实现；绑定在创建原生代理前检查，缺失抛错。纯虚方法没有默认的 `super` 调用路径。
-- 析构与释放：代理随 TS 包装释放而销毁；释放后 C++ 不得再调用该对象，宿主负责保证。
+- 纯虚函数：开放继承的类若含纯虚的 `TSOverride` 方法，TS 派生类必须实现；绑定在创建原生代理前检查，缺失抛错。纯虚方法没有默认的 `super` 调用路径；脚本代理上的纯虚直接调用被拒绝，普通 C++ 具体派生对象经抽象基类包装时仍按虚分派。
+- 析构与释放：代理随 TS 包装释放而销毁；回派期间调用当前代理的 `dispose()` 被拒绝，避免销毁活动代理；释放后访问抛 `DISPOSED_OBJECT`。
 - 脚本侧即使出现同名方法，也只有生成绑定明确开放的虚函数能接收原生分派。
+- 抽象 `TSSubclassable` 类的导出构造按 protected 开放给派生类 `super()`；非 class 引用返回、non-throwing 异常规范、`std::expected` 和 `std::unique_ptr` 的 `TSOverride` 签名在生成期诊断；`noexcept(false)` 与 `throw()` 按可抛出处理。
 
 ## 生成产物与构建接入
 
@@ -238,6 +239,6 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 
 1. **阶段一：值导出与类句柄（已实现）。** 扫描器接受 TS 选项并诊断；生成 `.d.ts`、C++ 适配源码和 ESM 入口；`AgentEngine::Interop` 提供注册表、转换、错误映射与 N-API 适配；支持函数、成员方法、静态成员、属性、public 构造函数、枚举、结构体、标量/字符串/类句柄参数与返回，以及 `std::expected<T, std::string>` 抛错。验收 fixture 覆盖 `TSName`、默认参数、错误码、枚举、结构体、类构造、引用写回、只读视图、宽整数与释放行为。
 2. **阶段二：容器与所有权转移（已实现）。** 容器按值映射为数组、`Map`、`Set`，支持嵌套容器、类指针元素、聚合结构体字段、类属性和静态值；`std::optional<T>` 映射为 `T | undefined`；返回 `std::unique_ptr<T>` 的自由函数/静态成员把所有权转给 TS，空指针映射为 `null`。生成器注册递归 `ValueDescriptor`，N-API 按描述递归转换；实例方法 `unique_ptr` 返回、`unique_ptr` 参数/字段和容器/optional 中的 `unique_ptr` 在生成期诊断。验收覆盖 Node 运行与 NodeNext 声明编译。
-3. **阶段三：继承与重写（尚未实现）。** `TSSubclassable`、`TSOverride`、代理实例、虚函数回派、`super` 调用、纯虚检查与 JS 异常映射。
+3. **阶段三：继承与重写（已实现）。** `TSSubclassable` 类生成 C++ 代理；`TSOverride` 虚函数通过 `ProxyState` 回派到 JS，`super.Method(...)` 通过生成的非虚基类调用执行原生实现，纯虚方法在创建代理前检查 JS 派生类是否实现；JS 异常在回派边界清空 pending exception 并转为 `Interop::Error`/`std::runtime_error`，再由 N-API 边界转为 JS Error。代理由 JS 包装持有，`dispose()`/GC 释放；回派期间 dispose 被拒绝。non-throwing 异常规范、非 class 引用返回、`std::expected`、`std::unique_ptr` 的 `TSOverride` 签名在生成期诊断；`noexcept(false)`/`throw()` 允许；跨线程回派仍不支持。
 
 暂缓：跨线程回派、其他 JS 宿主、接口/委托专用宏。

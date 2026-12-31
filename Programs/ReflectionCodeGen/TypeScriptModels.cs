@@ -70,13 +70,18 @@ namespace AgentEngine.ReflectionCodeGen
         bool Override,
         string Description,
         string Origin,
-        bool Const = false);
+        bool Const = false,
+        bool PureVirtual = false,
+        bool LValueQualified = false,
+        bool Noexcept = false);
 
     internal sealed record FSTSConstructor(
         string Signature,
         List<FSTSParameter> Parameters,
         int Defaults,
-        string Origin);
+        string Origin,
+        string[] DefaultValues,
+        bool Protected);
 
     internal sealed record FSTSStaticValue(
         string NativeName,
