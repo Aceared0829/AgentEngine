@@ -3,6 +3,19 @@ target_link_libraries(AgentEngineTests PRIVATE AgentEngine::AgentEngine)
 target_compile_definitions(AgentEngineTests PRIVATE EXPECTED_VERSION="${PROJECT_VERSION}")
 add_test(NAME AgentEngine.Version COMMAND AgentEngineTests)
 
+if(TARGET AgentHeaderTool)
+    set(AGENT_NODE_INCLUDE_DIR "" CACHE PATH "Node.js include directory containing node_api.h")
+    find_program(AGENT_NODE_EXECUTABLE NAMES node)
+    find_path(AGENT_NODE_HEADERS node_api.h
+        HINTS "${AGENT_NODE_INCLUDE_DIR}"
+        PATH_SUFFIXES include/node)
+    if(AGENT_NODE_EXECUTABLE AND AGENT_NODE_HEADERS)
+        add_subdirectory(TypeScript)
+    else()
+        message(STATUS "TypeScript tests require node and Node headers; set AGENT_NODE_INCLUDE_DIR to enable them")
+    endif()
+endif()
+
 if(TARGET AgentCLI)
     add_test(NAME AgentEngine.FirstScan COMMAND "${CMAKE_COMMAND}"
         -DTEST_SCAN=ON "-DDOTNET=${AGENT_TOOL_RUNNER}" "-DTOOL=${AGENT_HEADER_TOOL}"

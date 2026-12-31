@@ -8,7 +8,7 @@ function(agent_enable_reflection target)
     get_target_property(AGENT_HEADER_TOOL AgentHeaderTool AGENT_PROGRAM)
     get_target_property(AGENT_TOOL_RUNNER AgentHeaderTool AGENT_RUNNER)
     get_target_property(AGENT_CLANG_RESOURCE_DIR AgentHeaderTool AGENT_RESOURCE)
-    cmake_parse_arguments(REF "" "" "HEADERS;BODY_HEADERS" ${ARGN})
+    cmake_parse_arguments(PARSE_ARGV 1 REF "TS" "" "HEADERS;BODY_HEADERS")
     if((NOT REF_HEADERS AND NOT REF_BODY_HEADERS) OR REF_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "Expected agent_enable_reflection(<target> HEADERS ...)")
     endif()
@@ -61,10 +61,22 @@ function(agent_enable_reflection target)
     endforeach()
     target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     set(generated "${root}/src/${target}.reflection.generated.cpp")
+    set(ts_outputs)
+    set(ts_args)
+    if(REF_TS)
+        if(NOT TARGET AgentEngineInterop)
+            message(FATAL_ERROR "agent_enable_reflection(... TS) requires the Interop runtime")
+        endif()
+        target_link_libraries(${target} PRIVATE AgentEngine::Interop)
+        set(ts_dir "${root}/ts")
+        set(ts_outputs "${ts_dir}/${target}.d.ts" "${ts_dir}/${target}.d.mts" "${ts_dir}/${target}.mjs"
+            "${ts_dir}/${target}.ts.generated.cpp")
+        set(ts_args --ts-dir "${ts_dir}")
+    endif()
     add_custom_command(OUTPUT "${generated}.stamp"
-        BYPRODUCTS "${generated}" ${outputs}
+        BYPRODUCTS "${generated}" ${outputs} ${ts_outputs}
         COMMAND ${AGENT_TOOL_RUNNER} "${AGENT_HEADER_TOOL}"
-                ${inputs} --source-root "${CMAKE_CURRENT_SOURCE_DIR}" --module "${target}" --out "${generated}" --
+                ${inputs} ${ts_args} --source-root "${CMAKE_CURRENT_SOURCE_DIR}" --module "${target}" --out "${generated}" --
                 "-resource-dir=${AGENT_CLANG_RESOURCE_DIR}"
                 ${scan_flags}
                 "$<$<BOOL:$<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>>:-I$<JOIN:$<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>,;-I>>"
@@ -76,5 +88,94 @@ function(agent_enable_reflection target)
     add_custom_target(${target}Reflection DEPENDS "${generated}.stamp")
     add_dependencies(${target} ${target}Reflection)
     # 将生成头纳入目标的源码模型，供 Rider 关联到当前配置的包含路径。
-    target_sources(${target} PRIVATE "${generated}" ${outputs})
+    target_sources(${target} PRIVATE "${generated}" ${outputs} ${ts_outputs})
+endfunction()
+
+# 静态宿主库的传递依赖也必须 PIC，否则无法链入 .node。
+function(_agent_typescript_pic target)
+    get_target_property(aliased "${target}" ALIASED_TARGET)
+    if(aliased)
+        _agent_typescript_pic("${aliased}")
+        return()
+    endif()
+    get_property(visited GLOBAL PROPERTY AGENT_TYPESCRIPT_PIC_VISITED)
+    if(target IN_LIST visited)
+        return()
+    endif()
+    set_property(GLOBAL APPEND PROPERTY AGENT_TYPESCRIPT_PIC_VISITED "${target}")
+    get_target_property(kind "${target}" TYPE)
+    if(kind STREQUAL "STATIC_LIBRARY")
+        set_target_properties("${target}" PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    endif()
+    foreach(property IN ITEMS INTERFACE_LINK_LIBRARIES LINK_LIBRARIES)
+        get_target_property(links "${target}" "${property}")
+        foreach(library IN LISTS links)
+            if(TARGET "${library}")
+                _agent_typescript_pic("${library}")
+            endif()
+        endforeach()
+    endforeach()
+endfunction()
+
+# TS 产物来自目标自身的 agent_enable_reflection(... TS)，本函数只负责 addon 链接。
+function(agent_add_typescript_module target)
+    cmake_parse_arguments(PARSE_ARGV 1 TS "" "MODULE;NODE_INCLUDE_DIR;EXPORT_DIR;GENERATED_DIR" "SOURCES;LIBRARIES")
+    if(NOT TS_MODULE OR NOT TS_SOURCES OR TS_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "Expected agent_add_typescript_module(<target> MODULE <name> SOURCES ... [LIBRARIES ...])")
+    endif()
+    if(NOT TS_MODULE MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
+        message(FATAL_ERROR "TypeScript module name must be an identifier: ${TS_MODULE}")
+    endif()
+    if(NOT TARGET AgentEngineInterop)
+        message(FATAL_ERROR "agent_add_typescript_module requires AgentEngineInterop")
+    endif()
+    if(TS_NODE_INCLUDE_DIR)
+        # 模块的 NODE_INCLUDE_DIR 也必须用于编译共享的 N-API 适配库。
+        target_include_directories(AgentEngineInterop PRIVATE "${TS_NODE_INCLUDE_DIR}")
+    elseif(NOT AGENT_NODE_INCLUDE_DIR)
+        message(FATAL_ERROR "agent_add_typescript_module requires NODE_INCLUDE_DIR or AGENT_NODE_INCLUDE_DIR")
+    endif()
+    add_library(${target} MODULE ${TS_SOURCES})
+    target_link_libraries(${target} PRIVATE AgentEngine::Interop ${TS_LIBRARIES})
+    # 静态宿主库及其传递依赖都必须有 PIC，否则无法链入 .node。
+    foreach(library IN LISTS TS_LIBRARIES)
+        if(TARGET "${library}")
+            _agent_typescript_pic("${library}")
+        endif()
+    endforeach()
+    target_include_directories(${target} PRIVATE
+        "${TS_NODE_INCLUDE_DIR}"
+        "$<TARGET_PROPERTY:AgentEngineInterop,INCLUDE_DIRECTORIES>")
+    set_target_properties(${target} PROPERTIES PREFIX "" OUTPUT_NAME "${TS_MODULE}" SUFFIX ".node")
+    if(TS_EXPORT_DIR)
+        set(exported_binary "${TS_EXPORT_DIR}/${TS_MODULE}.node")
+        add_custom_command(OUTPUT "${exported_binary}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${TS_EXPORT_DIR}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:${target}>"
+                "${exported_binary}"
+            DEPENDS ${target}
+            VERBATIM)
+        add_custom_target(${target}TypeScriptExport ALL DEPENDS "${exported_binary}")
+        add_dependencies(${target}TypeScriptExport ${target})
+        if(TS_GENERATED_DIR)
+            set(exported_declarations
+                "${TS_EXPORT_DIR}/${TS_MODULE}.mjs"
+                "${TS_EXPORT_DIR}/${TS_MODULE}.d.ts"
+                "${TS_EXPORT_DIR}/${TS_MODULE}.d.mts")
+            add_custom_command(OUTPUT ${exported_declarations}
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${TS_EXPORT_DIR}"
+                COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${TS_GENERATED_DIR}/${TS_MODULE}.mjs"
+                    "${TS_GENERATED_DIR}/${TS_MODULE}.d.ts"
+                    "${TS_GENERATED_DIR}/${TS_MODULE}.d.mts"
+                    "${TS_EXPORT_DIR}"
+                DEPENDS
+                    "${TS_GENERATED_DIR}/${TS_MODULE}.mjs"
+                    "${TS_GENERATED_DIR}/${TS_MODULE}.d.ts"
+                    "${TS_GENERATED_DIR}/${TS_MODULE}.d.mts"
+                VERBATIM)
+            add_custom_target(${target}TypeScriptFiles DEPENDS ${exported_declarations})
+            add_dependencies(${target} ${target}TypeScriptFiles)
+        endif()
+    endif()
 endfunction()

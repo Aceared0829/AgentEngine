@@ -1,0 +1,311 @@
+#pragma once
+
+#include <AgentEngine/Reflection/Annotations.h>
+#include <array>
+#include <cstdint>
+#include <expected>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+#include "AgentTsFixture/Fixture.generated.h"
+
+namespace TsFixture
+{
+    AGENT_ENUM(TSExport, TSName = "Mode")
+    enum class NativeMode
+    {
+        Fast,
+        Slow,
+    };
+
+    class NativeCounter;
+
+    AGENT_STRUCT(TSExport, TSName = "Options")
+    struct NativeOptions
+    {
+        AGENT_PROPERTY(TSExport, TSReadWrite)
+        int Count{};
+
+        int Hidden = 5;
+
+        AGENT_PROPERTY(TSExport, TSReadOnly)
+        NativeMode Mode{NativeMode::Fast};
+
+        AGENT_PROPERTY(TSExport, TSReadWrite)
+        NativeCounter* Counter{};
+    };
+
+    AGENT_STRUCT(TSExport, TSName = "Bag")
+    struct NativeBag
+    {
+        AGENT_PROPERTY(TSExport, TSReadWrite)
+        std::vector<int> Numbers;
+
+        AGENT_PROPERTY(TSExport, TSReadWrite)
+        std::optional<int> Limit;
+
+        AGENT_PROPERTY(TSExport, TSReadWrite)
+        std::map<std::string, int> Scores;
+    };
+
+    AGENT_CLASS(TSExport, TSName = "Counter")
+    class NativeCounter
+    {
+        AGENT_GENERATED_BODY()
+    public:
+        AGENT_CONSTRUCTOR(TSExport)
+        explicit NativeCounter(int Start = 0);
+
+        AGENT_CONSTRUCTOR(TSExport)
+        explicit NativeCounter(double Start);
+
+        AGENT_PROPERTY(TSExport, TSReadWrite, TSName = "value")
+        int Value;
+
+        AGENT_PROPERTY(TSExport, TSReadWrite, TSName = "total")
+        inline static int Total = 0;
+
+        AGENT_PROPERTY(TSExport, TSReadWrite, TSName = "history")
+        std::vector<int> History;
+
+        AGENT_PROPERTY(TSExport, TSReadWrite, TSName = "cap")
+        std::optional<int> Cap;
+
+        inline static int Destroyed = 0;
+
+        AGENT_FUNCTION(TSExport, TSName = "add")
+        int Add(int Delta);
+
+        AGENT_FUNCTION(TSExport)
+        int Read() const;
+
+        AGENT_FUNCTION(TSExport)
+        static int Twice(int Input);
+
+        AGENT_FUNCTION(TSExport)
+        int AddTo(NativeCounter& Other, int Delta);
+
+        AGENT_FUNCTION(TSExport)
+        int AddOptions(const NativeOptions& Input);
+
+        AGENT_FUNCTION(TSExport)
+        int Bump(int Delta = 2);
+
+        ~NativeCounter();
+    };
+
+    AGENT_CLASS(TSExport, TSName = "Other")
+    class NativeOther
+    {
+        AGENT_GENERATED_BODY()
+    public:
+        AGENT_CONSTRUCTOR(TSExport)
+        NativeOther() = default;
+    };
+
+    AGENT_CLASS(TSExport, TSSubclassable, TSName = "Task")
+    class NativeTask
+    {
+        AGENT_GENERATED_BODY()
+    public:
+        AGENT_CONSTRUCTOR(TSExport)
+        explicit NativeTask(int Seed = 1);
+
+        AGENT_FUNCTION(TSExport, TSOverride)
+        virtual int Compute(int Input);
+
+        AGENT_FUNCTION(TSExport)
+        int Execute(int Input);
+
+        AGENT_FUNCTION(TSExport)
+        virtual std::string Describe() const;
+
+        inline static int Destroyed = 0;
+        virtual ~NativeTask();
+
+    private:
+        int Seed;
+    };
+
+    AGENT_CLASS(TSExport, TSSubclassable, TSName = "MixedTask")
+    class NativeMixedTask
+    {
+        AGENT_GENERATED_BODY()
+    public:
+        AGENT_CONSTRUCTOR(TSExport)
+        explicit NativeMixedTask(double Seed);
+
+        AGENT_FUNCTION(TSExport)
+        int Read() const { return Value(); }
+
+        virtual ~NativeMixedTask() = default;
+
+    protected:
+        AGENT_CONSTRUCTOR(TSExport)
+        explicit NativeMixedTask(int Seed);
+
+        AGENT_FUNCTION(TSExport, TSOverride)
+        virtual int Value() const;
+
+    private:
+        int Seed;
+    };
+
+    AGENT_CLASS(TSExport, TSSubclassable, TSName = "PureTask")
+    class NativePureTask
+    {
+        AGENT_GENERATED_BODY()
+    public:
+        AGENT_FUNCTION(TSExport)
+        int Read() { return Value(); }
+
+        virtual ~NativePureTask() = default;
+
+    protected:
+        AGENT_CONSTRUCTOR(TSExport)
+        NativePureTask() = default;
+
+        AGENT_FUNCTION(TSExport, TSOverride)
+        virtual int Value() = 0;
+    };
+
+    AGENT_FUNCTION(TSExport)
+    int CallTask(NativeTask& Task, int Input);
+
+    AGENT_FUNCTION(TSExport)
+    int UseTask(NativeTask& Task, const NativeOptions& Input);
+
+    AGENT_FUNCTION(TSExport)
+    int TaskDestroyedCount();
+
+    AGENT_PROPERTY(TSExport, TSReadOnly, TSName = "answer")
+    inline constexpr int GlobalAnswer = 42;
+
+    AGENT_PROPERTY(TSExport, TSReadWrite, TSName = "counter")
+    inline int GlobalCounter = 1;
+
+    AGENT_FUNCTION(TSExport, TSName = "sum")
+    int Sum(int Left, const int& Right);
+
+    AGENT_FUNCTION(TSExport)
+    int SumNine(int A, int B, int C, int D, int E, int F, int G, int H, int I);
+
+    AGENT_FUNCTION(TSExport)
+    int Constant(int Value = 9);
+
+    AGENT_FUNCTION(TSExport, TSName = "greet")
+    std::expected<std::string, std::string> Greet(const std::string& Name, int Times = 2);
+
+    AGENT_FUNCTION(TSExport)
+    NativeOptions Echo(NativeOptions Input);
+
+    AGENT_FUNCTION(TSExport)
+    NativeMode Next(NativeMode Mode);
+
+    AGENT_FUNCTION(TSExport)
+    NativeCounter* BorrowedCounter();
+
+    AGENT_FUNCTION(TSExport)
+    const NativeCounter* ReadOnlyCounter();
+
+    AGENT_FUNCTION(TSExport)
+    bool SameCounter(NativeCounter* Left, NativeCounter* Right);
+
+    AGENT_FUNCTION(TSExport)
+    std::uint64_t Wide(std::uint64_t Value);
+
+    AGENT_FUNCTION(TSExport)
+    unsigned char Byte(unsigned char Value);
+
+    AGENT_FUNCTION(TSExport)
+    double Number(double Value);
+
+    AGENT_FUNCTION(TSExport)
+    long double LongNumber(long double Value);
+
+    AGENT_FUNCTION(TSExport)
+    long double LargeNumber();
+
+    AGENT_FUNCTION(TSExport)
+    bool LongDoubleWider();
+
+    AGENT_FUNCTION(TSExport)
+    long double NotANumber();
+
+    AGENT_FUNCTION(TSExport, TSName = "addressRef")
+    std::uintptr_t Address(const NativeCounter& Value);
+
+    AGENT_FUNCTION(TSExport, TSName = "addressPtr")
+    std::uintptr_t Address(NativeCounter* Value);
+
+    AGENT_FUNCTION(TSExport)
+    int OptionHidden(const NativeOptions& Input);
+
+    AGENT_FUNCTION(TSExport)
+    std::uintptr_t OptionCounter(const NativeOptions& Input);
+
+    AGENT_FUNCTION(TSExport)
+    NativeMode NamespaceMode();
+
+    AGENT_FUNCTION(TSExport)
+    NativeBag EchoBag(NativeBag Input);
+
+    AGENT_FUNCTION(TSExport)
+    std::vector<int> DoubleAll(std::vector<int> Values);
+
+    AGENT_FUNCTION(TSExport)
+    std::vector<std::string> RepeatNames(const std::vector<std::string>& Names, int Times);
+
+    AGENT_FUNCTION(TSExport)
+    std::array<int, 3> Triple(const std::array<int, 3>& Values);
+
+    AGENT_FUNCTION(TSExport)
+    std::map<std::string, int> CountWords(const std::map<std::string, int>& Input);
+
+    AGENT_FUNCTION(TSExport)
+    std::unordered_map<std::string, int> MapEcho(const std::unordered_map<std::string, int>& Input);
+
+    AGENT_FUNCTION(TSExport)
+    std::set<int> Unique(const std::set<int>& Input);
+
+    AGENT_FUNCTION(TSExport)
+    std::unordered_set<int> SetEcho(const std::unordered_set<int>& Input);
+
+    AGENT_FUNCTION(TSExport)
+    std::vector<std::vector<int>> Nested(std::vector<std::vector<int>> Input);
+
+    AGENT_FUNCTION(TSExport)
+    std::vector<NativeCounter*> Counters(const std::vector<NativeCounter*>& Input);
+
+    AGENT_FUNCTION(TSExport)
+    std::optional<int> MaybeAdd(std::optional<int> Value, int Delta);
+
+    AGENT_FUNCTION(TSExport)
+    std::optional<std::string> MaybeName(bool Present);
+
+    AGENT_FUNCTION(TSExport)
+    std::optional<std::vector<int>> MaybeList(std::optional<std::vector<int>> Input);
+
+    AGENT_FUNCTION(TSExport)
+    std::optional<NativeCounter*> MaybeCounter(bool Present);
+
+    AGENT_FUNCTION(TSExport)
+    std::unique_ptr<NativeCounter> MakeCounter(int Start);
+
+    AGENT_FUNCTION(TSExport)
+    std::unique_ptr<NativeCounter> MakeNullCounter();
+
+    AGENT_FUNCTION(TSExport)
+    std::expected<std::unique_ptr<NativeCounter>, std::string> TryCounter(int Start);
+
+    AGENT_FUNCTION(TSExport)
+    int DestroyedCount();
+}
+
+AGENT_FUNCTION(TSExport, TSName = "GlobalMode")
+inline TsFixture::NativeMode GlobalMode() { return TsFixture::NativeMode::Fast; }

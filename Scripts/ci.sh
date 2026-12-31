@@ -19,9 +19,22 @@ done
 
 run_preset() {
     local preset="$1"
+    local -a ts_config=()
+
+    if [[ -n "${AGENT_NODE_INCLUDE_DIR:-}" ]]; then
+        require_command node
+        ts_config+=("-DAGENT_NODE_INCLUDE_DIR=${AGENT_NODE_INCLUDE_DIR}")
+    fi
+    if [[ -n "${AGENT_TSC_EXECUTABLE:-}" ]]; then
+        if [[ ! -f "${AGENT_TSC_EXECUTABLE}" ]]; then
+            printf 'Error: AGENT_TSC_EXECUTABLE does not exist: %s\n' "${AGENT_TSC_EXECUTABLE}" >&2
+            exit 1
+        fi
+        ts_config+=("-DAGENT_TSC_EXECUTABLE=${AGENT_TSC_EXECUTABLE}")
+    fi
 
     printf '\n==> Configuring %s preset\n' "$preset"
-    cmake --preset "$preset"
+    cmake --preset "$preset" "${ts_config[@]}"
 
     printf '\n==> Building %s preset\n' "$preset"
     cmake --build --preset "$preset"

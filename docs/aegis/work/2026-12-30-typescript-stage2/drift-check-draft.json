@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "taskId": "2026-12-30-typescript-stage2",
+  "taskIntentRef": "docs/aegis/work/2026-12-30-typescript-stage2/task-intent-draft.json",
+  "baselineRefs": [
+    "Docs/SystemDesign/ReflectionTypeScript.md"
+  ],
+  "scopeStatus": "阶段二完成；阶段三未实现",
+  "compatStatus": "阶段一 12 项基础回归与 TS 验收保持",
+  "retirementStatus": "未删除旧路径",
+  "newRiskSignals": [
+    "低严重度：嵌套容器错误缺少下标/键上下文、构造参数名未传；未做 GC/多 worker 压力测试"
+  ],
+  "decision": "continue"
+}

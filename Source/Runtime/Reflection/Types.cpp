@@ -18,7 +18,8 @@ namespace AgentEngine
             ArgumentMatch Match;
             for (std::size_t I = 0; I < Args.size(); ++I)
             {
-                if (Types[I] == Args[I].type())
+                if (Types[I] == Args[I].type() ||
+                    Types[I] == Detail::StoredReferenceArgument(Args[I].type()))
                     continue;
                 auto Value = Detail::ConvertNumber(Args[I], Types[I]);
                 if (!Value.has_value())
@@ -133,7 +134,12 @@ namespace AgentEngine
         auto Found = NativeNames.find(Type);
         if (Found == NativeNames.end())
             return std::unexpected(ReflectionError::UnknownType);
+        return LookupProperty(*Find(Found->second), View, Name);
+    }
 
+    std::expected<const PropertyInfo*, ReflectionError> TypeRegistry::LookupProperty(
+        const TypeInfo& Root, ObjectView& View, std::string_view Name) const
+    {
         // 每条继承路径独立应用名字隐藏。不同分支不能仅按深度决定优先级。
         const PropertyInfo* Selected = nullptr;
         ObjectView SelectedView;
@@ -158,7 +164,7 @@ namespace AgentEngine
             }
             return true;
         };
-        if (!Visit(Visit, *Find(Found->second), View))
+        if (!Visit(Visit, Root, View))
             return std::unexpected(ReflectionError::AmbiguousMember);
         if (!Selected || (!View.Identity && !Selected->bStatic))
             return std::unexpected(ReflectionError::UnknownMember);
@@ -172,7 +178,7 @@ namespace AgentEngine
         if (!Type)
             return std::unexpected(ReflectionError::UnknownType);
         ObjectView View;
-        auto Field = LookupProperty(Type->NativeType, View, Name);
+        auto Field = LookupProperty(*Type, View, Name);
         if (!Field)
             return std::unexpected(Field.error());
         return (*Field)->Read(View);
@@ -185,7 +191,7 @@ namespace AgentEngine
         if (!Type)
             return std::unexpected(ReflectionError::UnknownType);
         ObjectView View;
-        auto Field = LookupProperty(Type->NativeType, View, Name);
+        auto Field = LookupProperty(*Type, View, Name);
         if (!Field)
             return std::unexpected(Field.error());
         if (!(*Field)->Write)

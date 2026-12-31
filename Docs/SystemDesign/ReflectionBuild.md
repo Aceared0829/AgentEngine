@@ -54,7 +54,7 @@ public:
 
 1. **明确扫描边界。** 宿主按 CMake 目标声明参与反射的头文件，生成工具接收这份清单及对应编译配置。开发者维护扫描范围，具体声明由标记自动入表。当前只处理入口头主文件中的声明；入口头包含的依赖用于解析和记录增量依赖，不会顺带注册范围之外的声明。平台宏、包含目录和条件编译分支与实际构建目标一致。
 2. **关联预处理信息与 C++ 声明。** 扫描时使用 libclang 的 C API 解析入口头，结合详细预处理记录识别有效分支中的宏调用，从源码读取宏参数和附近的文档注释，再按宏类型绑定 AST 声明。函数收集限定名、返回类型、形参名和类型；变量和类型收集各自的声明信息。宏和声明种类应匹配，并保留源码位置供诊断。
-3. **生成模块数据。** 从同一份校验后的描述数据生成反射注册信息，并按显式导出选项生成 CLI 条目。每个参与扫描的目标生成一个注册单元。生成的 C++ 文件和配套生成头放到当前配置的构建目录并加入目标源文件。TypeScript 绑定尚未实现，不会生成对应产物。
+3. **生成模块数据。** 从同一份校验后的描述数据生成反射注册信息，并按显式导出选项生成 CLI 条目；启用 `TS` 时同时生成 `.d.ts`、ESM 入口和 TS 适配源码。每个参与扫描的目标生成一个注册单元。生成的 C++ 文件和配套生成头放到当前配置的构建目录并加入目标源文件。
 4. **接入构建和链接。** 扫描工具、声明清单、参与扫描的源码及相关配置发生变化时重新生成。修改入表的函数说明需要更新帮助信息，删除声明则要移除旧条目。生成结果按稳定顺序输出，内容相同可以跳过写入。宿主初始化时显式调用生成的注册入口，让链接器保留静态库中的注册代码，也让注册时机可预测。
 
 ### 解析器选型与当前实现
@@ -103,7 +103,7 @@ CMake 在生成阶段解析配置相关路径，通过 `add_custom_command` 的�
 | CMake 接线 | 当前约定 |
 | --- | --- |
 | `OUTPUT` | 本次生成成功的时间戳文件。工具完成校验并发布产物后才更新时间戳 |
-| `BYPRODUCTS` | 由 `BODY_HEADERS` 推导出的全部 `.generated.h`，以及目标的注册 `.generated.cpp`。即使当前配置没有启用任何导出，也生成约定的头和空注册单元 |
+| `BYPRODUCTS` | 由 `BODY_HEADERS` 推导出的全部 `.generated.h`、目标的注册 `.generated.cpp`，以及启用 `TS` 时的 `.d.ts`、`.d.mts`、`.mjs` 和 TS 适配源码。即使当前配置没有启用任何导出，也生成约定的头和空注册单元 |
 | `COMMAND` | 可选启动器加构建机工具，传入口头、生成头映射、源码根、模块名、输出目录和编译参数 |
 | `DEPENDS` 和 `DEPFILE` | 显式依赖工具、入口头和生成前必须存在的上游产物。工具把实际读取的间接头文件写入 depfile，供下一次增量构建使用 |
 | 生成目标与编译目标 | `<target>Reflection` 依赖生成步骤；将注册 `.generated.cpp` 和生成头加入 `<target>` 的源文件，同时建立从 `<target>` 到生成目标的顺序依赖 |
@@ -120,6 +120,44 @@ CMake 在生成阶段解析配置相关路径，通过 `add_custom_command` 的�
 3. **按声明扫描。** 对每个入口头，以目标编译上下文加载它。预处理事件记录有效分支中的宏名、原始参数和源码位置，AST 提供类、基类、字段和函数签名。多行注释从手写源码按位置读取。扫描阶段跳过函数体，普通编译随后检查完整实现。
 4. **处理签名对生成声明的引用。** 当前要求被扫描的声明、默认实参和类内初始化表达式在缺少本类生成声明时仍可解析。例如，头文件写 `bool Run(const ImportOptions& Options) override;`，在 `.cpp` 实现里使用 `Super::Run(Options)`。如果签名或其他无法跳过的位置使用 `Super`，需要先从手写基类声明推导最小别名再扫描，或引入预扫描；当前实现不为该场景生成额外别名。
 5. **生成真实文件，再交给编译器。** 校验完成后写出真正的 `.generated.h`、注册源码和 depfile。depfile 记录实际源码及真实的上游依赖，排除本目标的虚拟占位与自身输出，避免形成循环。随后关闭虚拟覆盖层，CMake 按依赖用正常目标编译环境编译源文件。
+
+## TypeScript 模块构建
+
+`agent_enable_reflection` 增加 `TS` 开关。开启后复用同一次扫描，在 `<root>/ts/` 下额外发布 `<target>.d.ts`、`<target>.d.mts`、`<target>.mjs` 和 `<target>.ts.generated.cpp`。TS 适配源码属于目标静态库，并提供 `Register<target>TS(AgentEngine::Interop::Registry&)`；未开启 `TS` 时不生成 TS 产物，开启但无导出时发布稳定的空模块产物，防止旧适配源码残留。
+
+```cmake
+add_library(AssetTools STATIC Assets.cpp)
+target_link_libraries(AssetTools PRIVATE AgentEngine::AgentEngine)
+agent_enable_reflection(AssetTools TS HEADERS AssetCommands.h)
+
+agent_add_typescript_module(AssetToolsAddon
+    MODULE AssetTools
+    SOURCES Addon.cpp
+    LIBRARIES AssetTools
+    EXPORT_DIR "${CMAKE_CURRENT_BINARY_DIR}/ts"
+    GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/Generated/Reflection/AssetTools/$<CONFIG>/ts")
+```
+
+宿主 addon 在 `NAPI_MODULE` 初始化中调用生成的注册入口，再调用 `AgentEngine::Interop::Export`。`agent_add_typescript_module` 把静态宿主库及其传递静态依赖设置为 PIC；提供 `EXPORT_DIR` 与 `GENERATED_DIR` 时，把 `.node`、`.mjs`、`.d.ts` 和 `.d.mts` 收拢到 ESM 入口可加载的目录。Node 头文件通过 `AGENT_NODE_INCLUDE_DIR` 指定；`AgentEngineInterop` 只在实现文件中使用 N-API，`Registry.h` 不依赖 Node。
+
+仓库的 TS 验收需要 `node` 和 Node 头文件。未提供头文件时 CTest 明确跳过 TS 测试，不能把跳过视为通过：
+
+```sh
+cmake --preset debug -DAGENT_NODE_INCLUDE_DIR=/path/to/node/include/node
+cmake --build --preset debug
+ctest --preset debug -R '^AgentEngine\.TypeScript' --output-on-failure
+```
+
+`Scripts/ci.sh` 检测到 `AGENT_NODE_INCLUDE_DIR` 时会要求 `node` 并把该路径传入 Debug/Release 配置。
+
+声明消费验收可选：把 TypeScript 编译器的 `lib/tsc.js` 入口传给 `AGENT_TSC_EXECUTABLE`，CTest 会以 NodeNext 模式编译 [Consumer.mts](../../Source/Tests/TypeScript/Consumer.mts)，验证 `.d.mts`、只读视图、`Symbol.dispose` 和跨命名空间类型引用。
+
+```sh
+cmake --preset debug \
+  -DAGENT_NODE_INCLUDE_DIR=/path/to/node/include/node \
+  -DAGENT_TSC_EXECUTABLE=/path/to/typescript/lib/tsc.js
+ctest --preset debug -R '^AgentEngine\.TypeScript' --output-on-failure
+```
 
 ## 验收场景
 

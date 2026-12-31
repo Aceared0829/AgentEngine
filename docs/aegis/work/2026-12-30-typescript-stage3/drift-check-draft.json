@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "taskId": "2026-12-30-typescript-stage3",
+  "taskIntentRef": "docs/aegis/work/2026-12-30-typescript-stage3/task-intent-draft.json",
+  "baselineRefs": [
+    "Docs/SystemDesign/ReflectionTypeScript.md"
+  ],
+  "scopeStatus": "阶段三及审查修复/性能优化完成；跨线程、其他宿主未实现",
+  "compatStatus": "阶段一、二回归保持；混合构造保守按 protected",
+  "retirementStatus": "无旧路径删除",
+  "newRiskSignals": [
+    "构造释放未测得改善；跨线程回派仍不支持"
+  ],
+  "decision": "continue"
+}

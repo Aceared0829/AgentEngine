@@ -2,25 +2,47 @@
 
 [返回 Reflection 设计索引](Reflection.md)
 
-> **状态：未实现，暂不在当前范围。** 本篇完整保留早期设计草案，用于后续讨论。当前扫描器不接受下文示例中的 `TSExport`、`TSReadOnly`、`TSReadWrite`、`TSSubclassable` 或 `TSOverride` 选项，也不会生成 TypeScript 声明或可执行绑定。当前可用能力见 [Reflection CLI 导出设计](ReflectionCLI.md) 和 [Reflection 构建与代码生成](ReflectionBuild.md)。
+> **状态：阶段一、二、三已实现。** 当前扫描器接受 `TSExport`、`TSReadOnly`、`TSReadWrite`、`TSName`、`TSSubclassable`、`TSOverride`，并生成 TypeScript 声明、ESM 入口和 N-API 适配代码；容器、`std::optional<T>`、返回 `std::unique_ptr<T>` 的所有权转移以及 TypeScript 继承/虚函数重写已实现。已实现范围与阶段边界见[实施阶段](#实施阶段)，CLI 能力见 [Reflection CLI 导出设计](ReflectionCLI.md)，构建流程见 [Reflection 构建与代码生成](ReflectionBuild.md)。
 
-## TypeScript 导出
+## 目标与范围
 
-草案中，TypeScript 与 CLI 的导出权限分别声明。同一个函数可以只导向 TypeScript、只导向 CLI，或同时用于两者。TypeScript 绑定计划从五个基础宏对应的声明中收集导出项；这些选项拼写和实现均未确定，当前不可用。若未来实现，生成阶段需要解析导出签名引用的类型，并验证这些类型有可用的 TypeScript 表示或转换方式。
+TypeScript 绑定以 Node.js 原生扩展（N-API）运行，与宿主 C++ 代码处于同一进程。每个启用 TS 导出的目标生成 TypeScript 类型声明（`.d.ts` 与 Node ESM 使用的 `.d.mts`）、C++ 适配代码（编译为 `.node` 扩展）和一层轻量的 ESM 入口。脚本通过 `import` 取得导出项，同步调用已导出的 C++ 函数、变量、类、枚举和结构体。
 
-| C++ 声明 | TypeScript 使用方式 | 反射需要记录的信息 |
+设计覆盖从 TypeScript 继承 C++ 类（`TSSubclassable`、`TSOverride`）的完整契约。阶段一值导出与类句柄、阶段二容器/optional/所有权转移、阶段三继承与虚函数重写均已实现。
+
+不在本期范围：
+
+- 其他 JavaScript 宿主（浏览器、内嵌 JS 引擎）与 WASM。
+- 跨进程传输；进程间会话由宿主接入方式另行设计。
+- 接口与委托专用宏（`AGENT_INTERFACE`、`AGENT_DELEGATE` 保持草案状态）。
+- 异步调用与 Promise；绑定调用全部同步。
+
+## 导出声明
+
+沿用现有基础宏上的标签，不新增专用宏。TypeScript 与 CLI 的导出权限分别声明：同一个函数可以只导向 TypeScript、只导向 CLI，或同时用于两者；两者共享同一份反射元数据。
+
+| 声明 | 宏标签 | 含义 |
 | --- | --- | --- |
-| 函数与方法 | 调用绑定提供的函数或对象方法，读取结果 | 参数、返回类型、所属类型和调用入口 |
-| 变量与字段 | 按声明的访问能力读取或写入，通过生成的访问入口操作原生值 | 类型、所属范围、只读或可写属性 |
-| 类 | 根据开放范围构造、持有对象实例、调用成员，或用 `extends` 派生 | 构造入口、可见成员、基类、允许覆盖的虚函数 |
-| 枚举 | 使用导出的枚举类型和可在运行时访问的成员值 | 枚举名、底层类型、成员名和实际数值 |
-| 结构体 | 传递或接收按字段映射的值 | 字段名称、类型和读写规则 |
+| `AGENT_ENUM(TSExport[, TSName="..."])` | `TSExport`、`TSName` | 导出枚举类型与成员名称 |
+| `AGENT_STRUCT(TSExport[, TSName="..."])` | `TSExport`、`TSName` | 按字段导出结构体，按值传递 |
+| `AGENT_CLASS(TSExport[, TSSubclassable][, TSName="..."])` | `TSExport`、`TSSubclassable`、`TSName` | 导出类；`TSSubclassable` 允许 TS `extends` |
+| `AGENT_PROPERTY(TSExport, TSReadOnly[, TSName="..."])` / `AGENT_PROPERTY(TSExport, TSReadWrite[, TSName="..."])` | `TSExport` + 访问范围、`TSName` | 导出字段或命名空间变量；属性必须二选一 |
+| `AGENT_FUNCTION(TSExport[, TSOverride][, TSName="..."])` | `TSExport`、`TSOverride`、`TSName` | 导出函数或方法；`TSOverride` 开放虚函数重写 |
+| `AGENT_CONSTRUCTOR(TSExport)` | `TSExport` | 开放该构造重载给 TS |
 
-生成器需要同时考虑 **TypeScript 类型声明**和**可执行绑定**。类型声明可输出为 `.d.ts`，包含可导出的签名、类型和文档。可执行绑定则需要提供 JavaScript 侧可调用的入口和 C++ 侧适配代码。TypeScript 使用的 JavaScript 宿主、模块加载方式，以及数值、字符串和容器的映射规则还需定稿。对象和结构体通过绑定定义的方式传递，C++ 对象布局留在原生侧。
+`TSExport` 表达对 TypeScript 可见，`TSReadOnly` 和 `TSReadWrite` 表达属性访问范围，`TSSubclassable` 单独开放继承，`TSOverride` 单独开放重写，`TSName` 与其他标签一样是宏标签，可覆盖枚举、结构体、类、属性、函数和方法的 TS 侧名称。例如 `AGENT_FUNCTION(TSExport, TSName="importAsset")` 把 C++ 函数以 `importAsset` 导出到 TS。类型和成员各自标注导出范围。
 
-### 五个宏的用法示例
+`AGENT_CONSTRUCTOR(TSExport)` 按重载开放构造。public 构造允许 TS 直接 `new`，也允许 TS 派生类 `super(...)`；protected 构造仅允许 TS 派生类 `super(...)`，且仅对 `TSSubclassable` 类开放；private 构造在生成期拒绝。同一 `TSSubclassable` 类同时导出 public 与 protected 构造时，TypeScript 无法表达混合构造访问性，绑定保守地将整组构造按 protected 发布；直接 `new` 被拒绝，派生类 `super(...)` 仍可使用。析构路径由绑定按类型生成。
 
-以下选项名仅用于讨论语义，是未实现草案，当前扫描器不接受。示例以 `TSExport` 表达对 TypeScript 可见，以 `TSReadOnly` 和 `TSReadWrite` 表达属性访问范围。类用 `TSSubclassable` 单独开放继承，虚函数用 `TSOverride` 单独开放重写。类型和成员各自标注导出范围。
+生成期诊断以下冲突并给出来源位置：`TSReadWrite` 用于原生只读或 `const` 字段、`TSOverride` 用于非虚或 `final` 方法或非 `TSSubclassable` 类、`TSSubclassable` 用于 `final` 类、同一作用域内重名导出、无法映射的签名，以及缺少 `TSName` 的同名重载。
+
+C++ 名称保留。C++ 命名空间映射为嵌套的 JS 对象（例如 `Demo.Mode`），全局作用域的声明直接作为模块导出。同一作用域内的同名重载必须用 `TSName` 给出不同名称。
+
+命名空间变量按访问能力导出：`constexpr` 变量导出为模块常量（示例中的 `DefaultTimeoutMs`）；其余变量导出为 `Get<Name>()` / `Set<Name>(value)` 访问函数（`<Name>` 为 TS 侧名称首字母大写，例如 `counter` 对应 `GetCounter`；`TSName` 可覆盖），只读变量仅提供 getter。这样 ESM 静态绑定不会与实际原生值脱节。静态字段和静态方法挂在类构造函数对象上。
+
+## 五个宏的用法示例
+
+以下示例演示定稿后的写法。`AssetImportTask` 开放继承；protected 构造通过 `AGENT_CONSTRUCTOR(TSExport)` 开放给 TS 派生类的 `super()`。
 
 ```cpp
 #include <cstdint>
@@ -68,6 +90,7 @@ public:
     virtual bool Run(const ImportOptions& Options);
 
 protected:
+    AGENT_CONSTRUCTOR(TSExport)
     AssetImportTask() = default;
 };
 
@@ -75,7 +98,7 @@ AGENT_FUNCTION(TSExport)
 ImportOptions NormalizeImportOptions(const ImportOptions& Options);
 ```
 
-假设生成绑定保留 C++ 名称，并以示例模块 `./asset-bindings` 提供运行时导出，TypeScript 可以这样使用。
+生成绑定保留 C++ 名称，以示例模块 `./asset-bindings` 提供运行时导出，TypeScript 可以这样使用。
 
 ```ts
 import {
@@ -83,8 +106,8 @@ import {
     AssetKind,
     DefaultTimeoutMs,
     NormalizeImportOptions,
-} from "./asset-bindings";
-import type { ImportOptions } from "./asset-bindings";
+} from "./asset-bindings.mjs";
+import type { ImportOptions } from "./asset-bindings.mjs";
 
 class TextureImportTask extends AssetImportTask {
     constructor() {
@@ -109,19 +132,120 @@ const imported = task.Execute(options);
 console.log(task.Name, task.GetStatus(), imported);
 ```
 
-`Name` 在脚本侧为只读属性，`TimeoutMs` 的读写通过绑定访问原生实例。`DefaultTimeoutMs` 作为只读模块导出供脚本读取。`ImportOptions` 在此例中按值转换，TypeScript 可用对象字面量传入，无需创建原生对象句柄。每个属性的写权限仍受原生声明约束，例如 `const` 字段无法通过选项开放写入。
+`Name` 在脚本侧为只读属性，`TimeoutMs` 的读写通过绑定访问原生实例。`DefaultTimeoutMs` 作为只读模块导出供脚本读取。`ImportOptions` 按值转换，TypeScript 用对象字面量传入，无需创建原生对象句柄。每个属性的写权限仍受原生声明约束，例如 `const` 字段无法通过选项开放写入。
 
-### 从 TypeScript 继承 C++ 类
+## 类型映射
 
-继承需要双向调用。TypeScript 派生对象关联一个原生 C++ 代理实例。上例假定 C++ 的 `Execute` 内部虚调用 `Run`。此时代理会把 `Run` 分派给 `TextureImportTask.Run`。示例中的 `super.Run(options)` 表示通过绑定直接调用 `AssetImportTask::Run` 的原生实现，以免再次分派回脚本重写。
+| C++ 类型 | TypeScript 类型 | 说明 |
+| --- | --- | --- |
+| `bool` | `boolean` | |
+| 8/16/32 位整数（含 `char`、`wchar_t`，按目标宽度与符号性） | `number` | 调用时按目标类型检查范围，越界抛错 |
+| 64 位整数（`long long`、`unsigned long long`、64 位 `long`） | `bigint` | 保留完整精度 |
+| `float`、`double` | `number` | |
+| `long double` | `number` | 按 `double` 精度传递；超出 `double` 范围的有限值抛错 |
+| `std::string`、`const std::string&` | `string` | 返回支持 `std::string` |
+| 枚举 | 字符串联合与 const 对象 | 见下文 |
+| 结构体（`AGENT_STRUCT`） | 普通对象类型 | 按值复制，见下文 |
+| 容器 | `T[]`、`Map`、`Set` | 按值复制，见下文 |
+| 类（`AGENT_CLASS`） | 包装对象 | 原生对象句柄，见所有权一节 |
+| `void` | `void` | |
+| `std::expected<T, std::string>` | `T` | 失败抛 `AgentError`，见错误一节 |
+| `std::optional<T>` | `T \| undefined` | `std::nullopt` 映射为 `undefined` |
+| `std::unique_ptr<T>`（返回值） | `T \| null` | 所有权转给 TS；空指针映射为 `null`，仅自由函数/静态成员支持 |
+
+不在表中的类型在生成期报告不支持。参数支持按值、`const&` 以及类对象的指针和引用；可写标量引用和右值引用暂不支持，在生成期诊断。返回标量、字符串和枚举的引用时按值复制；自由函数返回类指针或引用时得到借用包装，成员方法返回类引用在阶段一报告不支持，以避免现有反射结果存储复制对象。`const T*` / `const T&` 得到只读包装，只允许读取属性和调用常量方法。数值输入按目标类型检查范围，非有限值在输入边界拒绝；返回值按原生数值原样输出。
+
+阶段一支持尾部原生默认实参，但只接受可安全重放的字面量；非字面量默认表达式在生成期报告不支持。省略实参时由生成适配器补入字面量，方法与构造函数继续通过 `TypeRegistry` 的原生默认参数路径调用。类引用成员字段在阶段一明确拒绝，以避免借用反射结果临时副本；类指针和类值字段不受影响。阶段二允许 `std::optional<T>` 作为参数、返回值、结构体字段、类属性和静态值；`unique_ptr<T>` 只允许作为自由函数或静态成员返回值，实例方法返回、参数和字段中的 `unique_ptr` 在生成期报告不支持。容器/optional 的非 const 引用参数在生成期报告不支持，按值或 `const&` 传递。
+
+### 枚举
+
+```ts
+export const AssetKind = {
+    Texture: "Texture",
+    Mesh: "Mesh",
+} as const;
+export type AssetKind = (typeof AssetKind)[keyof typeof AssetKind];
+```
+
+枚举按名称映射：输入接受任一已登记名称（含同值别名），未知名称抛错；输出使用源码中第一个名称。名称映射与反射的按名称转换一致，也避免底层数值超出 JS 精确范围。数值成员不导出。
+
+### 结构体
+
+结构体按值复制：TS 传对象字面量，绑定逐字段转换为原生结构体；返回值按字段读出为普通对象。字段沿用 C++ 名称，只读字段在 TS 类型中为 `readonly`。输入要求提供所有导出字段；缺失、未知字段或类型不符在调用前抛错。嵌套结构体和容器按同样规则递归转换。结构体按值传递，不共享原生身份。阶段一使用 C++20 指定初始化构造聚合结构体，未导出字段按原生默认初始化或值初始化处理；非聚合结构体在生成期报告不支持。
+
+### 容器
+
+`std::vector<T>`、`std::deque<T>`、`std::list<T>` → `T[]`；`std::array<T, N>` → `T[]` 且长度固定为 `N`；`std::map<K, V>`、`std::unordered_map<K, V>` → `Map<K, V>`；`std::set<T>`、`std::unordered_set<T>` → `Set<T>`。跨语言边界按值复制，不提供指向原生容器的实时视图。无序容器的顺序由原生遍历顺序决定。键和值需可复制并可按类型映射。容器可嵌套并用于参数、返回值、聚合结构体字段、类属性和静态值；类指针元素映射为可空的包装对象。输入必须是当前 Node realm 的数组、`Map` 或 `Set`；定长数组长度不符、元素类型错误在调用前抛错。`std::unique_ptr` 不能作为容器/optional 的元素。
+
+## 对象所有权与生命周期
+
+所有权随创建方：
+
+- **TS 创建。** 通过 `AGENT_CONSTRUCTOR(TSExport)` 的构造函数 `new` 出的实例由 JS 包装对象持有。包装对象提供 `dispose()`，并支持 `using`（`Symbol.dispose`）。消费方 TypeScript 配置需包含 `ESNext.Disposable`（或更高的 ES lib）；主动释放后再次访问抛 `DisposedError`；未主动释放时由 GC 终结器在对象回收时销毁实例。销毁使用生成代码中的具体类型删除器。
+- **C++ 或宿主创建。** 实例归 C++ 或宿主所有，TS 持有借用包装。借用包装在宿主保证的存活期内有效；宿主销毁对象后继续访问属于未定义行为，绑定不检测。
+- **所有权转移。** 返回 `std::unique_ptr<T>` 的自由函数或静态成员把所有权转给 TS 包装对象；空指针返回 `null`。包装的 `dispose()` 或 GC 终结器销毁实例。实例方法返回 `unique_ptr` 在阶段二生成期报告不支持。
+
+TS 创建的实例可以作为指针或引用参数传回 C++，与 C++ 实例交互；调用期间 C++ 借用该实例。C++ 若要在调用结束后继续持有，需由宿主保证 JS 包装不被回收；v1 不提供额外的引用计数接口。
+
+同一原生对象在同一注册表内按地址、类型和访问视图保持一个 JS 包装，因此同视图的 `===` 反映对象身份。可变与只读视图使用不同包装，避免常量引用绕过只读约束；包装释放后移除对应条目。`dispose()` 可重复调用，释放后访问属性或方法会抛错。
+
+## 调用与线程模型
+
+- 调用是同步的，在加载扩展的 Node 线程上执行，不返回 Promise。
+- C++ 在 JS 线程内调用被 TS 重写的虚函数时，同步进入 JS；JS 重入 C++ 允许。
+- v1 不支持从其他线程进入 JS。C++ 其他线程触发 TS 重写虚函数时报告错误，不排队、不阻塞等待；后续如需跨线程回派，由宿主提供调度或在 JS 线程排队。
+- 借用对象与宿主服务在调用期间必须有效；绑定不做跨线程同步。
+
+## 运行时热路径
+
+- 注册表在模块安装时解析原生类型、属性、方法和值描述符；N-API 回调直接持有解析结果，方法/属性调用不再重复递归查找反射表或构造临时查找集合。
+- 常见标量在确认没有自定义描述符或原生类型覆盖时走快速转换路径；短参数列表使用栈上缓冲，超过内联容量才分配堆内存。
+- 脚本代理的一次虚调用只读取一次 JS 方法属性，并与基类原型比较后决定回派或基类实现；纯虚构造检查仍使用同一解析规则。
+- 容器、optional、结构体和对象句柄的转换仍保持递归语义；基准入口见 `Source/Tests/TypeScript/benchmark.mjs`，不作为 CTest 门槛。
+
+## 错误传递
+
+- `std::expected<T, std::string>` 失败时抛出 `AgentError`，携带 `code` 与 `message`；`std::expected<void, std::string>` 同样抛错。成功时返回 `T` 或 `void`。
+- 参数转换失败、对象解析失败或调用约定错误抛出 `AgentError`，并携带字段或参数信息。
+- C++ 异常在绑定边界捕获并转为 `AgentError`；异常不得跨越 N-API 帧。
+- JS 重写虚函数抛出的异常在回派边界转为 C++ 异常（`std::runtime_error` 派生），由 C++ 调用方捕获；未捕获时按 C++ 规则终止。
+
+错误码：`COMMAND_FAILED` 表示 `std::expected` 业务失败，`INVALID_VALUE` 表示参数或字段转换失败，`DISPOSED_OBJECT` 表示访问已释放对象，`INTERNAL_ERROR` 表示其他绑定或原生异常。错误消息尽量携带参数名、字段名或对象状态。
+
+## 从 TypeScript 继承 C++ 类
+
+`TSSubclassable` 类允许 TS `extends`；`TSOverride` 方法开放虚调用回派。
 
 | 声明 | 开放给 TypeScript 的范围 |
 | --- | --- |
 | 类只有 `TSExport` | 可以使用宿主提供的实例和已导出的成员。直接构造和继承各自需要开放 |
 | 类有 `TSExport, TSSubclassable` | 可以用 `extends` 派生。C++ 类须允许派生，且代理能访问受支持的构造和销毁路径。`final` 类无法开放继承 |
-| 方法只有 `TSExport` | 可以从脚本调用。上例的非虚方法 `Execute` 和 `final` 虚方法 `GetStatus` 均属于这一类 |
+| 方法只有 `TSExport` | 可以从脚本调用。非虚方法、`final` 虚方法和普通虚方法均属于这一类 |
 | 方法有 `TSExport, TSOverride` | 允许接收来自 C++ 的虚调用。方法须属于开放继承的类，是可重写的非 `final` 虚函数，并且参数和返回类型均可绑定 |
 
-若开放的是纯虚函数，草案要求 TypeScript 派生类提供实现，绑定在创建原生代理前检查必需方法。纯虚入口不提供示例中那样的默认 `super` 调用路径。生成工具应诊断对 `final` 类开放继承、对非虚或 `final` 方法开放重写等冲突。脚本侧即使出现同名方法，也只有生成绑定明确开放的虚函数能接收原生分派。
+- TS 派生对象关联一个原生 C++ 代理实例。C++ 对 `TSOverride` 虚函数的调用（在 JS 线程上）分派到 JS 实现；`super.Method(...)` 直接调用基类原生实现，不再次分派。
+- 开放继承的类须提供 TS 可用的构造与销毁路径：TS 派生类的 `super(...)` 调用 `AGENT_CONSTRUCTOR(TSExport)` 开放的构造（public 或 protected）；`final` 类不能 `TSSubclassable`，`final` 或非虚方法不能 `TSOverride`。
+- 纯虚函数：开放继承的类若含纯虚的 `TSOverride` 方法，TS 派生类必须实现；绑定在创建原生代理前检查，缺失抛错。纯虚方法没有默认的 `super` 调用路径；脚本代理上的纯虚直接调用被拒绝，普通 C++ 具体派生对象经抽象基类包装时仍按虚分派。
+- 析构与释放：代理随 TS 包装释放而销毁；回派期间调用当前代理的 `dispose()` 被拒绝，避免销毁活动代理；释放后访问抛 `DISPOSED_OBJECT`。参数转换可能重入脚本；转换期间已转换的对象和接收方保持存活，接收方在调用前重新校验，已释放则抛 `DISPOSED_OBJECT`。
+- 脚本侧即使出现同名方法，也只有生成绑定明确开放的虚函数能接收原生分派。
+- 抽象 `TSSubclassable` 类的导出构造按 protected 开放给派生类 `super()`；非 class 引用返回、non-throwing 异常规范、`std::expected` 和 `std::unique_ptr` 的 `TSOverride` 签名在生成期诊断；`noexcept(false)` 允许，`throw()` 与 `noexcept(true)` 同义，按 non-throwing 规范拒绝。
 
-构造与销毁时机、脚本与原生对象的所有权、默认基类实现的调用入口，以及跨线程进入脚本时的调度和错误传递，仍需单独定稿。
+## 生成产物与构建接入
+
+每个启用 TS 导出的目标生成：
+
+- `<Module>.d.ts` 与 `<Module>.d.mts`：相同的类型声明、文档和 JSDoc（来自反射描述），分别服务传统解析与 Node ESM。
+- 生成的 C++ 适配源码：注册入口 `Register<Module>TS(TsRegistry&)`，以及 N-API 类型转换与调用适配；与现有 CLI 注册入口并列。
+- 轻量 ESM 入口：加载编译好的 `.node` 扩展并导出声明中的名称。
+
+运行时新增 `Runtime/Interop`（`AgentEngine::Interop`）：绑定注册表、对象包装与身份表、值转换、错误映射和 N-API 适配。内核其他部分不依赖 Node 头文件。
+
+CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一次扫描额外生成 `.d.ts`、C++ 适配源码和 ESM 入口；另提供 `agent_add_typescript_module` 把适配源码与宿主目标编成 `.node` 模块，并接收 Node 头文件目录。构建机需要 Node 头文件（`node_api.h`）和 `AgentEngine::Interop`，不依赖 node-gyp。宿主在自己的扩展初始化入口调用生成的注册入口，方式与 CLI 的显式汇总一致。测试使用 Node 自带测试运行器（`node --test`）验证生成结果与调用行为。
+
+## 实施阶段
+
+1. **阶段一：值导出与类句柄（已实现）。** 扫描器接受 TS 选项并诊断；生成 `.d.ts`、C++ 适配源码和 ESM 入口；`AgentEngine::Interop` 提供注册表、转换、错误映射与 N-API 适配；支持函数、成员方法、静态成员、属性、public 构造函数、枚举、结构体、标量/字符串/类句柄参数与返回，以及 `std::expected<T, std::string>` 抛错。验收 fixture 覆盖 `TSName`、默认参数、错误码、枚举、结构体、类构造、引用写回、只读视图、宽整数与释放行为。
+2. **阶段二：容器与所有权转移（已实现）。** 容器按值映射为数组、`Map`、`Set`，支持嵌套容器、类指针元素、聚合结构体字段、类属性和静态值；`std::optional<T>` 映射为 `T | undefined`；返回 `std::unique_ptr<T>` 的自由函数/静态成员把所有权转给 TS，空指针映射为 `null`。生成器注册递归 `ValueDescriptor`，N-API 按描述递归转换；实例方法 `unique_ptr` 返回、`unique_ptr` 参数/字段和容器/optional 中的 `unique_ptr` 在生成期诊断。验收覆盖 Node 运行与 NodeNext 声明编译。
+3. **阶段三：继承与重写（已实现）。** `TSSubclassable` 类生成 C++ 代理；`TSOverride` 虚函数通过 `ProxyState` 回派到 JS，`super.Method(...)` 通过生成的非虚基类调用执行原生实现，纯虚方法在创建代理前检查 JS 派生类是否实现；JS 异常在回派边界清空 pending exception 并转为 `Interop::Error`/`std::runtime_error`，再由 N-API 边界转为 JS Error。代理由 JS 包装持有，`dispose()`/GC 释放；回派期间 dispose 被拒绝。non-throwing 异常规范、非 class 引用返回、`std::expected`、`std::unique_ptr` 的 `TSOverride` 签名在生成期诊断；`noexcept(false)` 允许，`throw()`/`noexcept(true)` 拒绝；跨线程回派仍不支持。
+
+暂缓：跨线程回派、其他 JS 宿主、接口/委托专用宏。

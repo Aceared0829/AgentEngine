@@ -25,6 +25,9 @@ add_custom_command(OUTPUT "${tool}"
             ../ReflectionCodeGen/Scanner.cs
             ../ReflectionCodeGen/Types.cs
             ../ReflectionCodeGen/Generator.cs
+            ../ReflectionCodeGen/TypeScriptModels.cs
+            ../ReflectionCodeGen/TypeScriptScanner.cs
+            ../ReflectionCodeGen/TypeScriptGenerator.cs
     VERBATIM)
 add_custom_target(AgentHeaderTool DEPENDS "${tool}")
 set(AGENT_HEADER_TOOL "${tool}" PARENT_SCOPE)

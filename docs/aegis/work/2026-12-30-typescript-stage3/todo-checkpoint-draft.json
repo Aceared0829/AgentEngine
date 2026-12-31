@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "taskId": "2026-12-30-typescript-stage3",
+  "currentTodo": "阶段三审查修复与性能优化完成",
+  "completedTodos": [
+    "审查问题修复、回归用例、Release 基准、宿主构建与发布恢复验证"
+  ],
+  "activeSlice": "done",
+  "evidenceRefs": [
+    "Scripts/ci.sh Debug/Release 16/16; Node 12/12; benchmark final"
+  ],
+  "blockedOn": null,
+  "nextStep": "提交并推送修复/优化，复查 PR 后合并",
+  "updatedAt": "2026-12-31"
+}
