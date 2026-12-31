@@ -28,9 +28,15 @@ cmake --build --preset asan
 ctest --preset asan --output-on-failure
 ```
 
-`AGENT_ENABLE_SANITIZERS=ON` 仅用于顶层独立构建，附加 `-fsanitize=address,undefined -fno-omit-frame-pointer`；Clang 还使用共享 ASan 运行时。作为子目录嵌入时会忽略该开关，不会给宿主目标添加 sanitizer 或警告选项。Node 测试通过 `LD_PRELOAD` 加载动态 ASan 运行库并设置 `ASAN_OPTIONS=detect_leaks=0`，纯 C++ 测试保留默认 LSan 检查，并以 `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1` 运行。需要额外警告时可在顶层配置时传入 `-DAGENT_ENABLE_WARNINGS=ON`，为仓库目标启用 `-Wall -Wextra`。
+`AGENT_ENABLE_SANITIZERS=ON` 仅用于顶层独立构建，附加 `-fsanitize=address,undefined -fno-omit-frame-pointer`；Clang 还使用共享 ASan 运行时。作为子目录嵌入时会忽略该开关，不会给宿主目标添加 sanitizer 或警告选项。Node 测试通过 `LD_PRELOAD` 加载动态 ASan 运行库并设置 `ASAN_OPTIONS=detect_leaks=0`，纯 C++ 测试保留默认 LSan 检查，并以 `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1` 运行。`debug`/`release`/`asan` 预设默认开启 `AGENT_ENABLE_WARNINGS=ON`，为顶层仓库目标启用 `-Wall -Wextra`；`Scripts/ci.sh` 也显式传入该开关。作为子目录嵌入时该开关仍被忽略，不会改变宿主编译选项。
 
-Clang 23.1.7 的干净构建已验证。启用 Node 头文件时 Debug/Release 共 17 项测试通过，其中包含 5 项 TypeScript 验收（扫描、Node、GC、worker 和 NodeNext 声明）；提供 TypeScript 编译器入口时运行 NodeNext 声明检查。未启用 Node 头文件时运行原有 12 项。这不是无警告构建声明。
+生成器单元测试使用 MSTest，可直接运行：
+
+```sh
+dotnet test Programs/ReflectionCodeGen.Tests/ReflectionCodeGen.Tests.csproj -c Release --nologo
+```
+
+Clang 23.1.7 的干净构建已验证。启用 Node 头文件时 Debug/Release 共 19 项 CTest 通过：原有 17 项（含 5 项 TypeScript 验收）加上生成器 C# 单测和生成器集成场景；提供 TypeScript 编译器入口时运行 NodeNext 声明检查。未启用 Node 头文件时运行原有 12 项。干净警告构建（`AGENT_ENABLE_WARNINGS=ON`）无 `warning:`，Stage 1 起作为常态门槛。
 
 ## 集成
 
@@ -75,7 +81,7 @@ build/debug/Source/Programs/AgentCLI/AgentCLI asset name --asset textures/brick 
 
 阶段一、二、三支持通过 Node.js N-API 从 TypeScript 调用已导出的函数、public 构造、类实例/静态成员、枚举、结构体，以及标量、字符串、类句柄、STL 容器、`std::optional` 和返回 `std::unique_ptr` 的所有权转移；阶段三支持 `TSSubclassable` 类、`TSOverride` 虚函数回派、`super` 基类调用、纯虚检查与 JS 异常映射。`TSOverride` 方法暂不支持 non-throwing 异常规范、`std::expected`、`std::unique_ptr` 签名，跨线程回派仍不支持。完整契约见 [TypeScript 绑定设计](Docs/SystemDesign/ReflectionTypeScript.md)。
 
-在反射目标上开启 `TS`，再用 `agent_add_typescript_module` 构建 addon。Release 构建后可用 `taskset -c 13 node --expose-gc Source/Tests/TypeScript/benchmark.mjs <ts目录>` 复测标量、成员调用、构造、容器和虚回派路径；基准不参与 CTest。
+在反射目标上开启 `TS`，再用 `agent_add_typescript_module` 构建 addon。Release 构建后可用 `taskset -c 13 node --expose-gc Source/Tests/TypeScript/benchmark.mjs <ts目录>` 复测标量、成员调用、构造、容器和虚回派路径；基准不参与 CTest。Stage 1 在 Node v24.22.3、Release、三次运行中位数上的实测：scalar 104.9→86.6ns、method 202.9→188.7ns、constructDispose 818.5→808.1ns、callNative 205.7→198.4ns、callProxyFallback 534.0→322.8ns、callProxyOverride 677.1→467.8ns、vector16 2429.0→2167.7ns、vector256 33463.8→29168.8ns、map16 8908.2→7810.1ns；property 98.5→99.2ns 处于噪声范围。数据来自本机 `build/bench/stage1-before-*.json` 与 `stage1-after-*.json`。
 
 ```cmake
 add_library(AssetTools STATIC Assets.cpp)
@@ -139,7 +145,7 @@ auto Chosen = Types.InvokeExact(Vault, "Choose", "int (const int &)", Args);
 
 ### 静态方法、默认参数和引用写回
 
-C# 工具入口位于 `Programs/AgentHeaderTool/`，扫描和生成模块位于 `Programs/ReflectionCodeGen/`。运行时的 `InvokeStatic` 接受限定类型名、方法名、参数和可选的精确签名。实例方法使用 `Invoke`。两者均可省略尾部默认实参，生成的适配器会在调用时通过原生声明求值。重载存在时生成器只接受能够安全补入的简单字面量默认值。默认实参必须在扫描的头文件中可见。若省略参数导致调用歧义，请传齐实参。
+C# 工具入口位于 `Programs/AgentHeaderTool/`，扫描和生成模块位于 `Programs/ReflectionCodeGen/`。生成器按 `Diagnostics`（统一诊断和稳定码）、`Frontend`（注释/宏解析、libclang 扫描）、`Model`（只读 IR）、`Validation`（纯内存语义校验）和 `Emission`（各类产物发射）分层；`AgentHeaderTool` 通过 `GenerationPipeline` 按入口头并发扫描并按输入序归并，输出保持确定性。诊断格式为 `file:line:col: severity [AHTxxxx]: message`，单次扫描会收集全部独立错误；`--timing` 把各阶段耗时写到 stderr，不影响生成产物。测试位于 `Programs/ReflectionCodeGen.Tests/`，不依赖 libclang。生成代码也随警告门槛调整：`Required == 0` 时不再生成 `std::size_t < 0` 的恒假比较，没有对象参数的 CLI 回调不命名未使用的 `Context` 形参。运行时的 `InvokeStatic` 接受限定类型名、方法名、参数和可选的精确签名。实例方法使用 `Invoke`。两者均可省略尾部默认实参，生成的适配器会在调用时通过原生声明求值。重载存在时生成器只接受能够安全补入的简单字面量默认值。默认实参必须在扫描的头文件中可见。若省略参数导致调用歧义，请传齐实参。
 
 ```cpp
 int Number = 10;

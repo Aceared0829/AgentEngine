@@ -1,42 +1,31 @@
-using ClangSharp.Interop;
+using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using AgentEngine.ReflectionCodeGen;
+using ClangSharp.Interop;
 
 namespace AgentEngine.HeaderTool
 {
-    /// <summary>解析构建参数，协调反射扫描，并在校验成功后发布生成产物。</summary>
+    /// <summary>解析构建参数，调用生成流水线，并把诊断和产物交给发布层。</summary>
     internal static class Program
     {
-        private static int Fail(string Message)
+        private static int Fail(string Message, string Code = DiagnosticCodes.InvalidArgument)
         {
-            Console.Error.WriteLine($"AgentHeaderTool: {Message}");
+            Console.Error.WriteLine($"AgentHeaderTool: error [{Code}]: {Message}");
             return 1;
         }
-
-        // 仅在内容变化时原子替换单个文件，避免只改源码注释引发下游重新编译。
-        private static void Publish(string FilePath, string Contents)
-        {
-            if (File.Exists(FilePath) && File.ReadAllText(FilePath) == Contents)
-            {
-                return;
-            }
-
-            File.WriteAllText(FilePath + ".tmp", Contents);
-            File.Move(FilePath + ".tmp", FilePath, true);
-        }
-
-        private static string DepPath(string FilePath) => Path.GetFullPath(FilePath).Replace('\\', '/')
-            .Replace("$", "$$").Replace(" ", "\\ ").Replace("#", "\\#");
 
         private static int Main(string[] Args)
         {
             // 虚拟文件的原生缓冲区由调用方持有，所有入口头完成解析后统一释放。
             using var Overlay = new VirtualHeaders();
-            var Headers = new List<string>();
-            var Bodies = new Dictionary<string, string>();
+            var Headers = new List<HeaderInput>();
+            var BodySources = new HashSet<string>(StringComparer.Ordinal);
+            var BodyTargets = new HashSet<string>(StringComparer.Ordinal);
             string? Output = null, Module = null, SourceRoot = null, TypeScriptDirectory = null;
+            bool Timing = false;
             var Flags = new List<string> { "-xc++", "-std=c++23", "-Wno-pragma-once-outside-header" };
             for (int Index = 0; Index < Args.Length; ++Index)
             {
@@ -57,7 +46,7 @@ namespace AgentEngine.HeaderTool
                         SourceRoot = Path.GetFullPath(Args[++Index]);
                         break;
                     case "--header":
-                        Headers.Add(Path.GetFullPath(Args[++Index]));
+                        Headers.Add(new HeaderInput(Path.GetFullPath(Args[++Index]), null));
                         break;
                     case "--module":
                         Module = Args[++Index];
@@ -68,16 +57,18 @@ namespace AgentEngine.HeaderTool
                     case "--ts-dir":
                         TypeScriptDirectory = Path.GetFullPath(Args[++Index]);
                         break;
+                    case "--timing":
+                        Timing = true;
+                        break;
                     // 首次和增量扫描都覆盖本目标的生成头，避免旧行号宏污染新声明。
                     case "--body":
                         string Source = Path.GetFullPath(Args[++Index]);
                         string FilePath = Path.GetFullPath(Args[++Index]);
-                        Headers.Add(Source);
-                        if (Bodies.ContainsValue(FilePath) || !Bodies.TryAdd(Source, FilePath))
+                        if (!BodyTargets.Add(FilePath) || !BodySources.Add(Source))
                         {
-                            return Fail($"Duplicate body {FilePath}");
+                            return Fail($"Duplicate body {FilePath}", DiagnosticCodes.DuplicateBodyHeader);
                         }
-
+                        Headers.Add(new HeaderInput(Source, FilePath));
                         Overlay.Add(CXUnsavedFile.Create(FilePath,
                             "#pragma once\n#undef AGENT_GENERATED_BODY\n#define AGENT_GENERATED_BODY()\n"));
                         break;
@@ -97,129 +88,71 @@ namespace AgentEngine.HeaderTool
             {
                 return Fail("Specify at least one --header");
             }
-
-            var Dependencies = new HashSet<string>(Headers);
-            var Commands = new List<FCommand>();
-            var Types = new List<FReflectedType>();
-            var TypeScriptTypes = new List<FSTSType>();
-            var TypeScriptFunctions = new List<FSTSFunction>();
-            var TypeScriptStaticValues = new List<FSTSStaticValue>();
-            var Generated = new Dictionary<string, string>();
             foreach (var Header in Headers)
             {
-                Bodies.TryGetValue(Header, out var Body);
-                var LocalTypes = new List<FReflectedType>();
-                if (!File.Exists(Header))
+                if (!File.Exists(Header.Header))
                 {
-                    return Fail($"Missing header: {Header}");
-                }
-
-                var Scanned = Scanner.Scan(Header, Flags.ToArray(), Overlay.ToArray(), Dependencies, LocalTypes, Body,
-                    out var LocalTypeScriptTypes, out var LocalTypeScriptFunctions, out var LocalTypeScriptStaticValues);
-                if (Scanned == null)
-                {
-                    return 1;
-                }
-
-                Commands.AddRange(Scanned);
-                Types.AddRange(LocalTypes);
-                TypeScriptTypes.AddRange(LocalTypeScriptTypes);
-                TypeScriptFunctions.AddRange(LocalTypeScriptFunctions);
-                TypeScriptStaticValues.AddRange(LocalTypeScriptStaticValues);
-                if (Body != null)
-                {
-                    string FileId = "AGENT_FILE_" + Convert.ToHexString(
-                        System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(Module + "/" + Path.GetRelativePath(SourceRoot ?? Environment.CurrentDirectory, Header))))[..16];
-                    if (!Generated.TryAdd(Body, Generator.GenerateBody(FileId, LocalTypes)))
-                    {
-                        return Fail($"Repeated body header: {Header}");
-                    }
+                    return Fail($"Missing header: {Header.Header}", DiagnosticCodes.MissingHeader);
                 }
             }
-            // 当前目标的虚拟头属于输出，不能再次写入自己的 depfile。
-            Dependencies.ExceptWith(Bodies.Values);
-            foreach (var Group in Commands.GroupBy(Candidate => (Candidate.Category, Candidate.Name)))
+            if (Output == null && TypeScriptDirectory != null)
             {
-                if (Group.Count() > 1)
-                {
-                    return Fail($"duplicate command {Group.Key}: " +
-                        string.Join(", ", Group.Select(Candidate => Candidate.Origin)));
-                }
+                return Fail("--ts-dir requires --out and --module");
+            }
+            if (Output != null && (Module == null || !Regex.IsMatch(Module, @"^[a-zA-Z_]\w*$")))
+            {
+                return Fail("Expected --module with a C++ identifier");
+            }
+            if (Output != null && Overlay.Count != Headers.Count(Header => Header.Body != null))
+            {
+                return Fail("Virtual headers are for scan-only probes");
             }
 
-            var TypeScriptModule = new FSTypeScriptModule(TypeScriptTypes, TypeScriptFunctions, TypeScriptStaticValues);
-            if (!Scanner.ValidateTypeScriptModule(TypeScriptModule))
+            string Root = SourceRoot ?? Environment.CurrentDirectory;
+            var Scanner = new CppHeaderScannerAdapter(Flags.ToArray(), Overlay.ToArray());
+            var Pipeline = new GenerationPipeline(Scanner);
+            var Result = Pipeline.Run(new GenerationRequest(Module, Root, Headers, Output, TypeScriptDirectory));
+
+            foreach (var Diagnostic in Result.Diagnostics)
+            {
+                Console.Error.WriteLine(Diagnostic.Format());
+            }
+            if (Result.Diagnostics.Any(Diagnostic => Diagnostic.Severity == DiagnosticSeverity.Error))
             {
                 return 1;
             }
 
             if (Output == null)
             {
-                if (TypeScriptDirectory != null)
-                    return Fail("--ts-dir requires --out and --module");
-                Console.WriteLine(JsonSerializer.Serialize(Commands));
+                Console.WriteLine(JsonSerializer.Serialize(Result.Commands));
+                PrintTiming(Result.Timing, TimeSpan.Zero, Timing);
+                return 0;
             }
-            else
-            {
-                if (Module == null || !Regex.IsMatch(Module, @"^[a-zA-Z_]\w*$"))
-                {
-                    return Fail("Expected --module with a C++ identifier");
-                }
 
-                if (Overlay.Count != Bodies.Count)
-                {
-                    return Fail("Virtual headers are for scan-only probes");
-                }
-
-                var Includes = Headers.Select(Header => Path.GetRelativePath(SourceRoot ?? Environment.CurrentDirectory, Header)).ToList();
-                var CppSource = Generator.Generate(Module, Includes, Commands, Types,
-                    TypeScriptTypes.Select(Type => Type.NativeName));
-                if (CppSource == null)
-                {
-                    return 1;
-                }
-
-                var TypeScriptOutputs = TypeScriptDirectory == null ? new Dictionary<string, string>() :
-                    TypeScriptGenerator.Generate(Module, TypeScriptModule, Includes);
-                if (TypeScriptOutputs == null)
-                {
-                    return 1;
-                }
-
-                foreach (var (FilePath, Contents) in Generated)
-                {
-                    Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-                    Publish(FilePath, Contents);
-                }
-                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(Output))!);
-                Publish(Output + ".d", DepPath(Output + ".stamp") + ": " +
-                    string.Join(" ", Dependencies.Select(DepPath).Order(StringComparer.Ordinal)) + "\n");
-                foreach (var (FilePath, Contents) in TypeScriptOutputs)
-                {
-                    string FullPath = Path.Combine(TypeScriptDirectory!, FilePath);
-                    Directory.CreateDirectory(Path.GetDirectoryName(FullPath)!);
-                    Publish(FullPath, Contents);
-                }
-                Publish(Output, CppSource);
-                // 仅回收本目标上次生成清单中的头，限制在当前配置的 include 根目录内。
-                string Manifest = Output + ".headers";
-                string Root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Output)!, "../include")) + Path.DirectorySeparatorChar;
-                if (File.Exists(Manifest))
-                {
-                    foreach (string Old in File.ReadLines(Manifest).Except(Generated.Keys))
-                    {
-                        if (Path.GetFullPath(Old).StartsWith(Root, StringComparison.Ordinal) &&
-                            Old.EndsWith(".generated.h", StringComparison.Ordinal))
-                        {
-                            File.Delete(Old);
-                        }
-                    }
-                }
-                Publish(Manifest, string.Join("\n", Generated.Keys));
-                File.WriteAllText(Output + ".stamp", "");
-            }
+            var PublishWatch = Stopwatch.StartNew();
+            OutputPublisher.Publish(Path.GetFullPath(Output), Result.Outputs, Result.GeneratedHeaders, Result.StampPath);
+            PublishWatch.Stop();
+            PrintTiming(Result.Timing, PublishWatch.Elapsed, Timing);
             return 0;
         }
+
+        private static void PrintTiming(TimingReport Timing, TimeSpan Publish, bool Enabled)
+        {
+            if (!Enabled)
+                return;
+            Console.Error.WriteLine($"AgentHeaderTool: timing: headers={Timing.Headers} workers={Timing.Workers} " +
+                $"scan={Milliseconds(Timing.Scan)} merge={Milliseconds(Timing.Merge)} " +
+                $"validate={Milliseconds(Timing.Validate)} emit={Milliseconds(Timing.Emit)} " +
+                $"publish={Milliseconds(Publish)} total={Milliseconds(Timing.Total + Publish)}");
+            foreach (var Header in Timing.HeaderTimes)
+            {
+                Console.Error.WriteLine($"AgentHeaderTool: timing: header {Header.Index} {Header.Header} " +
+                    Milliseconds(Header.Elapsed));
+            }
+        }
+
+        private static string Milliseconds(TimeSpan Value) =>
+            Value.TotalMilliseconds.ToString("0.##", CultureInfo.InvariantCulture) + "ms";
     }
 
     /// <summary>托管虚拟头文件的原生内存，提前返回诊断时也能释放。</summary>

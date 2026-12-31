@@ -382,12 +382,12 @@ namespace AgentEngine::Interop::Detail
         return std::to_string(Index);
     }
 
-    std::any ToNativeNested(napi_env Env, Runtime& Runtime, napi_value Value, const ValueRef& Ref,
-                            std::string_view Path)
+    template<class ConvertValue, class BuildContext>
+    std::any WithLazyContext(ConvertValue&& Convert, BuildContext&& Build, bool bQualify)
     {
         try
         {
-            return ToNativeRef(Env, Runtime, Value, Ref);
+            return Convert();
         }
         catch (const JsErrorPending&)
         {
@@ -397,11 +397,19 @@ namespace AgentEngine::Interop::Detail
         {
             if (ConversionError.Code != "INVALID_VALUE" && ConversionError.Code != "DISPOSED_OBJECT")
                 throw;
-            throw Error(ConversionError.Code, QualifyPath(Path, ConversionError));
+            std::string Context = Build();
+            std::string Message = ConversionError.what();
+            if (bQualify && !Message.empty() && Message.front() == '[')
+                throw Error(ConversionError.Code, Context + Message);
+            throw Error(ConversionError.Code, Context + ": " + Message);
         }
         catch (const std::exception& ConversionError)
         {
-            throw Error("INVALID_VALUE", QualifyPath(Path, ConversionError));
+            std::string Context = Build();
+            std::string Message = ConversionError.what();
+            if (bQualify && !Message.empty() && Message.front() == '[')
+                throw Error("INVALID_VALUE", Context + Message);
+            throw Error("INVALID_VALUE", Context + ": " + Message);
         }
     }
 
@@ -520,8 +528,9 @@ namespace AgentEngine::Interop::Detail
                     {
                         napi_value Element;
                         Check(napi_get_element(Env, Value, Index, &Element), "napi_get_element");
-                        Elements.push_back(ToNativeNested(Env, Runtime, Element, Descriptor->Element,
-                                                          "[" + std::to_string(Index) + "]"));
+                        Elements.push_back(WithLazyContext(
+                            [&] { return ToNativeRef(Env, Runtime, Element, Descriptor->Element); },
+                            [&] { return "[" + std::to_string(Index) + "]"; }, true));
                     }
                     return Descriptor->MakeSequence(Elements);
                 }
@@ -542,12 +551,12 @@ namespace AgentEngine::Interop::Detail
                         napi_value MapValue;
                         Check(napi_get_element(Env, Entry, 0, &Key), "napi_get_element");
                         Check(napi_get_element(Env, Entry, 1, &MapValue), "napi_get_element");
-                        std::any ConvertedKey = ToNativeNested(
-                            Env, Runtime, Key, Descriptor->Key,
-                            "[" + DescribeJsKey(Env, Key, Index) + "]");
-                        std::any ConvertedValue = ToNativeNested(
-                            Env, Runtime, MapValue, Descriptor->Value,
-                            "[" + DescribeKey(ConvertedKey, Index) + "]");
+                        std::any ConvertedKey = WithLazyContext(
+                            [&] { return ToNativeRef(Env, Runtime, Key, Descriptor->Key); },
+                            [&] { return "[" + DescribeJsKey(Env, Key, Index) + "]"; }, true);
+                        std::any ConvertedValue = WithLazyContext(
+                            [&] { return ToNativeRef(Env, Runtime, MapValue, Descriptor->Value); },
+                            [&] { return "[" + DescribeKey(ConvertedKey, Index) + "]"; }, true);
                         Pairs.emplace_back(std::move(ConvertedKey), std::move(ConvertedValue));
                     }
                     return Descriptor->MakeMap(Pairs);
@@ -565,8 +574,9 @@ namespace AgentEngine::Interop::Detail
                     {
                         napi_value Element;
                         Check(napi_get_element(Env, Values, Index, &Element), "napi_get_element");
-                        Elements.push_back(ToNativeNested(Env, Runtime, Element, Descriptor->Element,
-                                                          "[" + std::to_string(Index) + "]"));
+                        Elements.push_back(WithLazyContext(
+                            [&] { return ToNativeRef(Env, Runtime, Element, Descriptor->Element); },
+                            [&] { return "[" + std::to_string(Index) + "]"; }, true));
                     }
                     return Descriptor->MakeSet(Elements);
                 }
@@ -625,9 +635,9 @@ namespace AgentEngine::Interop::Detail
                 const auto* Native = Property.NativeProperty;
                 if (!Native)
                     throw std::runtime_error("Missing native field description for '" + Property.Name + "'");
-                Fields.push_back(ToNativeWithContext(
-                    Env, Runtime, GetProperty(Env, Value, Property.Name), Native->ValueType,
-                    "field " + Info->Name + "." + Property.Name));
+                Fields.push_back(WithLazyContext(
+                    [&] { return ToNative(Env, Runtime, GetProperty(Env, Value, Property.Name), Native->ValueType); },
+                    [&] { return "field " + Info->Name + "." + Property.Name; }, false));
             }
             return Export->Construct(Fields);
         }
@@ -718,9 +728,10 @@ namespace AgentEngine::Interop::Detail
         {
             for (std::size_t I = 0; I < Count; ++I)
             {
-                const auto Name = I < Names.size() && !Names[I].empty() ? Names[I] : std::to_string(I);
-                Result.Inline[I] = ToNativeWithContext(Env, Runtime, Values[I], Types[I],
-                                                       "argument " + Name);
+                Result.Inline[I] = WithLazyContext(
+                    [&] { return ToNative(Env, Runtime, Values[I], Types[I]); },
+                    [&] { return "argument " + (I < Names.size() && !Names[I].empty() ? Names[I] : std::to_string(I)); },
+                    false);
             }
         }
         else
@@ -728,9 +739,10 @@ namespace AgentEngine::Interop::Detail
             Result.Extra.reserve(Count);
             for (std::size_t I = 0; I < Count; ++I)
             {
-                const auto Name = I < Names.size() && !Names[I].empty() ? Names[I] : std::to_string(I);
-                Result.Extra.push_back(ToNativeWithContext(Env, Runtime, Values[I], Types[I],
-                                                           "argument " + Name));
+                Result.Extra.push_back(WithLazyContext(
+                    [&] { return ToNative(Env, Runtime, Values[I], Types[I]); },
+                    [&] { return "argument " + (I < Names.size() && !Names[I].empty() ? Names[I] : std::to_string(I)); },
+                    false));
             }
         }
         return Result;

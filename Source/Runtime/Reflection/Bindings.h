@@ -69,7 +69,7 @@ namespace AgentEngine
                     return BorrowOrCopy(Access(*Object));
                 else
                     return std::unexpected(ReflectionError::TypeMismatch);
-            }, nullptr};
+            }, nullptr, nullptr, typeid(void), false, true, {}};
         if constexpr (!bReadOnly && std::is_assignable_v<Value&, const Value&>)
         {
             Info.Write = [](const ObjectView& View, const std::any& Input) -> WriteResult
@@ -251,7 +251,7 @@ namespace AgentEngine
                     };
                     return CallChecked<Required, Args...>(std::bind_front(Function, Object), WithDefaults,
                                                          Inputs, std::index_sequence_for<Args...>{});
-                }, typeid(std::invoke_result_t<decltype(Function), Owner&, Args...>)};
+                }, typeid(std::invoke_result_t<decltype(Function), Owner&, Args...>), {}};
         }
     }
 
@@ -291,7 +291,7 @@ namespace AgentEngine
             {
                 return Detail::CallChecked<Required, Args...>(Function, Short{}, Inputs,
                                                              std::index_sequence_for<Args...>{});
-            }, typeid(Result)};
+            }, typeid(Result), {}};
     }
 
     /** 生成器以成员指针作为模板实参，运行时仅保存无捕获调用入口。 */

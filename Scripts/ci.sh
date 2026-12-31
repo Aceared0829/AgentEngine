@@ -34,7 +34,7 @@ run_preset() {
     fi
 
     printf '\n==> Configuring %s preset\n' "$preset"
-    cmake --preset "$preset" "${ts_config[@]}"
+    cmake --preset "$preset" -DAGENT_ENABLE_WARNINGS=ON "${ts_config[@]}"
 
     printf '\n==> Building %s preset\n' "$preset"
     cmake --build --preset "$preset"

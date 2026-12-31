@@ -7,7 +7,6 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../ReflectionCodeGen/*.cs" Link="ReflectionCodeGen/%(Filename)%(Extension)" />
-    <PackageReference Include="ClangSharp.Interop" Version="23.1.5" />
+    <ProjectReference Include="../ReflectionCodeGen/ReflectionCodeGen.csproj" />
   </ItemGroup>
 </Project>

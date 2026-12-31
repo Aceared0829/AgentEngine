@@ -99,7 +99,7 @@ bool NativeTextureImportTask::Run(const ImportOptions& Options)
 
 ## 当前范围与后续设计点
 
-当前已实现显式头文件扫描、基于 libclang 的声明解析、生成头和注册单元、C++ 动态反射、CLI 查询与调用，以及 TypeScript 绑定阶段一、二、三。构建接入和验收场景见 [Reflection 构建与代码生成](ReflectionBuild.md)，TS 实施边界见 [TypeScript 绑定设计](ReflectionTypeScript.md)。
+当前已实现显式头文件扫描、基于 libclang 的声明解析、生成头和注册单元、C++ 动态反射、CLI 查询与调用，以及 TypeScript 绑定阶段一、二、三。Stage 1（选项 E）进一步把生成器拆成 `Diagnostics`/`Frontend`/`Model`/`Validation`/`Emission`/`Pipeline`，诊断使用 `AHTxxxx` 稳定码并支持单次扫描收集全部错误；`AgentHeaderTool` 按入口头并发扫描并按输入序归并，支持 `--timing`。构建接入和验收场景见 [Reflection 构建与代码生成](ReflectionBuild.md)，TS 实施边界见 [TypeScript 绑定设计](ReflectionTypeScript.md)。
 
 以下内容仍未实现或仍待后续讨论：
 

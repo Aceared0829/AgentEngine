@@ -5,7 +5,7 @@
       "name": "debug",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "AGENT_ENABLE_WARNINGS": "ON" }
     },
     {
       "name": "release",

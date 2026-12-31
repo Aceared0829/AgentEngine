@@ -45,6 +45,7 @@ Entries are workspace records, not authoritative runtime decisions.
 | 2026-12-31 | artifact | docs/aegis/work/2026-12-30-typescript-stage3/evidence-bundle-draft-stage3.json | 2026-12-30-typescript-stage3 evidence stage3 |
 | 2026-12-31 | artifact | docs/aegis/work/2026-12-30-typescript-stage3/resume-state-hint.json | 2026-12-30-typescript-stage3 resume state hint |
 | 2026-12-31 | plan | docs/aegis/plans/2026-12-31-existing-surface-hardening.md | 现有功能补强 |
+| 2026-12-31 | plan | docs/aegis/plans/2026-12-31-kernel-evolution-stage1.md | AgentEngine 内核深化演进 Stage 1（E） |
 | 2026-12-31 | work | docs/aegis/work/2026-12-31-existing-surface-hardening/10-intent.md | 现有功能补强 intent |
 | 2026-12-31 | work | docs/aegis/work/2026-12-31-existing-surface-hardening/20-checkpoint.md | 现有功能补强 checkpoint |
 | 2026-12-31 | work | docs/aegis/work/2026-12-31-existing-surface-hardening/90-evidence.md | 现有功能补强 evidence |

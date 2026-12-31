@@ -10,44 +10,26 @@ using static ClangSharp.Interop.CXTranslationUnit_Flags;
 
 namespace AgentEngine.ReflectionCodeGen
 {
-    internal enum FValueKind { String, Boolean, Integer, Number, Enum, Object }
-
-    internal enum FFloatFormat { Binary64, Extended80, Binary128 }
-
-    internal sealed record FParameter(string Name, string NativeType, string? ObjectType,
-                                      FValueKind Kind, string[] EnumValues, string? DefaultValue = null,
-                                      CXTypeKind NativeKind = default, int TypeSize = 0,
-                                      FFloatFormat FloatFormat = FFloatFormat.Binary64);
-
-    internal sealed record FResult(string NativeType, FValueKind Kind, string[] EnumValues, bool bReturnsVoid);
-
-    /// <summary>描述 CLI 命令的来源、参数顺序、原生对象类型和返回约定。</summary>
-    internal sealed record FCommand(
-        string Category,
-        string Name,
-        string Function,
-        string Description,
-        string[] Parameters,
-        string Origin,
-        [property: System.Text.Json.Serialization.JsonPropertyName("ReturnsVoid")] bool bReturnsVoid,
-        string?[] Objects,
-        [property: System.Text.Json.Serialization.JsonIgnore] string[] NativeParameters,
-        [property: System.Text.Json.Serialization.JsonIgnore] string ReturnType,
-        [property: System.Text.Json.Serialization.JsonIgnore] FParameter[] ParameterInfo,
-        [property: System.Text.Json.Serialization.JsonIgnore] FResult ResultInfo,
-        [property: System.Text.Json.Serialization.JsonIgnore] string? HelperName = null,
-        [property: System.Text.Json.Serialization.JsonIgnore] string? OwnerType = null,
-        [property: System.Text.Json.Serialization.JsonIgnore] bool bInstance = false,
-        [property: System.Text.Json.Serialization.JsonIgnore] string? PointerType = null);
-
     /// <summary>从入口头文件提取显式标记的反射声明，按源码位置关联预处理记录与语法树。</summary>
-    internal static partial class Scanner
+    internal static partial class CppHeaderScanner
     {
-        // 访问原生游标必须在翻译单元释放前结束，失败时由调用方停止发布产物。
-        private static T? Error<T>(string Message) where T : class
+        /// <summary>当前标记或成员出错时中止这一最小单元；外层循环捕获后继续收集其他错误。</summary>
+        private sealed class DiagnosticAbort : Exception
         {
-            Console.Error.WriteLine($"AgentHeaderTool: {Message}");
-            return null;
+        }
+
+        private static T? ErrorReflection<T>(DiagnosticBag Diagnostics, string Origin, string Message,
+            string Code = DiagnosticCodes.InvalidReflectionDeclaration) where T : class
+        {
+            Diagnostics.Error(Code, SourceLocation.FromOrigin(Origin), Message);
+            throw new DiagnosticAbort();
+        }
+
+        private static T? ErrorTypeScript<T>(DiagnosticBag Diagnostics, string Origin, string Message,
+            string Code = DiagnosticCodes.InvalidTypeScriptDeclaration) where T : class
+        {
+            Diagnostics.Error(Code, SourceLocation.FromOrigin(Origin), Message);
+            throw new DiagnosticAbort();
         }
 
         private static uint GetOffset(CXSourceLocation Location)
@@ -56,166 +38,10 @@ namespace AgentEngine.ReflectionCodeGen
             return Offset;
         }
 
-        /// <summary>保留紧邻标记的文档正文。首个参数标签及后续说明只供源码阅读。</summary>
-        private static string GetDocumentation(string Prefix)
+        private static unsafe SourceLocation ToSourceLocation(CXSourceLocation Location)
         {
-            var Trailing = new List<(bool bLine, bool bDoc, string Text)>();
-            int Index = 0;
-            int Newlines = 0;
-            while (Index < Prefix.Length)
-            {
-                char Character = Prefix[Index];
-                if (char.IsWhiteSpace(Character))
-                {
-                    if (Character == '\n')
-                        ++Newlines;
-                    ++Index;
-                    continue;
-                }
-                if (Character == '/' && Index + 1 < Prefix.Length)
-                {
-                    char Next = Prefix[Index + 1];
-                    if (Next == '/')
-                    {
-                        int End = Prefix.IndexOf('\n', Index + 2);
-                        if (End < 0)
-                            End = Prefix.Length;
-                        string Text = Prefix[Index..End];
-                        if (Text.StartsWith("///", StringComparison.Ordinal) &&
-                            IsAtLineStart(Prefix, Index))
-                        {
-                            if (Trailing.Count > 0 && Trailing[^1].bLine && Newlines > 1)
-                                Trailing.Clear();
-                            Trailing.Add((true, true, Text));
-                        }
-                        else
-                            Trailing.Clear();
-                        Newlines = 0;
-                        Index = End;
-                        continue;
-                    }
-                    if (Next == '*')
-                    {
-                        int End = Prefix.IndexOf("*/", Index + 2, StringComparison.Ordinal);
-                        if (End < 0)
-                        {
-                            Trailing.Clear();
-                            break;
-                        }
-                        string Text = Prefix[Index..(End + 2)];
-                        Trailing.Add((false, Text.StartsWith("/**", StringComparison.Ordinal), Text));
-                        Newlines = 0;
-                        Index = End + 2;
-                        continue;
-                    }
-                }
-                if (TrySkipLiteral(Prefix, ref Index))
-                {
-                    Trailing.Clear();
-                    Newlines = 0;
-                    continue;
-                }
-                // Any non-whitespace token between a comment and the marker breaks adjacency.
-                Trailing.Clear();
-                Newlines = 0;
-                ++Index;
-            }
-
-            if (Trailing.Count == 0)
-                return "";
-            if (!Trailing[^1].bLine)
-            {
-                var Last = Trailing[^1];
-                return ExtractBlockDocumentation(Last.Text, Last.bDoc);
-            }
-
-            var Lines = new List<string>();
-            for (int IndexInTrailing = Trailing.Count - 1;
-                 IndexInTrailing >= 0 && Trailing[IndexInTrailing].bLine && Trailing[IndexInTrailing].bDoc;
-                 --IndexInTrailing)
-                Lines.Add(Regex.Replace(Trailing[IndexInTrailing].Text, @"^/// ?", ""));
-            Lines.Reverse();
-            return string.Join("\n", Lines.TakeWhile(Line =>
-                !Regex.IsMatch(Line, @"^\s*@param\b", RegexOptions.IgnoreCase))).Trim();
-        }
-
-        private static string ExtractBlockDocumentation(string Comment, bool bDoc)
-        {
-            int BodyStart = bDoc ? 3 : 2;
-            int BodyEnd = Comment.Length - 2;
-            if (BodyEnd <= BodyStart)
-                return "";
-            var Lines = Comment[BodyStart..BodyEnd].Split('\n')
-                .Select(Line => Regex.Replace(Line.TrimEnd(), @"^\s*\* ?", ""))
-                .TakeWhile(Line => !Regex.IsMatch(Line, @"^\s*@param\b", RegexOptions.IgnoreCase));
-            return string.Join("\n", Lines).Trim();
-        }
-
-        private static bool IsAtLineStart(string Source, int Index)
-        {
-            for (int Position = Index - 1; Position >= 0 && Source[Position] != '\n'; --Position)
-                if (!char.IsWhiteSpace(Source[Position]))
-                    return false;
-            return true;
-        }
-
-        private static bool IsDigitSeparator(string Source, int Index)
-        {
-            if (Index <= 0 || Source[Index] != '\'')
-                return false;
-            int Start = Index - 1;
-            while (Start >= 0 && (char.IsLetterOrDigit(Source[Start]) || Source[Start] is '_' or '\'' or '.'))
-                --Start;
-            string Token = Source[(Start + 1)..Index];
-            if (Token.Length == 0 || Token is "u8" or "u" or "U" or "L")
-                return false;
-            bool bNumericStart = char.IsDigit(Token[0]) ||
-                                 (Token[0] == '.' && Token.Length > 1 && char.IsDigit(Token[1]));
-            if (!bNumericStart)
-                return false;
-            return Token.All(Character => char.IsLetterOrDigit(Character) || Character is '_' or '\'' or '.');
-        }
-
-        private static bool TrySkipLiteral(string Source, ref int Index)
-        {
-            int Start = Index;
-            if (Source[Start] == '\'' && IsDigitSeparator(Source, Start))
-                return false;
-            if (Source[Start] == '"' || Source[Start] == '\'')
-            {
-                char Quote = Source[Start++];
-                while (Start < Source.Length)
-                {
-                    if (Source[Start] == '\\')
-                    {
-                        Start += 2;
-                        continue;
-                    }
-                    if (Source[Start++] == Quote)
-                        break;
-                }
-                Index = Math.Min(Start, Source.Length);
-                return true;
-            }
-
-            int Raw = Start;
-            if (Raw > 0 && (char.IsLetterOrDigit(Source[Raw - 1]) || Source[Raw - 1] == '_'))
-                return false;
-            if (Source.AsSpan(Raw).StartsWith("u8R\"", StringComparison.Ordinal))
-                Raw += 2;
-            else if (Raw + 1 < Source.Length && Source[Raw] is 'u' or 'U' or 'L' && Source[Raw + 1] == 'R')
-                Raw += 1;
-            if (Raw + 1 >= Source.Length || Source[Raw] != 'R' || Source[Raw + 1] != '"')
-                return false;
-            int DelimiterStart = Raw + 2;
-            int Open = Source.IndexOf('(', DelimiterStart);
-            if (Open < 0)
-                return false;
-            string Delimiter = Source[DelimiterStart..Open];
-            string Closing = ")" + Delimiter + "\"";
-            int End = Source.IndexOf(Closing, Open + 1, StringComparison.Ordinal);
-            Index = End < 0 ? Source.Length : End + Closing.Length;
-            return true;
+            Location.GetFileLocation(out var File, out uint Line, out uint Column, out _);
+            return new SourceLocation(GetSpelling(clang.getFileName(File)), (int)Line, (int)Column);
         }
 
         private static string GetSpelling(CXString Value)
@@ -242,43 +68,6 @@ namespace AgentEngine.ReflectionCodeGen
             if (Name.EndsWith('&'))
                 Name = Name[..^1].TrimEnd();
             return Name;
-        }
-
-        /// <summary>按引号和括号切分宏选项，允许默认字符串中包含逗号。</summary>
-        private static string[]? SplitOptions(string Content)
-        {
-            var Options = new List<string>();
-            int Start = 0, Depth = 0;
-            bool bQuoted = false, bEscaped = false;
-            for (int Index = 0; Index < Content.Length; ++Index)
-            {
-                char Character = Content[Index];
-                if (bQuoted)
-                {
-                    if (bEscaped)
-                        bEscaped = false;
-                    else if (Character == '\\')
-                        bEscaped = true;
-                    else if (Character == '"')
-                        bQuoted = false;
-                    continue;
-                }
-                if (Character == '"')
-                    bQuoted = true;
-                else if (Character == '(')
-                    ++Depth;
-                else if (Character == ')')
-                    --Depth;
-                else if (Character == ',' && Depth == 0)
-                {
-                    Options.Add(Content[Start..Index].Trim());
-                    Start = Index + 1;
-                }
-            }
-            if (bQuoted || Depth != 0)
-                return null;
-            Options.Add(Content[Start..].Trim());
-            return Options.ToArray();
         }
 
         private static bool HasNonZeroMantissa(string Value)
@@ -557,15 +346,12 @@ namespace AgentEngine.ReflectionCodeGen
                 return CXChildVisit_Continue;
             }, default);
             if (Values.Count == 0)
-            {
-                Console.Error.WriteLine($"AgentHeaderTool: {Origin}: enum {Name} has no visible values");
                 return false;
-            }
             EnumValues = Values.ToArray();
             return true;
         }
 
-        private static string? GetQualifiedName(CXCursor Function, string Origin)
+        private static string? GetQualifiedName(CXCursor Function, string Origin, DiagnosticBag Diagnostics)
         {
             var Name = GetSpelling(Function.Spelling);
             var Parent = clang.getCursorSemanticParent(Function);
@@ -574,7 +360,7 @@ namespace AgentEngine.ReflectionCodeGen
                 string Scope = GetSpelling(Parent.Spelling);
                 if (Scope.Length == 0)
                 {
-                    return Error<string>($"{Origin}: anonymous namespace");
+                    return ErrorReflection<string>(Diagnostics, Origin, $"anonymous namespace");
                 }
 
                 Name = Scope + "::" + Name;
@@ -582,7 +368,7 @@ namespace AgentEngine.ReflectionCodeGen
             }
             if (Parent.Kind != CXCursor_TranslationUnit || Function.Linkage != CXLinkageKind.CXLinkage_External)
             {
-                return Error<string>($"{Origin}: expected a declaration with external linkage");
+                return ErrorReflection<string>(Diagnostics, Origin, $"expected a declaration with external linkage");
             }
 
             return Name;
@@ -591,7 +377,7 @@ namespace AgentEngine.ReflectionCodeGen
         /// <summary>在同一个翻译单元中关联活动分支的宏和 AST，依赖头只用于解析。</summary>
         public static unsafe List<FCommand>? Scan(
             string Header, string[] Flags, CXUnsavedFile[] Overlay,
-            HashSet<string> Dependencies, List<FReflectedType> Types, string? Body,
+            DiagnosticBag Diagnostics, HashSet<string> Dependencies, List<FReflectedType> Types, string? Body,
             out List<FSTSType> TypeScriptTypes, out List<FSTSFunction> TypeScriptFunctions,
             out List<FSTSStaticValue> TypeScriptStaticValues)
         {
@@ -606,7 +392,9 @@ namespace AgentEngine.ReflectionCodeGen
                 using var Diagnostic = Unit.GetDiagnostic(Index);
                 if (Diagnostic.Severity >= CXDiagnosticSeverity.CXDiagnostic_Error)
                 {
-                    return Error<List<FCommand>>($"{Diagnostic.Location}: {Diagnostic}");
+                    Diagnostics.Error(DiagnosticCodes.ClangParseError, ToSourceLocation(Diagnostic.Location),
+                        $"{Diagnostic}");
+                    return null;
                 }
             }
 
@@ -668,33 +456,38 @@ namespace AgentEngine.ReflectionCodeGen
             if (Body != null && (Includes.Count == 0 ||
                 !Body.Replace('\\', '/').EndsWith("/" + Includes[^1], StringComparison.Ordinal)))
             {
-                return Error<List<FCommand>>($"{Header}: expected {Body} as the last include");
+                Diagnostics.Error(DiagnosticCodes.InvalidBodyInclude, SourceLocation.FromOrigin(Header),
+                    $"expected {Body} as the last include");
+                return null;
             }
 
             var Source = File.ReadAllBytes(Header);
             var Commands = new List<FCommand>();
             foreach (var Marker in Markers)
             {
-                Marker.Location.GetFileLocation(out _, out uint Line, out _, out uint Start);
+                try
+                {
+                Marker.Location.GetFileLocation(out _, out uint Line, out uint Column, out uint Start);
                 uint End = GetOffset(Marker.Extent.End);
                 string Origin = $"{Header}:{Line}";
                 string Annotation = GetSpelling(Marker.Spelling);
                 string Macro = Encoding.UTF8.GetString(Source.AsSpan((int)Start, (int)(End - Start)));
                 string Content = Macro[(Macro.IndexOf('(') + 1)..^1].Trim();
-                var Options = ParseAnnotationOptions(Annotation, Content, Origin);
+                var Options = MacroAttributeParser.Parse(Annotation, Content, Diagnostics,
+                    new SourceLocation(Header, (int)Line, (int)Column));
                 if (Options == null)
                 {
-                    return null;
+                    continue;
                 }
                 ParsedOptions[Start] = Options;
                 if (Annotation is "AGENT_ENUM" or "AGENT_CLASS" or "AGENT_STRUCT")
                 {
                     if (!Declarations.TryGetValue(GetDeclarationOffset(Marker, Source, Expansions, Declarations.Keys), out var NativeType))
                     {
-                        return Error<List<FCommand>>($"{Origin}: missing type after {Annotation}");
+                        return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"missing type after {Annotation}");
                     }
 
-                    var Info = ReadType(NativeType, Annotation, Markers, Source, Origin, Body != null, Expansions);
+                    var Info = ReadType(NativeType, Annotation, Markers, Source, Origin, Body != null, Expansions, Diagnostics);
                     if (Info == null)
                     {
                         return null;
@@ -719,23 +512,23 @@ namespace AgentEngine.ReflectionCodeGen
                     var DefaultMatch = Regex.Match(Option, @"^CLIDefault\((.*)\)$");
                     if (DefaultMatch.Success)
                     {
-                        var Assignments = SplitOptions(DefaultMatch.Groups[1].Value);
+                        var Assignments = MacroAttributeParser.SplitOptions(DefaultMatch.Groups[1].Value);
                         if (Assignments == null || Assignments.Length == 0)
-                            return Error<List<FCommand>>($"{Origin}: invalid CLI option {Option}");
+                            return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"invalid CLI option {Option}");
                         foreach (string Assignment in Assignments)
                         {
                             var AssignmentMatch = Regex.Match(Assignment, """^([A-Za-z_]\w*)\s*=\s*("(?:[^"\\]|\\.)*")$""");
                             if (!AssignmentMatch.Success)
-                                return Error<List<FCommand>>($"{Origin}: invalid CLI default {Assignment}");
+                                return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"invalid CLI default {Assignment}");
                             string? Default = JsonSerializer.Deserialize<string>(AssignmentMatch.Groups[2].Value);
                             if (Default == null || !Defaults.TryAdd(AssignmentMatch.Groups[1].Value, Default))
-                                return Error<List<FCommand>>($"{Origin}: duplicate or invalid CLI default {Assignment}");
+                                return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"duplicate or invalid CLI default {Assignment}");
                         }
                         continue;
                     }
                     var Match = Regex.Match(Option, """^(CLICategory|CLIName|CLIReceiver)\s*=\s*"([a-z][a-z0-9-]*)"$""");
                     if (!Match.Success || !Values.TryAdd(Match.Groups[1].Value, Match.Groups[2].Value))
-                        return Error<List<FCommand>>($"{Origin}: invalid CLI option {Option}");
+                        return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"invalid CLI option {Option}");
                 }
                 string Category = "", Name = "";
                 Values.TryGetValue("CLICategory", out string? CategoryValue);
@@ -744,7 +537,7 @@ namespace AgentEngine.ReflectionCodeGen
                 Name = NameValue ?? "";
                 if (Options.CLIImport && (CategoryValue == null || Category == "commands" || NameValue == null))
                 {
-                    return Error<List<FCommand>>($"{Origin}: expected CLIName and non-reserved CLICategory");
+                    return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"expected CLIName and non-reserved CLICategory");
                 }
                 if (!Options.CLIImport)
                 {
@@ -770,19 +563,19 @@ namespace AgentEngine.ReflectionCodeGen
                     uint MemberStart = GetDeclarationOffset(Marker, Source, Expansions, Members.Select(Member => GetOffset(Member.Extent.Start)));
                     Function = Members.FirstOrDefault(Member => GetOffset(Member.Extent.Start) == MemberStart);
                     if (Function.Kind != CXCursor_CXXMethod || clang.Cursor_isVariadic(Function) != 0)
-                        return Error<List<FCommand>>($"{Origin}: expected a non-variadic member method after AGENT_FUNCTION");
+                        return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"expected a non-variadic member method after AGENT_FUNCTION");
                     if (clang.Type_getCXXRefQualifier(clang.getCursorType(Function)) == CXRefQualifierKind.CXRefQualifier_RValue)
-                        return Error<List<FCommand>>($"{Origin}: rvalue-qualified CLI method requires ownership transfer");
+                        return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"rvalue-qualified CLI method requires ownership transfer");
                     if (GetSpelling(clang.getCursorType(Function).Spelling).Contains("volatile", StringComparison.Ordinal))
-                        return Error<List<FCommand>>($"{Origin}: volatile-qualified CLI method is not supported");
+                        return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"volatile-qualified CLI method is not supported");
                 }
                 else
                 {
                     if (Receiver != null)
-                        return Error<List<FCommand>>($"{Origin}: CLIReceiver is only valid for member methods");
+                        return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"CLIReceiver is only valid for member methods");
                     End = GetDeclarationOffset(Marker, Source, Expansions, Declarations.Keys);
                     if (!Declarations.TryGetValue(End, out Function) || Function.Kind != CXCursor_FunctionDecl || clang.Cursor_isVariadic(Function) != 0)
-                        return Error<List<FCommand>>($"{Origin}: expected a non-variadic free function or member method after AGENT_FUNCTION");
+                        return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"expected a non-variadic free function or member method after AGENT_FUNCTION");
                 }
 
                 FunctionTargets[Start] = Function;
@@ -791,15 +584,15 @@ namespace AgentEngine.ReflectionCodeGen
                     continue;
                 }
 
-                var Qualified = GetQualifiedName(Function, Origin);
+                var Qualified = GetQualifiedName(Function, Origin, Diagnostics);
                 if (Qualified == null)
                     return null;
                 string? OwnerType = EnclosingType == null ? null : Qualified[..^(GetSpelling(Function.Spelling).Length + 2)];
                 bool bInstance = EnclosingType != null && clang.CXXMethod_isStatic(Function) == 0;
                 if (EnclosingType != null && !Types.Any(Type => Type.Name == OwnerType))
-                    return Error<List<FCommand>>($"{Origin}: CLI member method requires AGENT_CLASS or AGENT_STRUCT on {OwnerType}");
+                    return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"CLI member method requires AGENT_CLASS or AGENT_STRUCT on {OwnerType}");
                 if (EnclosingType != null && !bInstance && Receiver != null)
-                    return Error<List<FCommand>>($"{Origin}: CLIReceiver is only valid for instance methods");
+                    return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"CLIReceiver is only valid for instance methods");
                 string? HelperName = EnclosingType == null ? null : $"CallCLI{Commands.Count}";
                 string? PointerType = EnclosingType == null ? null : GetMethodPointerType(Function, OwnerType!);
 
@@ -827,9 +620,9 @@ namespace AgentEngine.ReflectionCodeGen
                     FValueKind Kind = FValueKind.Object;
                     string[] EnumValues = [];
                     if (ObjectType == null && !ClassifyValue(ArgumentType, Origin, out Kind, out EnumValues))
-                        return Error<List<FCommand>>($"{Origin}: unsupported parameter '{NativeType} {Parameter}', expected a string, scalar, enum or object pointer");
+                        return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"unsupported parameter '{NativeType} {Parameter}', expected a string, scalar, enum or object pointer");
                     if (Parameter.Length == 0)
-                        return Error<List<FCommand>>($"{Origin}: unnamed parameter is not supported");
+                        return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"unnamed parameter is not supported");
                     Kind = ObjectType != null ? FValueKind.Object : Kind;
 
                     Parameters.Add(Parameter);
@@ -838,7 +631,7 @@ namespace AgentEngine.ReflectionCodeGen
                     if (CanonicalParameter.kind == CXTypeKind.CXType_LValueReference)
                         CanonicalParameter = clang.getCanonicalType(clang.getPointeeType(CanonicalParameter));
                     int TypeSize = (int)clang.Type_getSizeOf(CanonicalParameter);
-                    ParameterInfo.Add(new(Parameter, NativeType, ObjectType, Kind, EnumValues, null,
+                    ParameterInfo.Add(new(Parameter, NativeType, ObjectType, Kind, [.. EnumValues], null,
                         CanonicalParameter.kind, TypeSize, LongDoubleFormat(NativeType, TypeSize, Triple, Flags)));
                 }
                 if (bInstance)
@@ -853,9 +646,9 @@ namespace AgentEngine.ReflectionCodeGen
                 {
                     int Index = ParameterInfo.FindIndex(Parameter => Parameter.Name == ParameterName);
                     if (Index < 0)
-                        return Error<List<FCommand>>($"{Origin}: CLI default refers to unknown parameter '{ParameterName}'");
+                        return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"CLI default refers to unknown parameter '{ParameterName}'");
                     if (!ValidDefault(ParameterInfo[Index], Default))
-                        return Error<List<FCommand>>($"{Origin}: invalid CLI default for parameter '{ParameterName}'");
+                        return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"invalid CLI default for parameter '{ParameterName}'");
                     ParameterInfo[Index] = ParameterInfo[Index] with { DefaultValue = Default };
                 }
                 string Result = Canonical(clang.getCursorResultType(Function));
@@ -887,22 +680,35 @@ namespace AgentEngine.ReflectionCodeGen
                     if (ResultKind == FValueKind.Object)
                     {
                         CXCursor? EnumDeclaration = Declarations.Values.FirstOrDefault(Cursor => Cursor.Kind == CXCursor_EnumDecl &&
-                            GetQualifiedName(Cursor, Origin) == ResultValue);
+                            GetQualifiedName(Cursor, Origin, Diagnostics) == ResultValue);
                         if (EnumDeclaration is { } Declaration)
                             ClassifyValue(clang.getCursorType(Declaration), Origin, out ResultKind, out ResultEnumValues);
                     }
                     if (ResultKind == FValueKind.Object)
-                        return Error<List<FCommand>>($"{Origin}: unsupported return value type {ResultValue}");
+                        return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"unsupported return value type {ResultValue}");
                 }
 
                 Commands.Add(new(Category, Name, Qualified,
-                    GetDocumentation(Encoding.UTF8.GetString(Source, 0, (int)Start)), Parameters.ToArray(),
-                    Origin, bReturnsVoid, Objects.ToArray(), NativeParameters.ToArray(), Result,
-                    ParameterInfo.ToArray(), new FResult(ResultValue, ResultKind, ResultEnumValues, bReturnsVoid),
+                    DocCommentParser.Parse(Encoding.UTF8.GetString(Source, 0, (int)Start)), [.. Parameters],
+                    Origin, bReturnsVoid, [.. Objects], [.. NativeParameters], Result,
+                    [.. ParameterInfo], new FResult(ResultValue, ResultKind, [.. ResultEnumValues], bReturnsVoid),
                     HelperName, OwnerType, bInstance, PointerType));
+                }
+                catch (DiagnosticAbort)
+                {
+                    continue;
+                }
             }
-            var TypeScript = ScanTypeScript(Markers, Declarations, Variables, FunctionTargets,
-                ParsedOptions, Source, Expansions, Types, Unit);
+            FSTypeScriptModule? TypeScript;
+            try
+            {
+                TypeScript = ScanTypeScript(Markers, Declarations, Variables, FunctionTargets,
+                    ParsedOptions, Source, Expansions, Types, Unit, Diagnostics);
+            }
+            catch (DiagnosticAbort)
+            {
+                return null;
+            }
             if (TypeScript == null)
             {
                 return null;

@@ -18,16 +18,13 @@ find_program(DOTNET_EXECUTABLE dotnet REQUIRED)
 set(AGENT_TOOL_RUNNER "${DOTNET_EXECUTABLE}" PARENT_SCOPE)
 set(tool_dir "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
 set(tool "${tool_dir}/out/AgentHeaderTool.dll")
+file(GLOB_RECURSE codegen_sources CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/../ReflectionCodeGen/*.cs")
 add_custom_command(OUTPUT "${tool}"
     COMMAND "${DOTNET_EXECUTABLE}" build "${CMAKE_CURRENT_SOURCE_DIR}/AgentHeaderTool.csproj"
             --artifacts-path "${tool_dir}/artifacts" --output "${tool_dir}/out" --configuration Release
     DEPENDS AgentHeaderTool.csproj Program.cs
-            ../ReflectionCodeGen/Scanner.cs
-            ../ReflectionCodeGen/Types.cs
-            ../ReflectionCodeGen/Generator.cs
-            ../ReflectionCodeGen/TypeScriptModels.cs
-            ../ReflectionCodeGen/TypeScriptScanner.cs
-            ../ReflectionCodeGen/TypeScriptGenerator.cs
+            ../ReflectionCodeGen/ReflectionCodeGen.csproj ${codegen_sources}
     VERBATIM)
 add_custom_target(AgentHeaderTool DEPENDS "${tool}")
 set(AGENT_HEADER_TOOL "${tool}" PARENT_SCOPE)

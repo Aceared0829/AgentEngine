@@ -125,6 +125,17 @@ namespace AgentEngine::Interop::Detail
     }
     inline bool IsUndefined(napi_env Env, napi_value Value) { return KindOf(Env, Value) == napi_undefined; }
     inline bool IsNull(napi_env Env, napi_value Value) { return KindOf(Env, Value) == napi_null; }
+
+    /** 返回 NUL 结尾的键；调用方传入字面量或 std::string 时走无分配快路径。 */
+    inline const char* NulString(std::string_view Name, std::string& Storage)
+    {
+        if (Name.empty())
+            return "";
+        if (Name.data()[Name.size()] == '\0')
+            return Name.data();
+        Storage.assign(Name);
+        return Storage.c_str();
+    }
     bool HasOwn(napi_env Env, napi_value Object, std::string_view Name);
     napi_value GetProperty(napi_env Env, napi_value Object, std::string_view Name);
     void SetProperty(napi_env Env, napi_value Object, std::string_view Name, napi_value Value);

@@ -137,23 +137,29 @@ namespace AgentEngine::Interop::Detail
 
     bool HasOwn(napi_env Env, napi_value Object, std::string_view Name)
     {
+        std::string Storage;
+        const char* Key = NulString(Name, Storage);
         bool Result = false;
-        Check(napi_has_named_property(Env, Object, std::string(Name).c_str(), &Result),
+        Check(napi_has_named_property(Env, Object, Key, &Result),
               "napi_has_named_property");
         return Result;
     }
 
     napi_value GetProperty(napi_env Env, napi_value Object, std::string_view Name)
     {
+        std::string Storage;
+        const char* Key = NulString(Name, Storage);
         napi_value Result;
-        Check(napi_get_named_property(Env, Object, std::string(Name).c_str(), &Result),
+        Check(napi_get_named_property(Env, Object, Key, &Result),
               "napi_get_named_property");
         return Result;
     }
 
     void SetProperty(napi_env Env, napi_value Object, std::string_view Name, napi_value Value)
     {
-        Check(napi_set_named_property(Env, Object, std::string(Name).c_str(), Value),
+        std::string Storage;
+        const char* Key = NulString(Name, Storage);
+        Check(napi_set_named_property(Env, Object, Key, Value),
               "napi_set_named_property");
     }
 

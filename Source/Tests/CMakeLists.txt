@@ -37,6 +37,22 @@ if(TARGET AgentCLI)
 endif()
 
 if(TARGET AgentHeaderTool)
+    find_program(AGENT_DOTNET_EXECUTABLE dotnet)
+    if(AGENT_DOTNET_EXECUTABLE)
+        add_test(NAME AgentEngine.CodeGenTests
+            COMMAND "${AGENT_DOTNET_EXECUTABLE}" test
+                "${PROJECT_SOURCE_DIR}/Programs/ReflectionCodeGen.Tests/ReflectionCodeGen.Tests.csproj"
+                --configuration Release --nologo
+                --artifacts-path "${CMAKE_BINARY_DIR}/CodeGenTests")
+    endif()
+    add_test(NAME AgentEngine.GeneratorScenarios COMMAND "${CMAKE_COMMAND}"
+        "-DDOTNET=${AGENT_TOOL_RUNNER}" "-DTOOL=${AGENT_HEADER_TOOL}"
+        "-DRESOURCE=${AGENT_CLANG_RESOURCE_DIR}" "-DINCLUDE=${PROJECT_BINARY_DIR}/Source/Runtime/include"
+        "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/GeneratorScenarios/$<CONFIG>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/Build/GeneratorScenarios.cmake")
+endif()
+
+if(TARGET AgentHeaderTool)
     add_executable(AgentTypeTests Reflection/TypesTest.cpp Reflection/Types.h)
     target_link_libraries(AgentTypeTests PRIVATE AgentEngine::AgentEngine)
     agent_enable_reflection(AgentTypeTests BODY_HEADERS Reflection/Types.h)

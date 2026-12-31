@@ -48,7 +48,20 @@ public:
 
 ### 插入点与诊断
 
-生成器把每处 `AGENT_GENERATED_BODY()` 与同一头文件中对应的类型绑定，以头文件标识和宏行号区分插入点。缺少生成头的 `#include`、生成头不是最后一个包含、缺少或重复插入点、输出路径冲突和无法解析的声明都会报告源码位置。具体生成顺序见下文。
+生成器把每处 `AGENT_GENERATED_BODY()` 与同一头文件中对应的类型绑定，以头文件标识和宏行号区分插入点。缺少生成头的 `#include`、生成头不是最后一个包含、缺少或重复插入点、输出路径冲突和无法解析的声明都会报告源码位置。诊断统一输出为 `file:line:col: severity [AHTxxxx]: message`（无文件位置的工具参数错误使用 `AgentHeaderTool: ...`），码段 `AHT1xxx` 归解析/前端、`AHT2xxx` 归反射/CLI、`AHT3xxx` 归 TypeScript；一次扫描收集全部独立错误，任一 Error 都会阻止发布产物。具体生成顺序见下文。
+
+## 生成器流水线
+
+`Programs/ReflectionCodeGen` 按所有权拆分：
+
+- `Diagnostics/`：`DiagnosticBag`、严重级别、稳定码和源码位置；扫描、校验、发射只记录诊断，不直接写 `Console`。
+- `Frontend/`：`DocCommentParser`、`MacroAttributeParser` 与 `CppHeaderScanner`（libclang 声明、类型事实和源码位置）；不承担 TS/CLI 业务校验。
+- `Model/`：反射、CLI、TS 的只读 IR，`FModule` 根模型，`TypeScriptModuleResolver` 纯变换，以及为后续 Delegate/Async 预留的节点。
+- `Validation/`：不依赖 libclang 的 `ReflectionValidator`、`CliValidator`、`TypeScriptValidator`，遍历全部节点并收集错误。
+- `Emission/`：`CppBodyEmitter`、`CppReflectionEmitter`、`CliEmitter`、`TsDeclarationEmitter`、`TsBootstrapEmitter`、`TsAdapterEmitter`；只读模型，不修改输入。
+- `Pipeline/`：`GenerationPipeline` 并行扫描入口头（每个请求独立 `CXIndex`/翻译单元），按输入下标归并命令、类型、TS 模型、依赖和诊断，再校验和发射；归并顺序固定，因此输出不依赖调度。
+
+`AgentHeaderTool` 的 `--timing` 把扫描、归并、校验、发射、发布和总耗时写到 stderr，并可按输入顺序输出每个入口头的扫描耗时；不写 stdout，也不改变生成产物。`Programs/ReflectionCodeGen.Tests` 使用 MSTest 覆盖宏解析、注释提取、诊断码、多错误收集、语义校验、发射和流水线归并，不加载 libclang。`Scripts/ci.sh` 与 `debug`/`release`/`asan` 预设默认开启 `AGENT_ENABLE_WARNINGS=ON`。
 
 ## 构建扫描与生成
 
@@ -170,8 +183,17 @@ ctest --preset debug -R '^AgentEngine\.TypeScript' --output-on-failure
 - Debug 和 Release 使用独立产物，条件编译导出互不串扰。
 - 修改间接头文件会触发重新生成，并移除不再有效的声明。
 - 作为子目录嵌入时，`AGENT_ENABLE_SANITIZERS=ON` 和 `AGENT_ENABLE_WARNINGS=ON` 不会给宿主目标添加选项，宿主可以正常链接运行。
+- 生成器集成场景重复运行多入口头，六类产物逐字节一致；同一头文件中的 3 个独立坏标记一次运行报告全部 `AHTxxxx` 诊断；`--timing` 写 stderr 且不破坏 scan-only 的 stdout JSON。
+- `Programs/ReflectionCodeGen.Tests` 覆盖宏解析、注释提取、诊断码/排序、三个 validator、六类发射器、TS 模型解析和流水线归并，不依赖 libclang。
 
-可单独运行该验收场景：
+可单独运行新增场景：
+
+```sh
+ctest --preset debug -R '^AgentEngine\.(CodeGenTests|GeneratorScenarios)$' --output-on-failure
+dotnet test Programs/ReflectionCodeGen.Tests/ReflectionCodeGen.Tests.csproj -c Release --nologo
+```
+
+可单独运行既有构建验收场景：
 
 ```sh
 ctest --preset debug -R '^AgentEngine\.BuildScenarios$' --output-on-failure

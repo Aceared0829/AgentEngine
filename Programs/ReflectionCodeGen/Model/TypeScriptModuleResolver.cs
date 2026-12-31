@@ -1,0 +1,88 @@
+using System.Collections.Immutable;
+namespace AgentEngine.ReflectionCodeGen
+{
+    /// <summary>TS 模型的纯变换：解析命名空间相对引用和只读视图名；不生成 C++ 文本。</summary>
+    internal static class TypeScriptModuleResolver
+    {
+        private static string CombinePath(string Prefix, string Name) => Prefix.Length == 0 ? Name : Prefix + "." + Name;
+
+        public static FSTypeScriptModule Resolve(FSTypeScriptModule Data)
+        {
+            string NamespaceOf(string Path)
+            {
+                int Dot = Path.LastIndexOf('.');
+                return Dot < 0 ? "" : Path[..Dot];
+            }
+            FSType Resolve(FSType Type, string CurrentNamespace)
+            {
+                var Resolved = Type;
+                if (Type.Element != null)
+                    Resolved = Resolved with { Element = Resolve(Type.Element, CurrentNamespace) };
+                if (Type.Key != null)
+                    Resolved = Resolved with { Key = Resolve(Type.Key, CurrentNamespace) };
+                if (Type.Value != null)
+                    Resolved = Resolved with { Value = Resolve(Type.Value, CurrentNamespace) };
+                string Array(string Element) =>
+                    (Element.Contains(" | ", StringComparison.Ordinal) ? "(" + Element + ")" : Element) + "[]";
+                switch (Type.Kind)
+                {
+                    case FTSTypeKind.Optional:
+                        return Resolved with { TSType = Resolved.Element!.TSType + " | undefined" };
+                    case FTSTypeKind.Sequence:
+                    case FTSTypeKind.FixedArray:
+                        return Resolved with { TSType = Array(Resolved.Element!.TSType) };
+                    case FTSTypeKind.Map:
+                        return Resolved with { TSType = $"Map<{Resolved.Key!.TSType}, {Resolved.Value!.TSType}>" };
+                    case FTSTypeKind.Set:
+                        return Resolved with { TSType = $"Set<{Resolved.Element!.TSType}>" };
+                }
+                if (Type.NativeName == null)
+                    return Resolved;
+                var Export = Data.Types.FirstOrDefault(Candidate => Candidate.NativeName == Type.NativeName);
+                if (Export == null)
+                    return Resolved;
+                string ExportPath = Export.TSPath;
+                if (Type.Kind == FTSTypeKind.Class && Type.ReadOnly && !Type.UniquePtr)
+                {
+                    int Dot = ExportPath.LastIndexOf('.');
+                    string Name = Export.Name;
+                    ExportPath = CombinePath(NamespaceOf(ExportPath), "ReadOnly" + Name);
+                }
+                if (CurrentNamespace.Length > 0 && ExportPath.StartsWith(CurrentNamespace + ".", StringComparison.Ordinal))
+                    ExportPath = ExportPath[(CurrentNamespace.Length + 1)..];
+                return Resolved with { TSType = ExportPath + (Type.IsPointer ? " | null" : "") };
+            }
+            ImmutableArray<FSTSParameter> Parameters(IReadOnlyList<FSTSParameter> Items, string CurrentNamespace) => Items
+                .Select(Parameter => Parameter with { Type = Resolve(Parameter.Type, CurrentNamespace) }).ToImmutableArray();
+            var Types = Data.Types.Select(Type =>
+            {
+                string CurrentNamespace = NamespaceOf(Type.TSPath);
+                return Type with
+                {
+                    Properties = Type.Properties.Select(Property =>
+                        Property with { Type = Resolve(Property.Type, CurrentNamespace) }).ToImmutableArray(),
+                    Methods = Type.Methods.Select(Method => Method with
+                    {
+                        ReturnType = Resolve(Method.ReturnType, CurrentNamespace),
+                        Parameters = Parameters(Method.Parameters, CurrentNamespace)
+                    }).ToImmutableArray(),
+                    Constructors = Type.Constructors.Select(Constructor =>
+                        Constructor with { Parameters = Parameters(Constructor.Parameters, CurrentNamespace) }).ToImmutableArray()
+                };
+            }).ToImmutableArray();
+            var Functions = Data.Functions.Select(Function =>
+            {
+                string CurrentNamespace = NamespaceOf(Function.TSPath);
+                return Function with
+                {
+                    ReturnType = Resolve(Function.ReturnType, CurrentNamespace),
+                    Parameters = Parameters(Function.Parameters, CurrentNamespace)
+                };
+            }).ToImmutableArray();
+            var StaticValues = Data.StaticValues.Select(Value =>
+                Value with { Type = Resolve(Value.Type, NamespaceOf(Value.TSPath)) }).ToImmutableArray();
+            return Data with { Types = Types, Functions = Functions, StaticValues = StaticValues };
+        }
+
+    }
+}

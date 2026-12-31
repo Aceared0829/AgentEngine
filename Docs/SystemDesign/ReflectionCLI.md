@@ -83,7 +83,7 @@ public:
 
 ## 生成后的注册与发布
 
-1. **生成目标级注册单元。** `AgentHeaderTool` 为同一目标生成反射记录、CLI 描述和相应的调用适配函数。目标的 `.reflection.generated.cpp` 提供类型注册入口 `RegisterAssetToolsTypes(TypeRegistry&)`，有命令时另生成 `RegisterAssetToolsCLI(CommandRegistry&)`。生成器在可见的输入范围内检查重复命令键、重复选项、保留选项和不支持的签名。
+1. **生成目标级注册单元。** `AgentHeaderTool` 为同一目标生成反射记录、CLI 描述和相应的调用适配函数。目标的 `.reflection.generated.cpp` 提供类型注册入口 `RegisterAssetToolsTypes(TypeRegistry&)`，有命令时另生成 `RegisterAssetToolsCLI(CommandRegistry&)`。生成器在可见的输入范围内检查重复命令键、重复选项、保留选项和不支持的签名；这些规则由 `CliValidator` 在纯内存 IR 上判断，单次扫描报告全部独立错误，诊断格式为 `file:line:col: error [AHT2xxx]: ...`。没有对象参数的生成 CLI 回调不命名未使用的 `Context` 形参，避免 `-Wunused-parameter`。
 2. **宿主显式汇总。** 宿主在 CLI 开始接受请求前，直接调用所启用模块的注册入口，收集到宿主自己的注册表中。静态库由这条显式符号引用拉入链接。注册时机有明确的宿主入口，无需依赖静态对象初始化顺序。
 3. **整批校验并发布。** 生成的 CLI 注册入口先构造 `std::vector<AgentEngine::Command>`，再调用一次 `CommandRegistry::Add(std::span<const Command>)`。该重载把已有表和本批条目放入待发布表，检查批内及跨目标重复键；全部通过后才替换查询表。任一冲突都会返回带两个来源的错误，注册表保持不变，不会留下只注册了一部分的命令。
 4. **运行时使用同一份表。** 初始化结束后查询表保持只读。按键建立索引用于查找，列举视图按分类、命令名稳定排序。列举、帮助和调用均访问已发布的同一份表。当前没有运行中增删模块或刷新表的接口。

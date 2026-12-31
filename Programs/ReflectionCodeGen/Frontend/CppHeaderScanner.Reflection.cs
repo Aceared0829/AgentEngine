@@ -4,24 +4,7 @@ using static ClangSharp.Interop.CXChildVisitResult;
 
 namespace AgentEngine.ReflectionCodeGen
 {
-    /// <summary>展示签名保留源码拼写，重载绑定另存编译器解析出的完整成员指针类型。</summary>
-    internal sealed record FMethod(string Name, string Type, string? PointerType, bool bStatic, int Defaults, string[] DefaultValues, int Arity, string Description);
-
-    /// <summary>构造函数没有成员指针，按参数类型生成具体类型的工厂。</summary>
-    internal sealed record FConstructor(string Signature, List<string> Parameters, int Defaults, string[] DefaultValues);
-
-    /// <summary>只保留托管数据，翻译单元释放后生成器仍可使用这些描述。</summary>
-    internal sealed record FReflectedType(
-        string Name,
-        string Kind,
-        uint BodyLine,
-        string[] Bases,
-        List<(string Name, string Type, bool bReadOnly, string Description)> Properties,
-        List<FMethod> Methods,
-        List<FConstructor> Constructors,
-        List<(string Name, string Value)> Values);
-
-    internal static partial class Scanner
+    internal static partial class CppHeaderScanner
     {
         /// <summary>将宏与紧随其后的声明按 UTF-8 字节偏移匹配，避免中文注释导致位置偏移。</summary>
         private static uint GetDeclarationOffset(CXCursor Marker, byte[] Source,
@@ -176,7 +159,8 @@ namespace AgentEngine.ReflectionCodeGen
 
         /// <summary>枚举收集所有枚举项，类和结构体仅收集显式标记的成员。</summary>
         private static unsafe FReflectedType? ReadType(CXCursor NativeType, string Macro, List<CXCursor> Markers,
-                                            byte[] Source, string Origin, bool bHasHeader, Dictionary<uint, uint> Expansions)
+                                            byte[] Source, string Origin, bool bHasHeader, Dictionary<uint, uint> Expansions,
+                                            DiagnosticBag Diagnostics)
         {
             var Kind = (Macro, NativeType.Kind) switch
             {
@@ -187,10 +171,10 @@ namespace AgentEngine.ReflectionCodeGen
             };
             if (Kind == null)
             {
-                return Error<FReflectedType>($"{Origin}: incompatible {Macro} declaration");
+                return ErrorReflection<FReflectedType>(Diagnostics, Origin, $"incompatible {Macro} declaration");
             }
 
-            var Name = GetQualifiedName(NativeType, Origin);
+            var Name = GetQualifiedName(NativeType, Origin, Diagnostics);
             if (Name == null)
             {
                 return null;
@@ -198,7 +182,7 @@ namespace AgentEngine.ReflectionCodeGen
 
             if (clang.isCursorDefinition(NativeType) == 0)
             {
-                return Error<FReflectedType>($"{Origin}: expected a definition for {Name}");
+                return ErrorReflection<FReflectedType>(Diagnostics, Origin, $"expected a definition for {Name}");
             }
 
             var Members = new List<CXCursor>();
@@ -233,6 +217,8 @@ namespace AgentEngine.ReflectionCodeGen
             uint Begin = GetOffset(NativeType.Extent.Start), End = GetOffset(NativeType.Extent.End);
             foreach (var Marker in Markers.Where(Member => GetOffset(Member.Location) > Begin && GetOffset(Member.Location) < End))
             {
+                try
+                {
                 if (Members.Any(Member => Member.Kind is CXCursor_ClassDecl or CXCursor_StructDecl or CXCursor_EnumDecl &&
                     GetOffset(Marker.Location) >= GetOffset(Member.Extent.Start) &&
                     GetOffset(Marker.Location) < GetOffset(Member.Extent.End)))
@@ -244,7 +230,7 @@ namespace AgentEngine.ReflectionCodeGen
                 {
                     if (BodyLine != 0 || !bHasHeader)
                     {
-                        return Error<FReflectedType>($"{Origin}: duplicate body or missing BODY_HEADERS entry");
+                        return ErrorReflection<FReflectedType>(Diagnostics, Origin, $"duplicate body or missing BODY_HEADERS entry");
                     }
 
                     BodyLine = GetLine(Marker);
@@ -260,10 +246,10 @@ namespace AgentEngine.ReflectionCodeGen
                     clang.getCXXAccessSpecifier(Target) is CX_CXXAccessSpecifier.CX_CXXPrivate or CX_CXXAccessSpecifier.CX_CXXProtected &&
                     BodyLine == 0)
                 {
-                    return Error<FReflectedType>($"{Origin}: non-public member at line {GetLine(Marker)} requires AGENT_GENERATED_BODY() before members");
+                    return ErrorReflection<FReflectedType>(Diagnostics, Origin, $"non-public member at line {GetLine(Marker)} requires AGENT_GENERATED_BODY() before members");
                 }
 
-                string Description = GetDocumentation(System.Text.Encoding.UTF8.GetString(Source, 0, (int)GetOffset(Marker.Location)));
+                string Description = DocCommentParser.Parse(System.Text.Encoding.UTF8.GetString(Source, 0, (int)GetOffset(Marker.Location)));
                 if (Annotation == "AGENT_PROPERTY" && Target.Kind is CXCursor_FieldDecl or CXCursor_VarDecl)
                 {
                     // ReadOnly 是宿主对脚本和运行时反射的写入限制，原生 const 由 C++ 模板检查。
@@ -273,9 +259,10 @@ namespace AgentEngine.ReflectionCodeGen
                     bool bReadOnly = System.Text.RegularExpressions.Regex.IsMatch(Options, @"\bReadOnly\b");
                     string Content = Options[(Options.IndexOf('(') + 1)..^1].Trim();
                     string MemberOrigin = HeaderPath(Marker);
-                    var TSOptions = ParseAnnotationOptions("AGENT_PROPERTY", Content, MemberOrigin);
+                    var TSOptions = MacroAttributeParser.Parse("AGENT_PROPERTY", Content, Diagnostics,
+                        SourceLocation.FromOrigin(MemberOrigin));
                     if (TSOptions == null)
-                        return null;
+                        continue;
                     Fields.Add((GetSpelling(Target.Spelling), GetSpelling(clang.getCursorType(Target).Spelling), bReadOnly, Description));
                 }
                 else if (Annotation == "AGENT_CONSTRUCTOR" && Target.Kind == CXCursor_Constructor)
@@ -291,9 +278,9 @@ namespace AgentEngine.ReflectionCodeGen
                     var ValuesForCall = bMultiple ? LiteralDefaults(Target, Defaults, Source) : [];
                     if (ValuesForCall == null)
                     {
-                        return Error<FReflectedType>($"{Origin}: overloaded constructor requires literal defaults");
+                        return ErrorReflection<FReflectedType>(Diagnostics, Origin, $"overloaded constructor requires literal defaults");
                     }
-                    Constructors.Add(new FConstructor(GetSpelling(Target.DisplayName), Parameters, Defaults, ValuesForCall));
+                    Constructors.Add(new FConstructor(GetSpelling(Target.DisplayName), [.. Parameters], Defaults, [.. ValuesForCall]));
                 }
                 else if (Annotation == "AGENT_FUNCTION" && Target.Kind == CXCursor_CXXMethod)
                 {
@@ -305,31 +292,36 @@ namespace AgentEngine.ReflectionCodeGen
                         GetSpelling(Member.Spelling) == MethodName) > 1;
                     if (clang.Type_getCXXRefQualifier(clang.getCursorType(Target)) == CXRefQualifierKind.CXRefQualifier_RValue)
                     {
-                        return Error<FReflectedType>($"{Origin}: rvalue-qualified method {MethodName} requires ownership transfer");
+                        return ErrorReflection<FReflectedType>(Diagnostics, Origin, $"rvalue-qualified method {MethodName} requires ownership transfer");
                     }
                     if (GetSpelling(clang.getCursorType(Target).Spelling).Contains("volatile", StringComparison.Ordinal))
                     {
-                        return Error<FReflectedType>($"{Origin}: volatile-qualified method {MethodName} is not supported");
+                        return ErrorReflection<FReflectedType>(Diagnostics, Origin, $"volatile-qualified method {MethodName} is not supported");
                     }
                     var ValuesForCall = bOverloaded ? LiteralDefaults(Target, Defaults, Source) : [];
                     if (ValuesForCall == null)
                     {
-                        return Error<FReflectedType>($"{Origin}: overloaded method {MethodName} requires literal defaults");
+                        return ErrorReflection<FReflectedType>(Diagnostics, Origin, $"overloaded method {MethodName} requires literal defaults");
                     }
                     Methods.Add(new FMethod(MethodName, GetSpelling(clang.getCursorType(Target).Spelling),
-                        bOverloaded ? GetMethodPointerType(Target, Name) : null, bStatic, Defaults, ValuesForCall, clang.Cursor_getNumArguments(Target), Description));
+                        bOverloaded ? GetMethodPointerType(Target, Name) : null, bStatic, Defaults, [.. ValuesForCall], clang.Cursor_getNumArguments(Target), Description));
                 }
                 else
                 {
-                    return Error<FReflectedType>($"{Origin}: misplaced {Annotation} at line {GetLine(Marker)}");
+                    return ErrorReflection<FReflectedType>(Diagnostics, Origin, $"misplaced {Annotation} at line {GetLine(Marker)}");
+                }
+                }
+                catch (DiagnosticAbort)
+                {
+                    continue;
                 }
             }
             if (Bases.Length > 0 && BodyLine == 0)
             {
-                return Error<FReflectedType>($"{Origin}: derived type needs AGENT_GENERATED_BODY()");
+                return ErrorReflection<FReflectedType>(Diagnostics, Origin, $"derived type needs AGENT_GENERATED_BODY()");
             }
 
-            return new(Name, Kind, BodyLine, Bases, Fields, Methods, Constructors, Values);
+            return new(Name, Kind, BodyLine, [.. Bases], [.. Fields], [.. Methods], [.. Constructors], [.. Values], Origin);
         }
     }
 }

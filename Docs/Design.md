@@ -14,7 +14,8 @@ C++ 运行时、示例和测试放在 `Source/`，C# 工具和生成模块统一
 AgentEngine/
 ├── Programs/
 │   ├── AgentHeaderTool/         # C# 工具入口和工程文件
-│   └── ReflectionCodeGen/       # C# 扫描与生成模块
+│   ├── ReflectionCodeGen/       # 生成器：Diagnostics/Frontend/Model/Validation/Emission/Pipeline
+│   └── ReflectionCodeGen.Tests/ # 生成器纯 C# 单元测试
 └── Source/
     ├── Runtime/
     │   ├── Core/Version/
@@ -30,7 +31,7 @@ AgentEngine/
 
 `Core/Version/` 集中管理 AgentEngine 内核的版本查询。根 `CMakeLists.txt` 中的项目版本是唯一来源，采用 `major.minor.patch` 三段数字格式。`GetVersion()` 返回版本文本，`GetVersionInfo()` 返回可按主版本、次版本、修订版本顺序比较的数值结构。
 
-`Programs/ReflectionCodeGen` 和 `Programs/AgentHeaderTool` 属于构建环节。生成工具读取宿主声明，产物随宿主编译并接入运行时。发布的宿主程序只需携带运行时及所需的生成产物。`Runtime/` 无需依赖源码扫描工具或独立程序。`Source/Programs/AgentCLI` 预留给可选的独立命令入口，宿主也可以把 CLI 接到自己的程序里。
+`Programs/ReflectionCodeGen` 和 `Programs/AgentHeaderTool` 属于构建环节。生成器按 `Diagnostics`（统一诊断和 `AHT1xxx`/`AHT2xxx`/`AHT3xxx` 稳定码）、`Frontend`（注释/宏解析与 libclang 扫描）、`Model`（只读 IR，预留 Delegate/Async 节点）、`Validation`（不依赖 libclang 的纯内存校验）和 `Emission`（各类产物发射）分层；`GenerationPipeline` 按入口头并行扫描并按输入序归并，保证输出确定。`AgentHeaderTool` 支持 `--timing` 输出阶段耗时。生成工具读取宿主声明，产物随宿主编译并接入运行时。发布的宿主程序只需携带运行时及所需的生成产物。`Runtime/` 无需依赖源码扫描工具或独立程序。`Source/Programs/AgentCLI` 预留给可选的独立命令入口，宿主也可以把 CLI 接到自己的程序里。
 
 `Source/Runtime/CMakeLists.txt` 统一构建 `AgentEngine::AgentEngine` 静态库，模块源码放在各自目录中；N-API 的内部实现位于 `Runtime/Interop/NAPI/`，公共头仍位于 `Runtime/Interop/`。`CMake/Reflection.cmake` 管理构建时的代码生成。`Programs/AgentHeaderTool/` 提供 C# 工具入口，扫描和生成逻辑位于 `Programs/ReflectionCodeGen/`。CLI 示例命令集中在 `Source/Programs/AgentCLI/Commands/`，测试位于 `Source/Tests/`。
 
@@ -88,3 +89,5 @@ TypeScript 与 CLI 共享反射元数据，并各自转换输入和输出。以 
 
 - 跨线程从 C++ 进入脚本的调度与错误传递。
 - 其他 JavaScript 宿主，以及接口或委托专用宏。
+
+Stage 1（选项 E）已实现生成器流水线、统一诊断、C# 单测、并发扫描/`--timing`、警告门槛和 N-API 热路径优化；D1 委托、D2 调度/异步、D3 后端抽象与 QuickJS-NG 按阶段推进，尚未实现。

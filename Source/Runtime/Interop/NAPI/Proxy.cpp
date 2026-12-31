@@ -93,25 +93,27 @@ namespace AgentEngine::Interop::Detail
     }
 
     napi_value GetNamedPropertySafe(napi_env Env, napi_value Object, std::string_view Name,
-                                    std::string_view Context)
+                                    std::string_view Context, std::string_view Detail = {})
     {
-        std::string Key(Name);
+        std::string Storage;
+        const char* Key = NulString(Name, Storage);
         napi_value Result = nullptr;
-        napi_status Status = napi_get_named_property(Env, Object, Key.c_str(), &Result);
+        napi_status Status = napi_get_named_property(Env, Object, Key, &Result);
         if (Status == napi_pending_exception)
             ThrowPendingException(Env, Context);
         if (Status != napi_ok || !Result)
+        {
+            std::string Description(Context);
+            if (!Detail.empty())
+            {
+                Description += " '";
+                Description.append(Detail);
+                Description += "'";
+            }
             throw Error("COMMAND_FAILED",
-                        std::string(Context) + ": failed to read property '" + Key + "'");
+                        Description + ": failed to read property '" + std::string(Name) + "'");
+        }
         return Result;
-    }
-
-    const Method* FindExportMethod(const TypeExport& Export, std::string_view Name)
-    {
-        for (const auto& Entry : Export.Methods)
-            if (Entry.Name == Name)
-                return &Entry;
-        return nullptr;
     }
 
     struct ProxyContext
@@ -121,6 +123,8 @@ namespace AgentEngine::Interop::Detail
         std::shared_ptr<Runtime> Owner;
         const TypeExport* Export = nullptr;
         std::thread::id Thread{};
+        napi_ref BasePrototypeRef = nullptr;
+        std::unordered_map<std::string_view, const Method*> Methods;
     };
 
     void CheckProxyThread(const ProxyContext& Context)
@@ -168,23 +172,22 @@ namespace AgentEngine::Interop::Detail
         CheckProxyThread(Context);
         napi_env Env = Context.Env;
         napi_ref WeakObject = Context.WeakObject;
-        std::shared_ptr<Runtime> Owner = Context.Owner;
-        const TypeExport* Export = Context.Export;
         napi_value Object = ProxyObject(Env, WeakObject);
-        const std::string Key(Name);
-        napi_value Current = GetNamedPropertySafe(Env, Object, Name, "reading override '" + Key + "'");
+        napi_value Current = GetNamedPropertySafe(Env, Object, Name, "reading override", Name);
         napi_valuetype Kind = napi_undefined;
         if (napi_typeof(Env, Current, &Kind) != napi_ok)
-            throw Error("COMMAND_FAILED", "Failed to inspect TypeScript override '" + Key + "'");
+            throw Error("COMMAND_FAILED", "Failed to inspect TypeScript override '" + std::string(Name) + "'");
         if (Kind != napi_function)
             return false;
-        napi_value Prototype = BasePrototype(Env, *Owner, *Export);
+        napi_value Prototype = nullptr;
+        Check(napi_get_reference_value(Env, Context.BasePrototypeRef, &Prototype),
+              "napi_get_reference_value base prototype");
         napi_value Base =
-            GetNamedPropertySafe(Env, Prototype, Name, "reading base method '" + Key + "'");
+            GetNamedPropertySafe(Env, Prototype, Name, "reading base method", Name);
         bool bSame = false;
         napi_status Status = napi_strict_equals(Env, Current, Base, &bSame);
         if (Status != napi_ok)
-            throw Error("COMMAND_FAILED", "Failed to compare TypeScript override '" + Key + "'");
+            throw Error("COMMAND_FAILED", "Failed to compare TypeScript override '" + std::string(Name) + "'");
         return !bSame;
     }
 
@@ -196,38 +199,45 @@ namespace AgentEngine::Interop::Detail
         napi_env Env = Context.Env;
         napi_ref WeakObject = Context.WeakObject;
         std::shared_ptr<Runtime> Owner = Context.Owner;
-        const TypeExport* Export = Context.Export;
         if (bInvoked)
             *bInvoked = false;
         napi_value Object = ProxyObject(Env, WeakObject);
-        const std::string Key(Name);
         napi_value Function =
-            GetNamedPropertySafe(Env, Object, Name, "reading override '" + Key + "'");
+            GetNamedPropertySafe(Env, Object, Name, "reading override", Name);
         napi_valuetype Kind = napi_undefined;
         if (napi_typeof(Env, Function, &Kind) != napi_ok)
-            throw Error("COMMAND_FAILED", "Failed to inspect TypeScript override '" + Key + "'");
+            throw Error("COMMAND_FAILED", "Failed to inspect TypeScript override '" + std::string(Name) + "'");
         if (Kind != napi_function)
             return {};
-        napi_value Prototype = BasePrototype(Env, *Owner, *Export);
+        napi_value Prototype = nullptr;
+        Check(napi_get_reference_value(Env, Context.BasePrototypeRef, &Prototype),
+              "napi_get_reference_value base prototype");
         napi_value Base =
-            GetNamedPropertySafe(Env, Prototype, Name, "reading base method '" + Key + "'");
+            GetNamedPropertySafe(Env, Prototype, Name, "reading base method", Name);
         bool bSame = false;
         napi_status CompareStatus = napi_strict_equals(Env, Function, Base, &bSame);
         if (CompareStatus != napi_ok)
-            throw Error("COMMAND_FAILED", "Failed to compare TypeScript override '" + Key + "'");
+            throw Error("COMMAND_FAILED", "Failed to compare TypeScript override '" + std::string(Name) + "'");
         if (bSame)
             return {};
         if (bInvoked)
             *bInvoked = true;
-        const Method* Entry = FindExportMethod(*Export, Name);
+        auto MethodIt = Context.Methods.find(Name);
+        const Method* Entry = MethodIt == Context.Methods.end() ? nullptr : MethodIt->second;
         if (!Entry)
-            throw Error("INTERNAL_ERROR", "Unknown TypeScript override method '" + Key + "'");
-        std::vector<napi_value> Values;
-        Values.reserve(Args.size());
+            throw Error("INTERNAL_ERROR", "Unknown TypeScript override method '" + std::string(Name) + "'");
+        std::array<napi_value, 8> Inline{};
+        std::vector<napi_value> Extra;
+        napi_value* Values = Inline.data();
+        if (Args.size() > Inline.size())
+        {
+            Extra.resize(Args.size());
+            Values = Extra.data();
+        }
         try
         {
-            for (const auto& Arg : Args)
-                Values.push_back(ToJS(Env, *Owner, Arg));
+            for (std::size_t Index = 0; Index < Args.size(); ++Index)
+                Values[Index] = ToJS(Env, *Owner, Args[Index]);
         }
         catch (...)
         {
@@ -236,19 +246,19 @@ namespace AgentEngine::Interop::Detail
         }
         napi_value Result = nullptr;
         napi_status Status =
-            napi_call_function(Env, Object, Function, Values.size(), Values.data(), &Result);
+            napi_call_function(Env, Object, Function, Args.size(), Values, &Result);
         if (Status == napi_pending_exception)
-            ThrowPendingException(Env, "invoking TypeScript override '" + Key + "'");
+            ThrowPendingException(Env, "invoking TypeScript override '" + std::string(Name) + "'");
         if (Status != napi_ok)
             throw Error("COMMAND_FAILED",
-                        "Failed to invoke TypeScript override '" + Key + "' (napi_status " +
+                        "Failed to invoke TypeScript override '" + std::string(Name) + "' (napi_status " +
                             std::to_string(static_cast<int>(Status)) + ")");
         if (Entry->ReturnType == typeid(void))
             return {};
         try
         {
             return ToNativeWithContext(Env, *Owner, Result, Entry->ReturnType,
-                                       "result of TypeScript override '" + Key + "'");
+                                       "result of TypeScript override '" + std::string(Name) + "'");
         }
         catch (...)
         {
@@ -267,6 +277,11 @@ namespace AgentEngine::Interop::Detail
             napi_delete_reference(Context->Env, Context->WeakObject);
             Context->WeakObject = nullptr;
         }
+        if (Context->BasePrototypeRef)
+        {
+            napi_delete_reference(Context->Env, Context->BasePrototypeRef);
+            Context->BasePrototypeRef = nullptr;
+        }
         delete Context;
     }
 
@@ -275,7 +290,22 @@ namespace AgentEngine::Interop::Detail
     {
         napi_ref Weak = nullptr;
         Check(napi_create_reference(Env, Object, 0, &Weak), "napi_create_reference proxy");
-        auto* Context = new ProxyContext{Env, Weak, Owner, Export, std::this_thread::get_id()};
+        napi_ref BasePrototypeRef = nullptr;
+        try
+        {
+            napi_value Prototype = BasePrototype(Env, *Owner, *Export);
+            Check(napi_create_reference(Env, Prototype, 1, &BasePrototypeRef),
+                  "napi_create_reference base prototype");
+        }
+        catch (...)
+        {
+            if (Weak)
+                napi_delete_reference(Env, Weak);
+            throw;
+        }
+        auto* Context = new ProxyContext{Env, Weak, Owner, Export, std::this_thread::get_id(), BasePrototypeRef, {}};
+        for (const auto& Method : Export->Methods)
+            Context->Methods.emplace(Method.Name, &Method);
         ProxyCallbacks Callbacks{&ProxyInvoke, &ProxyHasOverride, &DestroyProxyContext};
         try
         {
