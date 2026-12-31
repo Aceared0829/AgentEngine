@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Prepare build environment
+        uses: ./.github/actions/prepare
+
+      - name: Run Debug and Release checks
+        shell: bash
+        run: Scripts/ci.sh
+
+  asan-ubsan:
+    name: ASan and UBSan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Prepare build environment
+        uses: ./.github/actions/prepare
+
+      - name: Configure ASan preset
+        shell: bash
+        run: >-
+          cmake --preset asan
+          -DAGENT_NODE_INCLUDE_DIR="$AGENT_NODE_INCLUDE_DIR"
+          -DAGENT_TSC_EXECUTABLE="$AGENT_TSC_EXECUTABLE"
+
+      - name: Build ASan preset
+        shell: bash
+        run: cmake --build --preset asan
+
+      - name: Test ASan preset
+        shell: bash
+        run: ctest --preset asan --output-on-failure

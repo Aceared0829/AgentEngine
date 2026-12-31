@@ -1,0 +1,89 @@
+name: Prepare AgentEngine CI environment
+description: Install LLVM 23 and prepare Node headers and TypeScript
+
+inputs:
+  node-version:
+    description: Node.js version
+    required: false
+    default: '24'
+  typescript-version:
+    description: TypeScript version
+    required: false
+    default: '5.9.3'
+
+runs:
+  using: composite
+  steps:
+    - name: Set up .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: '10.0.x'
+
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Resolve Node version
+      id: node-version
+      shell: bash
+      run: echo "version=$(node -v)" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Node headers and TypeScript
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/agentengine-deps
+        key: agentengine-deps-${{ runner.os }}-${{ steps.node-version.outputs.version }}-typescript-${{ inputs.typescript-version }}
+
+    - name: Install build dependencies and LLVM 23
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          ca-certificates curl gnupg lsb-release software-properties-common \
+          cmake ninja-build
+        curl -fsSL https://apt.llvm.org/llvm.sh -o /tmp/llvm.sh
+        chmod +x /tmp/llvm.sh
+        sudo /tmp/llvm.sh 23
+        sudo apt-get install -y --no-install-recommends libclang-23-dev libclang-rt-23-dev
+        clang_lib=/usr/lib/x86_64-linux-gnu/libclang-23.so.23
+        if [ ! -e "$clang_lib" ]; then
+          echo "Missing $clang_lib" >&2
+          exit 1
+        fi
+        sudo ln -sf "$clang_lib" /usr/lib/x86_64-linux-gnu/libclang.so
+        sudo ln -sf "$clang_lib" /usr/lib/x86_64-linux-gnu/libclang.so.1
+        sudo ln -sf "$clang_lib" /usr/lib/x86_64-linux-gnu/libclang.so.23
+        sudo ldconfig
+        sudo ln -sf /usr/bin/clang-23 /usr/local/bin/clang
+        sudo ln -sf /usr/bin/clang++-23 /usr/local/bin/clang++
+        clang --version
+        clang++ --version
+        clang -print-resource-dir
+        ldconfig -p | grep -E 'libclang(-23)?\.so'
+
+    - name: Prepare Node headers and TypeScript
+      shell: bash
+      run: |
+        set -euo pipefail
+        deps="$RUNNER_TEMP/agentengine-deps"
+        node_version="$(node -v)"
+        node_version="${node_version#v}"
+        headers_dir="$deps/node-headers"
+        headers_archive="$deps/node-v${node_version}-headers.tar.gz"
+        if [ ! -f "$headers_dir/include/node/node_api.h" ]; then
+          mkdir -p "$headers_dir"
+          curl -fsSL "https://nodejs.org/dist/v${node_version}/node-v${node_version}-headers.tar.gz" -o "$headers_archive"
+          tar -xzf "$headers_archive" -C "$headers_dir" --strip-components=1
+        fi
+        tsc="$deps/typescript/node_modules/typescript/lib/tsc.js"
+        if [ ! -f "$tsc" ]; then
+          mkdir -p "$deps/typescript"
+          npm install --prefix "$deps/typescript" --no-save --no-package-lock typescript@${{ inputs.typescript-version }}
+        fi
+        test -f "$headers_dir/include/node/node_api.h"
+        test -f "$tsc"
+        echo "AGENT_NODE_INCLUDE_DIR=$headers_dir/include/node" >> "$GITHUB_ENV"
+        echo "AGENT_TSC_EXECUTABLE=$tsc" >> "$GITHUB_ENV"
+        node "$tsc" --version

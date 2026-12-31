@@ -1,0 +1,359 @@
+#include "Internal.h"
+
+#include <algorithm>
+#include <limits>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace AgentEngine::Interop::Detail
+{
+    [[noreturn]] void DisposedError(napi_env Env)
+    {
+        ThrowJsError(Env, "DISPOSED_OBJECT", "Disposed class object", "DisposedError");
+        throw JsErrorPending{};
+    }
+
+    void FinalizeObject(napi_env, void* Data, void*)
+    {
+        auto* Record = static_cast<ObjectRecord*>(Data);
+        if (Record->IdentityReference)
+        {
+            auto It = Record->Owner->Identity.find(Record->Key);
+            if (It != Record->Owner->Identity.end() && It->second == Record->IdentityReference)
+            {
+                napi_delete_reference(Record->Owner->Env, Record->IdentityReference);
+                Record->Owner->Identity.erase(It);
+            }
+        }
+        // 先释放代理持有对象，再释放共享的 ProxyState，确保弱引用/上下文在最后销毁。
+        Record->Owned.reset();
+        Record->Proxy.reset();
+        delete Record;
+    }
+
+    napi_value WrapObject(napi_env Env, Runtime& Runtime, const NativeObject& Native)
+    {
+        const auto* Info = RequireType(Runtime, Native.Type);
+        if (Info->Kind != TypeKind::Class)
+            throw std::runtime_error("NativeObject does not refer to a class");
+        const IdentityKey Key{Native.Pointer, Native.Type, Native.ReadOnly};
+        if (auto It = Runtime.Identity.find(Key); It != Runtime.Identity.end())
+        {
+            napi_value Existing = nullptr;
+            Check(napi_get_reference_value(Env, It->second, &Existing), "napi_get_reference_value");
+            ObjectRecord* ExistingRecord = nullptr;
+            bool bUsable = false;
+            if (!IsNull(Env, Existing) && !IsUndefined(Env, Existing) &&
+                KindOf(Env, Existing) == napi_object &&
+                napi_unwrap(Env, Existing, reinterpret_cast<void**>(&ExistingRecord)) == napi_ok &&
+                ExistingRecord && !ExistingRecord->Disposed)
+                bUsable = true;
+            if (bUsable)
+            {
+                if (Native.Owned)
+                {
+                    if (ExistingRecord->Owned)
+                    {
+                        if (ExistingRecord->Owned != Native.Owned)
+                            throw std::runtime_error(
+                                "Conflicting native ownership for existing object wrapper");
+                    }
+                    else
+                        ExistingRecord->Owned = Native.Owned;
+                }
+                return Existing;
+            }
+            if (ExistingRecord)
+                ExistingRecord->IdentityReference = nullptr;
+            napi_delete_reference(Env, It->second);
+            Runtime.Identity.erase(It);
+        }
+
+        NativeObject Stored = Native;
+        Stored.Owned.reset();
+        Stored.Lifetime.reset();
+        auto Owned = Native.Owned;
+        napi_value Object;
+        Check(napi_create_object(Env, &Object), "napi_create_object");
+        auto* Record = new ObjectRecord{Runtime.shared_from_this(), Stored, std::move(Owned), Key};
+        Check(napi_wrap(Env, Object, Record, FinalizeObject, nullptr, nullptr), "napi_wrap");
+        Check(napi_create_reference(Env, Object, 0, &Record->IdentityReference),
+              "napi_create_reference");
+        Runtime.Identity.emplace(Key, Record->IdentityReference);
+
+        auto Constructor = Runtime.Constructors.find(Info->Name);
+        napi_value Prototype = Undefined(Env);
+        if (Constructor != Runtime.Constructors.end())
+        {
+            napi_value Function = nullptr;
+            Check(napi_get_reference_value(Env, Constructor->second, &Function),
+                  "napi_get_reference_value constructor");
+            if (!IsNull(Env, Function) && !IsUndefined(Env, Function))
+                Prototype = GetProperty(Env, Function, "prototype");
+        }
+        if (!IsUndefined(Env, Prototype))
+            SetProperty(Env, Object, "__proto__", Prototype);
+        return Object;
+    }
+
+    ObjectRecord& GetObject(napi_env Env, napi_value Object)
+    {
+        ObjectRecord* Record = nullptr;
+        Check(napi_unwrap(Env, Object, reinterpret_cast<void**>(&Record)), "napi_unwrap");
+        if (!Record)
+            throw std::runtime_error("Invalid class wrapper");
+        if (Record->Disposed || !Record->Native.Pointer)
+            DisposedError(Env);
+        return *Record;
+    }
+
+    bool IsIntegralType(std::type_index Type)
+    {
+#define AGENT_INTEGRAL_TYPE(T) if (Type == typeid(T)) return true;
+        AGENT_INTEGRAL_TYPE(char)
+        AGENT_INTEGRAL_TYPE(signed char)
+        AGENT_INTEGRAL_TYPE(unsigned char)
+        AGENT_INTEGRAL_TYPE(wchar_t)
+        AGENT_INTEGRAL_TYPE(char16_t)
+        AGENT_INTEGRAL_TYPE(char32_t)
+        AGENT_INTEGRAL_TYPE(char8_t)
+        AGENT_INTEGRAL_TYPE(short)
+        AGENT_INTEGRAL_TYPE(unsigned short)
+        AGENT_INTEGRAL_TYPE(int)
+        AGENT_INTEGRAL_TYPE(unsigned int)
+        AGENT_INTEGRAL_TYPE(long)
+        AGENT_INTEGRAL_TYPE(unsigned long)
+        AGENT_INTEGRAL_TYPE(long long)
+        AGENT_INTEGRAL_TYPE(unsigned long long)
+#undef AGENT_INTEGRAL_TYPE
+        return false;
+    }
+
+    std::size_t ConversionScore(napi_env Env, napi_value Value, std::type_index Type)
+    {
+        if (KindOf(Env, Value) == napi_number && !IsIntegralType(Type))
+            return 1; // 整数 number 优先匹配 integral，而不是 floating。
+        return 0;
+    }
+
+    napi_value ConstructCallback(napi_env Env, napi_callback_info Info)
+    {
+        return CallbackResult(Env, Info, [&]() -> napi_value {
+            napi_value Target = nullptr;
+            Check(napi_get_new_target(Env, Info, &Target), "napi_get_new_target");
+            if (IsUndefined(Env, Target))
+                throw std::runtime_error("Class constructors must be called with new");
+            CallbackArgs CallArgs;
+            ReadCallbackArgs(Env, Info, CallArgs);
+            ExternalData& Data = *CallArgs.Data;
+            auto Runtime = Data.Owner;
+            if (!Data.TypeEntry)
+                throw std::runtime_error("Missing constructor type description");
+            const auto& Export = *Data.TypeEntry;
+            const auto* Native = Data.NativeType ? Data.NativeType : RequireType(*Runtime, Export.NativeType);
+            const auto Constructor = Runtime->Constructors.find(Native->Name);
+            if (Constructor == Runtime->Constructors.end())
+                throw std::runtime_error("Missing registered class constructor");
+            napi_value Expected = nullptr;
+            Check(napi_get_reference_value(Env, Constructor->second, &Expected),
+                  "napi_get_reference_value new target");
+            bool bSame = false;
+            Check(napi_strict_equals(Env, Target, Expected, &bSame), "napi_strict_equals new target");
+            const bool bScriptProxy = !bSame;
+            if (bScriptProxy && !Export.Subclassable)
+                throw Error("INVALID_VALUE",
+                            "Type '" + Export.Name + "' is not subclassable from TypeScript");
+            std::size_t Count = CallArgs.Count;
+            napi_value* Values = CallArgs.Values;
+            const std::size_t OriginalCount = Count;
+            const auto IsConstructorPublic = [&](const AgentEngine::ConstructorInfo& Constructor)
+            {
+                if (Export.ConstructorPublic.empty())
+                    return true;
+                const auto It = std::ranges::find(Export.ConstructorSignatures, Constructor.Signature);
+                return It != Export.ConstructorSignatures.end() &&
+                       Export.ConstructorPublic[static_cast<std::size_t>(
+                           It - Export.ConstructorSignatures.begin())];
+            };
+            std::size_t MinimumRequired = std::numeric_limits<std::size_t>::max();
+            for (const auto& Constructor : Native->Constructors)
+            {
+                if (!bScriptProxy && !IsConstructorPublic(Constructor))
+                    continue;
+                if (OriginalCount >= Constructor.RequiredArguments &&
+                    OriginalCount <= Constructor.ParameterTypes.size())
+                    MinimumRequired = std::min(MinimumRequired, Constructor.RequiredArguments);
+            }
+            if (MinimumRequired != std::numeric_limits<std::size_t>::max())
+                while (Count > MinimumRequired && IsUndefined(Env, Values[Count - 1]))
+                    --Count;
+
+            struct Candidate
+            {
+                const AgentEngine::ConstructorInfo* Info;
+                ConvertedArguments Args;
+                std::size_t Score;
+            };
+            std::vector<Candidate> Candidates;
+            std::string LastError;
+            for (const auto& Constructor : Native->Constructors)
+            {
+                if (!bScriptProxy && !IsConstructorPublic(Constructor))
+                    continue;
+                if (Count < Constructor.RequiredArguments || Count > Constructor.ParameterTypes.size())
+                    continue;
+                try
+                {
+                    std::span<const std::string> Names;
+                    if (Export.ConstructorParameterNames.size() == Export.ConstructorSignatures.size())
+                    {
+                        const auto It = std::ranges::find(Export.ConstructorSignatures, Constructor.Signature);
+                        if (It != Export.ConstructorSignatures.end())
+                            Names = Export.ConstructorParameterNames[static_cast<std::size_t>(
+                                It - Export.ConstructorSignatures.begin())];
+                    }
+                    auto Args = ConvertArguments(Env, *Runtime, Constructor.ParameterTypes, Count,
+                                                 Values, Names);
+                    std::size_t Score = 0;
+                    for (std::size_t I = 0; I < Count; ++I)
+                        Score += ConversionScore(Env, Values[I], Constructor.ParameterTypes[I]);
+                    Candidates.push_back({&Constructor, std::move(Args), Score});
+                }
+                catch (const JsErrorPending&)
+                {
+                    throw;
+                }
+                catch (const Error& ConversionError)
+                {
+                    if (ConversionError.Code != "INVALID_VALUE")
+                        throw;
+                    LastError = ConversionError.what();
+                }
+            }
+            if (Candidates.empty())
+                throw Error("INVALID_VALUE", LastError.empty() ? "No matching native constructor" : LastError);
+            const auto BestScore = std::ranges::min_element(Candidates, {}, &Candidate::Score)->Score;
+            std::vector<const Candidate*> Best;
+            for (const auto& Candidate : Candidates)
+                if (Candidate.Score == BestScore)
+                    Best.push_back(&Candidate);
+            if (Best.size() != 1)
+                throw Error("AMBIGUOUS_OVERLOAD", "Ambiguous native constructor for '" + Export.Name + "'");
+            const auto& Selected = *Best.front();
+            bool bListed = true;
+            const bool bPublic = IsConstructorPublic(*Selected.Info);
+            if (!Export.ConstructorPublic.empty())
+            {
+                const auto It =
+                    std::ranges::find(Export.ConstructorSignatures, Selected.Info->Signature);
+                bListed = It != Export.ConstructorSignatures.end();
+            }
+            if (bScriptProxy)
+            {
+                if (!bListed)
+                    throw Error("INVALID_VALUE",
+                                "Constructor of '" + Export.Name + "' is not exposed to TypeScript");
+                if (!Export.CreateProxy)
+                    throw std::runtime_error("Subclassable class '" + Export.Name +
+                                             "' has no proxy factory");
+                napi_value This = CallArgs.This;
+                auto State = MakeProxyState(Env, Runtime, &Export, This);
+                for (const auto& Method : Export.Methods)
+                {
+                    if (!Method.PureVirtual)
+                        continue;
+                    if (!State->HasOverride(Method.Name))
+                        throw Error("INVALID_VALUE",
+                                    "TypeScript subclass of '" + Export.Name +
+                                        "' does not implement pure virtual method '" + Method.Name + "'");
+                }
+                CreationResult Created = Export.CreateProxy(Runtime->Types, Selected.Args.View(),
+                                                            Selected.Info->Signature, State);
+                if (!Created)
+                    throw Error("CONSTRUCTION_FAILED", ReflectionMessage(Created.error()));
+                auto Owned = std::make_shared<DynamicObject>(std::move(*Created));
+                NativeObject Handle = Export.Handle(*Owned);
+                if (!Handle.Pointer || Handle.Type != Native->NativeType)
+                    throw std::runtime_error("Proxy factory returned an invalid native object handle");
+                NativeObject Stored = Handle;
+                Stored.Owned.reset();
+                auto* Record = new ObjectRecord{Runtime->shared_from_this(), Stored, std::move(Owned),
+                                               {Stored.Pointer, Stored.Type, Stored.ReadOnly}};
+                Record->ScriptProxy = true;
+                Record->Proxy = State;
+                Check(napi_wrap(Env, This, Record, FinalizeObject, nullptr, nullptr),
+                      "napi_wrap constructed proxy");
+                Check(napi_create_reference(Env, This, 0, &Record->IdentityReference),
+                      "napi_create_reference constructed proxy");
+                Runtime->Identity.emplace(Record->Key, Record->IdentityReference);
+                return This;
+            }
+            if (!bPublic)
+                throw Error("INVALID_VALUE",
+                            "Constructor of '" + Export.Name +
+                                "' is protected or not accessible from TypeScript");
+            CreationResult Created = std::unexpected(ReflectionError::NotConstructible);
+            if (Export.CreateObject)
+                Created = Export.CreateObject(Runtime->Types, Selected.Args.View(), Selected.Info->Signature);
+            else
+                Created = Runtime->Types.Types().Create(Native->Name, Selected.Args.View(),
+                                                       Selected.Info->Signature);
+            if (!Created)
+                throw Error("CONSTRUCTION_FAILED", ReflectionMessage(Created.error()));
+            auto Owned = std::make_shared<DynamicObject>(std::move(*Created));
+            NativeObject Handle = Export.Handle(*Owned);
+            if (!Handle.Pointer || Handle.Type != Native->NativeType)
+                throw std::runtime_error("Constructor returned an invalid native object handle");
+            NativeObject Stored = Handle;
+            Stored.Owned.reset();
+            napi_value This = GetThis(Env, Info);
+            auto* Record = new ObjectRecord{Runtime->shared_from_this(), Stored, std::move(Owned),
+                                           {Stored.Pointer, Stored.Type, Stored.ReadOnly}};
+            Check(napi_wrap(Env, This, Record, FinalizeObject, nullptr, nullptr), "napi_wrap constructed");
+            Check(napi_create_reference(Env, This, 0, &Record->IdentityReference),
+                  "napi_create_reference constructed");
+            Runtime->Identity.emplace(Record->Key, Record->IdentityReference);
+            return This;
+        });
+    }
+
+    napi_value DisposeCallback(napi_env Env, napi_callback_info Info)
+    {
+        return CallbackResult(Env, Info, [&]() -> napi_value {
+            std::size_t Count = 0;
+            Check(napi_get_cb_info(Env, Info, &Count, nullptr, nullptr, nullptr), "napi_get_cb_info");
+            if (Count)
+                throw std::runtime_error("dispose() takes no arguments");
+            napi_value This = GetThis(Env, Info);
+            ObjectRecord* Record = nullptr;
+            Check(napi_unwrap(Env, This, reinterpret_cast<void**>(&Record)), "napi_unwrap");
+            if (!Record)
+                throw std::runtime_error("Invalid class wrapper");
+            if (Record->Disposed)
+                return Undefined(Env);
+            if (Record->ScriptProxy && Record->Proxy && Record->Proxy->ActiveDepth() > 0)
+                throw Error("INVALID_VALUE",
+                            "Cannot dispose a TypeScript subclass object during an override call");
+            if (Record->IdentityReference)
+            {
+                auto It = Record->Owner->Identity.find(Record->Key);
+                if (It != Record->Owner->Identity.end() &&
+                    It->second == Record->IdentityReference)
+                {
+                    napi_delete_reference(Env, Record->IdentityReference);
+                    Record->Owner->Identity.erase(It);
+                }
+                Record->IdentityReference = nullptr;
+            }
+            Record->Owned.reset();
+            Record->Proxy.reset();
+            Record->Native.Pointer = nullptr;
+            Record->Disposed = true;
+            return Undefined(Env);
+        });
+    }
+}

@@ -10,6 +10,18 @@ agent_add_typescript_module(AgentTsAddon
     EXPORT_DIR "${CMAKE_CURRENT_BINARY_DIR}/ts"
     GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/Generated/Reflection/AgentTsFixture/$<CONFIG>/ts")
 
+set(AGENT_TS_TEST_ENV)
+if(AGENT_ENABLE_SANITIZERS)
+    if(NOT DEFINED AGENT_ASAN_RUNTIME OR AGENT_ASAN_RUNTIME STREQUAL "")
+        agent_detect_asan_runtime(AGENT_ASAN_RUNTIME)
+    endif()
+    message(STATUS "ASan runtime for Node tests: ${AGENT_ASAN_RUNTIME}")
+    set(AGENT_TS_TEST_ENV
+        "LD_PRELOAD=${AGENT_ASAN_RUNTIME}"
+        "ASAN_OPTIONS=detect_leaks=0"
+        "UBSAN_OPTIONS=${AGENT_UBSAN_OPTIONS}")
+endif()
+
 add_test(NAME AgentEngine.TypeScriptScan
     COMMAND "${CMAKE_COMMAND}"
         "-DDOTNET=${AGENT_TOOL_RUNNER}" "-DTOOL=${AGENT_HEADER_TOOL}"
@@ -19,16 +31,19 @@ add_test(NAME AgentEngine.TypeScriptScan
 
 add_test(NAME AgentEngine.TypeScript
     COMMAND "${CMAKE_COMMAND}" -E env
+        ${AGENT_TS_TEST_ENV}
         "AGENT_TS_MODULE_DIR=${CMAKE_CURRENT_BINARY_DIR}/ts"
         "${AGENT_NODE_EXECUTABLE}" --test "${CMAKE_CURRENT_SOURCE_DIR}/test.mjs")
 
 add_test(NAME AgentEngine.TypeScriptGC
     COMMAND "${CMAKE_COMMAND}" -E env
+        ${AGENT_TS_TEST_ENV}
         "AGENT_TS_MODULE_DIR=${CMAKE_CURRENT_BINARY_DIR}/ts"
         "${AGENT_NODE_EXECUTABLE}" --expose-gc --test "${CMAKE_CURRENT_SOURCE_DIR}/test-gc.mjs")
 
 add_test(NAME AgentEngine.TypeScriptWorkers
     COMMAND "${CMAKE_COMMAND}" -E env
+        ${AGENT_TS_TEST_ENV}
         "AGENT_TS_MODULE_DIR=${CMAKE_CURRENT_BINARY_DIR}/ts"
         "${AGENT_NODE_EXECUTABLE}" --test "${CMAKE_CURRENT_SOURCE_DIR}/test-workers.mjs")
 

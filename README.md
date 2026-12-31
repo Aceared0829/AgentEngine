@@ -20,6 +20,16 @@ Scripts/ci.sh
 
 脚本要求 `cmake`、`ninja`、`dotnet` 和 `clang` 已位于 `PATH`。
 
+需要 ASan + UBSan 时使用继承 Debug 的 `asan` 预设：
+
+```sh
+cmake --preset asan -DAGENT_NODE_INCLUDE_DIR=/path/to/node/include/node -DAGENT_TSC_EXECUTABLE=/path/to/typescript/lib/tsc.js
+cmake --build --preset asan
+ctest --preset asan --output-on-failure
+```
+
+`AGENT_ENABLE_SANITIZERS=ON` 仅用于顶层独立构建，附加 `-fsanitize=address,undefined -fno-omit-frame-pointer`；Clang 还使用共享 ASan 运行时。作为子目录嵌入时会忽略该开关，不会给宿主目标添加 sanitizer 或警告选项。Node 测试通过 `LD_PRELOAD` 加载动态 ASan 运行库并设置 `ASAN_OPTIONS=detect_leaks=0`，纯 C++ 测试保留默认 LSan 检查，并以 `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1` 运行。需要额外警告时可在顶层配置时传入 `-DAGENT_ENABLE_WARNINGS=ON`，为仓库目标启用 `-Wall -Wextra`。
+
 Clang 23.1.7 的干净构建已验证。启用 Node 头文件时 Debug/Release 共 17 项测试通过，其中包含 5 项 TypeScript 验收（扫描、Node、GC、worker 和 NodeNext 声明）；提供 TypeScript 编译器入口时运行 NodeNext 声明检查。未启用 Node 头文件时运行原有 12 项。这不是无警告构建声明。
 
 ## 集成

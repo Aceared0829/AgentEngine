@@ -1,0 +1,345 @@
+#include "Internal.h"
+
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace AgentEngine::Interop::Detail
+{
+    void Check(napi_status Status, std::string_view Operation)
+    {
+        if (Status != napi_ok)
+            throw std::runtime_error(std::string(Operation) + " failed (napi_status " +
+                                     std::to_string(static_cast<int>(Status)) + ")");
+    }
+
+    Runtime::Runtime(Registry Source) : Types(std::move(Source))
+    {
+        Types.Resolve();
+        for (const auto& Export : Types.TypeExports())
+        {
+            if (const auto* Native = Types.Find(Export.NativeName))
+                NativeTypes.emplace(Export.NativeType, Native);
+            TypeExports.emplace(Export.NativeType, &Export);
+        }
+        auto Overridden = [&](std::type_index Type)
+        {
+            return Types.FindDescriptor(Type) || Types.FindNative(Type);
+        };
+        FastScalars = !(Overridden(typeid(bool)) || Overridden(typeid(int)) ||
+                        Overridden(typeid(unsigned int)) || Overridden(typeid(long)) ||
+                        Overridden(typeid(unsigned long)) || Overridden(typeid(long long)) ||
+                        Overridden(typeid(unsigned long long)) || Overridden(typeid(float)) ||
+                        Overridden(typeid(double)) || Overridden(typeid(long double)) ||
+                        Overridden(typeid(std::string)));
+    }
+    Runtime::~Runtime()
+    {
+        for (auto& [Key, Reference] : Identity)
+            if (Reference)
+                napi_delete_reference(Env, Reference);
+        for (auto& [Name, Reference] : Constructors)
+            if (Reference)
+                napi_delete_reference(Env, Reference);
+    }
+
+    void FinalizeExternal(napi_env, void* Data, void*)
+    {
+        delete static_cast<ExternalData*>(Data);
+    }
+
+    void FinalizeModule(napi_env, void* Data, void*)
+    {
+        delete static_cast<ModuleData*>(Data);
+    }
+
+    ExternalData* MakeData(const std::shared_ptr<Runtime>& Runtime,
+                           const Function* Function, const TypeExport* Type,
+                           const Method* Method, const Property* Property,
+                           const StaticValue* StaticValue)
+    {
+        return new ExternalData{Runtime, Function, Type, Method, Property, StaticValue};
+    }
+
+    void OwnCallbackData(napi_env Env, napi_value Object, ExternalData* Data)
+    {
+        Check(napi_wrap(Env, Object, Data, FinalizeExternal, nullptr, nullptr),
+              "napi_wrap callback data");
+    }
+
+    ExternalData& GetCallbackData(napi_env Env, napi_callback_info Info)
+    {
+        void* Data = nullptr;
+        Check(napi_get_cb_info(Env, Info, nullptr, nullptr, nullptr, &Data), "napi_get_cb_info data");
+        if (!Data)
+            throw std::runtime_error("Invalid N-API callback data");
+        return *static_cast<ExternalData*>(Data);
+    }
+
+    void ReadCallbackArgs(napi_env Env, napi_callback_info Info, CallbackArgs& Args)
+    {
+        std::size_t Count = Args.Inline.size();
+        void* Data = nullptr;
+        napi_value This = nullptr;
+        Check(napi_get_cb_info(Env, Info, &Count, Args.Inline.data(), &This, &Data),
+              "napi_get_cb_info");
+        if (!Data)
+            throw std::runtime_error("Invalid N-API callback data");
+        Args.Data = static_cast<ExternalData*>(Data);
+        Args.This = This;
+        if (Count > Args.Inline.size())
+        {
+            Args.Extra.resize(Count);
+            std::size_t Actual = Count;
+            Check(napi_get_cb_info(Env, Info, &Actual, Args.Extra.data(), &This, &Data),
+                  "napi_get_cb_info arguments");
+            Args.Values = Args.Extra.data();
+            Args.Count = Actual;
+        }
+        else
+        {
+            Args.Values = Args.Inline.data();
+            Args.Count = Count;
+        }
+    }
+
+    napi_value GetThis(napi_env Env, napi_callback_info Info)
+    {
+        napi_value This = nullptr;
+        Check(napi_get_cb_info(Env, Info, nullptr, nullptr, &This, nullptr), "napi_get_cb_info this");
+        return This;
+    }
+
+    napi_value Undefined(napi_env Env)
+    {
+        napi_value Result;
+        Check(napi_get_undefined(Env, &Result), "napi_get_undefined");
+        return Result;
+    }
+
+    napi_value Null(napi_env Env)
+    {
+        napi_value Result;
+        Check(napi_get_null(Env, &Result), "napi_get_null");
+        return Result;
+    }
+
+    napi_value String(napi_env Env, std::string_view Value)
+    {
+        napi_value Result;
+        Check(napi_create_string_utf8(Env, Value.data(), Value.size(), &Result),
+              "napi_create_string_utf8");
+        return Result;
+    }
+
+    bool HasOwn(napi_env Env, napi_value Object, std::string_view Name)
+    {
+        bool Result = false;
+        Check(napi_has_named_property(Env, Object, std::string(Name).c_str(), &Result),
+              "napi_has_named_property");
+        return Result;
+    }
+
+    napi_value GetProperty(napi_env Env, napi_value Object, std::string_view Name)
+    {
+        napi_value Result;
+        Check(napi_get_named_property(Env, Object, std::string(Name).c_str(), &Result),
+              "napi_get_named_property");
+        return Result;
+    }
+
+    void SetProperty(napi_env Env, napi_value Object, std::string_view Name, napi_value Value)
+    {
+        Check(napi_set_named_property(Env, Object, std::string(Name).c_str(), Value),
+              "napi_set_named_property");
+    }
+
+    void ThrowJsError(napi_env Env, std::string_view Code, std::string_view Message,
+                      std::string_view Name, bool bTypeError)
+    {
+        try
+        {
+            napi_value Error;
+            napi_value MessageValue = String(Env, Message);
+            Check(bTypeError ? napi_create_type_error(Env, nullptr, MessageValue, &Error)
+                             : napi_create_error(Env, nullptr, MessageValue, &Error),
+                  bTypeError ? "napi_create_type_error" : "napi_create_error");
+            SetProperty(Env, Error, "code", String(Env, Code));
+            SetProperty(Env, Error, "name", String(Env, Name));
+            Check(napi_throw(Env, Error), "napi_throw");
+        }
+        catch (...)
+        {
+            napi_throw_error(Env, "INTERNAL_ERROR", "Failed to construct JS error");
+        }
+    }
+
+    [[noreturn]] void TypeError(napi_env, const std::string& Message)
+    {
+        throw Error("INVALID_VALUE", Message);
+    }
+
+    std::string GetString(napi_env Env, napi_value Value)
+    {
+        std::size_t Length = 0;
+        Check(napi_get_value_string_utf8(Env, Value, nullptr, 0, &Length),
+              "napi_get_value_string_utf8");
+        std::string Result(Length + 1, '\0');
+        if (Length)
+            Check(napi_get_value_string_utf8(Env, Value, Result.data(), Result.size(), &Length),
+                  "napi_get_value_string_utf8");
+        Result.resize(Length);
+        return Result;
+    }
+
+    std::vector<std::string> OwnKeys(napi_env Env, napi_value Object)
+    {
+        napi_value Keys;
+        Check(napi_get_all_property_names(Env, Object, napi_key_own_only, napi_key_enumerable,
+                                          napi_key_keep_numbers, &Keys),
+              "napi_get_all_property_names");
+        std::uint32_t Count = 0;
+        Check(napi_get_array_length(Env, Keys, &Count), "napi_get_array_length");
+        std::vector<std::string> Result;
+        Result.reserve(Count);
+        for (std::uint32_t I = 0; I < Count; ++I)
+        {
+            napi_value Key;
+            Check(napi_get_element(Env, Keys, I, &Key), "napi_get_element");
+            if (KindOf(Env, Key) != napi_string)
+                throw std::runtime_error("Unknown symbol field in struct value");
+            Result.push_back(GetString(Env, Key));
+        }
+        return Result;
+    }
+
+    const TypeInfo* FindType(Runtime& Runtime, std::type_index Type)
+    {
+        if (const auto It = Runtime.NativeTypes.find(Type); It != Runtime.NativeTypes.end())
+            return It->second;
+        return Runtime.Types.FindNative(Type);
+    }
+
+    bool IsInstanceOf(napi_env Env, napi_value Value, std::string_view GlobalName)
+    {
+        if (KindOf(Env, Value) != napi_object)
+            return false;
+        napi_value Global;
+        Check(napi_get_global(Env, &Global), "napi_get_global");
+        napi_value Constructor = GetProperty(Env, Global, GlobalName);
+        if (KindOf(Env, Constructor) != napi_function)
+            return false;
+        bool Result = false;
+        Check(napi_instanceof(Env, Value, Constructor, &Result), "napi_instanceof");
+        return Result;
+    }
+
+    napi_value ArrayFrom(napi_env Env, napi_value Iterable)
+    {
+        napi_value Global;
+        Check(napi_get_global(Env, &Global), "napi_get_global");
+        napi_value Array = GetProperty(Env, Global, "Array");
+        napi_value From = GetProperty(Env, Array, "from");
+        napi_value Args[1] = {Iterable};
+        napi_value Result;
+        Check(napi_call_function(Env, Array, From, 1, Args, &Result), "Array.from");
+        return Result;
+    }
+
+    napi_value NewGlobalInstance(napi_env Env, std::string_view GlobalName)
+    {
+        napi_value Global;
+        Check(napi_get_global(Env, &Global), "napi_get_global");
+        napi_value Constructor = GetProperty(Env, Global, GlobalName);
+        if (KindOf(Env, Constructor) != napi_function)
+            throw std::runtime_error("Missing global constructor '" + std::string(GlobalName) + "'");
+        napi_value Args[1] = {Undefined(Env)};
+        napi_value Result;
+        Check(napi_new_instance(Env, Constructor, 0, Args, &Result), "napi_new_instance");
+        return Result;
+    }
+
+    const TypeInfo* RequireType(Runtime& Runtime, std::type_index Type)
+    {
+        const auto* Result = FindType(Runtime, Type);
+        if (!Result)
+            throw std::runtime_error("Unregistered native type in Interop conversion");
+        return Result;
+    }
+
+    const TypeExport* FindExport(Runtime& Runtime, const TypeInfo* Native)
+    {
+        if (const auto It = Runtime.TypeExports.find(Native->NativeType); It != Runtime.TypeExports.end())
+            return It->second;
+        for (const auto& Entry : Runtime.Types.TypeExports())
+            if (Entry.NativeName == Native->Name)
+                return &Entry;
+        return nullptr;
+    }
+
+    static const PropertyInfo* FindProperty(Runtime& Runtime, const TypeInfo* Type, std::string_view Name,
+                                            std::set<std::string, std::less<>>& Seen)
+    {
+        if (!Type || !Seen.insert(Type->Name).second)
+            return nullptr;
+        for (const auto& Property : Type->Properties)
+            if (Property.Name == Name)
+                return &Property;
+        for (const auto& Base : Type->Bases)
+            if (const auto* BaseType = Runtime.Types.Find(Base.Name))
+                if (const auto* Result = FindProperty(Runtime, BaseType, Name, Seen))
+                    return Result;
+        return nullptr;
+    }
+
+    const PropertyInfo* FindProperty(Runtime& Runtime, const TypeInfo* Type, std::string_view Name)
+    {
+        std::set<std::string, std::less<>> Seen;
+        return FindProperty(Runtime, Type, Name, Seen);
+    }
+
+    static const MethodInfo* FindMethod(Runtime& Runtime, const TypeInfo* Type, std::string_view Name,
+                                        std::string_view Signature, std::set<std::string, std::less<>>& Seen)
+    {
+        if (!Type || !Seen.insert(Type->Name).second)
+            return nullptr;
+        for (const auto& Method : Type->Methods)
+            if (Method.Name == Name && Method.Type == Signature)
+                return &Method;
+        for (const auto& Base : Type->Bases)
+            if (const auto* BaseType = Runtime.Types.Find(Base.Name))
+                if (const auto* Result = FindMethod(Runtime, BaseType, Name, Signature, Seen))
+                    return Result;
+        return nullptr;
+    }
+
+    const MethodInfo* FindMethod(Runtime& Runtime, const TypeInfo* Type, std::string_view Name,
+                                 std::string_view Signature)
+    {
+        std::set<std::string, std::less<>> Seen;
+        return FindMethod(Runtime, Type, Name, Signature, Seen);
+    }
+
+    const char* ReflectionMessage(ReflectionError Error)
+    {
+        switch (Error)
+        {
+            case ReflectionError::UnknownType: return "Unknown native type";
+            case ReflectionError::UnknownMember: return "Unknown native member";
+            case ReflectionError::ReadOnly: return "Object or member is read-only";
+            case ReflectionError::ArgumentCount: return "Native argument count mismatch";
+            case ReflectionError::TypeMismatch: return "Native argument type mismatch";
+            case ReflectionError::AmbiguousOverload: return "Ambiguous native overload";
+            case ReflectionError::AmbiguousMember: return "Ambiguous native member";
+            case ReflectionError::NotConstructible: return "Type is not constructible";
+            case ReflectionError::InvalidObject: return "Invalid native object";
+            case ReflectionError::AllocationFailed: return "Native allocation failed";
+            case ReflectionError::UnknownEnumName: return "Unknown enum name";
+            case ReflectionError::UnknownEnumValue: return "Unknown enum value";
+            default: return "Unsupported native reflection operation";
+        }
+    }
+}

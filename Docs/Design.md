@@ -21,6 +21,7 @@ AgentEngine/
     │   ├── Reflection/
     │   ├── CLI/
     │   └── Interop/
+    │       └── NAPI/            # N-API 内部实现模块
     ├── Programs/AgentCLI/       # C++ 示例宿主
     └── Tests/
 ```
@@ -31,7 +32,7 @@ AgentEngine/
 
 `Programs/ReflectionCodeGen` 和 `Programs/AgentHeaderTool` 属于构建环节。生成工具读取宿主声明，产物随宿主编译并接入运行时。发布的宿主程序只需携带运行时及所需的生成产物。`Runtime/` 无需依赖源码扫描工具或独立程序。`Source/Programs/AgentCLI` 预留给可选的独立命令入口，宿主也可以把 CLI 接到自己的程序里。
 
-`Source/Runtime/CMakeLists.txt` 统一构建 `AgentEngine::AgentEngine` 静态库，模块源码直接放在各自目录中。`CMake/Reflection.cmake` 管理构建时的代码生成。`Programs/AgentHeaderTool/` 提供 C# 工具入口，扫描和生成逻辑位于 `Programs/ReflectionCodeGen/`。CLI 示例命令集中在 `Source/Programs/AgentCLI/Commands/`，测试位于 `Source/Tests/`。
+`Source/Runtime/CMakeLists.txt` 统一构建 `AgentEngine::AgentEngine` 静态库，模块源码放在各自目录中；N-API 的内部实现位于 `Runtime/Interop/NAPI/`，公共头仍位于 `Runtime/Interop/`。`CMake/Reflection.cmake` 管理构建时的代码生成。`Programs/AgentHeaderTool/` 提供 C# 工具入口，扫描和生成逻辑位于 `Programs/ReflectionCodeGen/`。CLI 示例命令集中在 `Source/Programs/AgentCLI/Commands/`，测试位于 `Source/Tests/`。
 
 ## 声明式反射与 CLI 导出
 
