@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "requestedOutcome": "实现并验证 TS 继承、虚函数重写、super、纯虚检查与异常映射",
+  "goal": "实现并验证 TS 继承、虚函数重写、super、纯虚检查与异常映射",
+  "successEvidence": [],
+  "stopCondition": "Stop when success evidence is satisfied or a blocker/risk requires pause.",
+  "nonGoals": [],
+  "scope": "阶段三 TS 继承/虚函数回派；不含跨线程回派、其他 JS 宿主与接口/委托宏",
+  "changeKinds": [
+    "architecture"
+  ],
+  "riskHints": []
+}

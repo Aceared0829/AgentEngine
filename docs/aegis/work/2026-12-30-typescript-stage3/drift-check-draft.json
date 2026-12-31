@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "taskId": "2026-12-30-typescript-stage3",
+  "taskIntentRef": "docs/aegis/work/2026-12-30-typescript-stage3/task-intent-draft.json",
+  "baselineRefs": [
+    "Docs/SystemDesign/ReflectionTypeScript.md"
+  ],
+  "scopeStatus": "阶段三完成；跨线程/其他宿主未实现",
+  "compatStatus": "阶段一、二回归保持",
+  "retirementStatus": "未删除旧路径",
+  "newRiskSignals": [
+    "低严重度：错误上下文/构造参数名、复杂异常规范边界；未做多线程回派"
+  ],
+  "decision": "continue"
+}

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "taskId": "2026-12-30-typescript-stage3",
+  "lastCheckpointRef": "docs/aegis/work/2026-12-30-typescript-stage3/todo-checkpoint-draft.json",
+  "resumeInstruction": "从 next-steps 工作区读取最终 checkpoint；阶段三已验证，跨线程/其他宿主仍需单独设计",
+  "knownPartialWork": [
+    "ProxyState/NAPI 回派、代理类与扫描诊断、继承/GC/NodeNext 验收、文档同步、审查修复"
+  ],
+  "mustReadBeforeContinuing": [
+    "docs/aegis/work/2026-12-30-typescript-stage3/10-intent.md",
+    "docs/aegis/work/2026-12-30-typescript-stage3/20-checkpoint.md",
+    "docs/aegis/work/2026-12-30-typescript-stage3/todo-checkpoint-draft.json"
+  ],
+  "unsafeToAssume": [
+    "不可把阶段三完成扩展为跨线程回派或其他 JS 宿主已完成"
+  ]
+}

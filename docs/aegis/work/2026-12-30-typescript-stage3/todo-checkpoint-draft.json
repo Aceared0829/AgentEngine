@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "taskId": "2026-12-30-typescript-stage3",
+  "currentTodo": "阶段三完成",
+  "completedTodos": [
+    "ProxyState/NAPI 回派、代理类与扫描诊断、继承/GC/NodeNext 验收、文档同步、审查修复"
+  ],
+  "activeSlice": "done",
+  "evidenceRefs": [
+    "Scripts/ci.sh: Debug 16/16, Release 16/16; Node 9/9; NodeNext tsc passed"
+  ],
+  "blockedOn": null,
+  "nextStep": "提交或合并由用户决定；跨线程回派与其他宿主仍不支持",
+  "updatedAt": "2026-12-31"
+}

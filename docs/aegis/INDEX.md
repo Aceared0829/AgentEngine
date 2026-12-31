@@ -31,3 +31,16 @@ Entries are workspace records, not authoritative runtime decisions.
 | 2026-12-30 | plan | docs/aegis/plans/2026-12-30-typescript-stage2.md | TypeScript 绑定阶段二实施 |
 | 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage2/evidence-bundle-draft-stage2.json | 2026-12-30-typescript-stage2 evidence stage2 |
 | 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage2/resume-state-hint.json | 2026-12-30-typescript-stage2 resume state hint |
+| 2026-12-30 | work | docs/aegis/work/2026-12-30-typescript-stage3/10-intent.md | TypeScript 绑定阶段三实施 intent |
+| 2026-12-30 | work | docs/aegis/work/2026-12-30-typescript-stage3/20-checkpoint.md | TypeScript 绑定阶段三实施 checkpoint |
+| 2026-12-30 | work | docs/aegis/work/2026-12-30-typescript-stage3/90-evidence.md | TypeScript 绑定阶段三实施 evidence |
+| 2026-12-30 | work | docs/aegis/work/2026-12-30-typescript-stage3/99-reflection.md | TypeScript 绑定阶段三实施 reflection |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage3/task-intent-draft.json | TypeScript 绑定阶段三实施 task intent draft |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage3/baseline-read-set-hint.json | TypeScript 绑定阶段三实施 baseline read-set hint |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage3/baseline-usage-draft.json | TypeScript 绑定阶段三实施 baseline usage draft |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage3/impact-statement-draft.json | TypeScript 绑定阶段三实施 impact statement draft |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage3/todo-checkpoint-draft.json | TypeScript 绑定阶段三实施 todo checkpoint draft |
+| 2026-12-30 | artifact | docs/aegis/work/2026-12-30-typescript-stage3/drift-check-draft.json | TypeScript 绑定阶段三实施 drift check draft |
+| 2026-12-30 | plan | docs/aegis/plans/2026-12-30-typescript-stage3.md | TypeScript 绑定阶段三实施 |
+| 2026-12-31 | artifact | docs/aegis/work/2026-12-30-typescript-stage3/evidence-bundle-draft-stage3.json | 2026-12-30-typescript-stage3 evidence stage3 |
+| 2026-12-31 | artifact | docs/aegis/work/2026-12-30-typescript-stage3/resume-state-hint.json | 2026-12-30-typescript-stage3 resume state hint |
