@@ -135,13 +135,6 @@ namespace AgentEngine::Interop::Detail
         return Result;
     }
 
-    napi_valuetype KindOf(napi_env Env, napi_value Value)
-    {
-        napi_valuetype Kind;
-        Check(napi_typeof(Env, Value, &Kind), "napi_typeof");
-        return Kind;
-    }
-
     bool HasOwn(napi_env Env, napi_value Object, std::string_view Name)
     {
         bool Result = false;
@@ -287,8 +280,8 @@ namespace AgentEngine::Interop::Detail
         return nullptr;
     }
 
-    const PropertyInfo* FindProperty(Runtime& Runtime, const TypeInfo* Type, std::string_view Name,
-                                     std::set<std::string, std::less<>>& Seen)
+    static const PropertyInfo* FindProperty(Runtime& Runtime, const TypeInfo* Type, std::string_view Name,
+                                            std::set<std::string, std::less<>>& Seen)
     {
         if (!Type || !Seen.insert(Type->Name).second)
             return nullptr;
@@ -308,8 +301,8 @@ namespace AgentEngine::Interop::Detail
         return FindProperty(Runtime, Type, Name, Seen);
     }
 
-    const MethodInfo* FindMethod(Runtime& Runtime, const TypeInfo* Type, std::string_view Name,
-                                 std::string_view Signature, std::set<std::string, std::less<>>& Seen)
+    static const MethodInfo* FindMethod(Runtime& Runtime, const TypeInfo* Type, std::string_view Name,
+                                        std::string_view Signature, std::set<std::string, std::less<>>& Seen)
     {
         if (!Type || !Seen.insert(Type->Name).second)
             return nullptr;

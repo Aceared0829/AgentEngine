@@ -41,6 +41,15 @@ add_library(AgentEngineInterop STATIC EXCLUDE_FROM_ALL
 add_library(AgentEngine::Interop ALIAS AgentEngineInterop)
 target_link_libraries(AgentEngineInterop PUBLIC AgentEngine::AgentEngine)
 set_target_properties(AgentEngineInterop PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(NOT MSVC)
+    set_source_files_properties(
+        Interop/NAPI.cpp
+        Interop/NAPI/Common.cpp
+        Interop/NAPI/Convert.cpp
+        Interop/NAPI/Objects.cpp
+        Interop/NAPI/Proxy.cpp
+        PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
+endif()
 if(AGENT_NODE_INCLUDE_DIR)
     target_include_directories(AgentEngineInterop PRIVATE "${AGENT_NODE_INCLUDE_DIR}")
 endif()

@@ -12,38 +12,12 @@ agent_add_typescript_module(AgentTsAddon
 
 set(AGENT_TS_TEST_ENV)
 if(AGENT_ENABLE_SANITIZERS)
-    set(agent_asan_probe_result 1)
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-        execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -dumpmachine
-            OUTPUT_VARIABLE agent_asan_triple OUTPUT_STRIP_TRAILING_WHITESPACE
-            RESULT_VARIABLE agent_asan_probe_result)
-        string(REGEX MATCH "^[^-]+" agent_asan_arch "${agent_asan_triple}")
-        execute_process(
-            COMMAND "${CMAKE_CXX_COMPILER}" "-print-file-name=libclang_rt.asan-${agent_asan_arch}.so"
-            OUTPUT_VARIABLE agent_asan_runtime OUTPUT_STRIP_TRAILING_WHITESPACE
-            RESULT_VARIABLE agent_asan_probe_result)
-        if(NOT agent_asan_probe_result EQUAL 0 OR NOT EXISTS "${agent_asan_runtime}")
-            execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -print-resource-dir
-                OUTPUT_VARIABLE agent_clang_resource_dir OUTPUT_STRIP_TRAILING_WHITESPACE
-                RESULT_VARIABLE agent_asan_probe_result)
-            if(agent_asan_probe_result EQUAL 0)
-                set(agent_asan_runtime
-                    "${agent_clang_resource_dir}/lib/linux/libclang_rt.asan-${agent_asan_arch}.so")
-            endif()
-        endif()
-    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -print-file-name=libasan.so
-            OUTPUT_VARIABLE agent_asan_runtime OUTPUT_STRIP_TRAILING_WHITESPACE
-            RESULT_VARIABLE agent_asan_probe_result)
-    else()
-        message(FATAL_ERROR "AGENT_ENABLE_SANITIZERS requires GCC or Clang")
+    if(NOT DEFINED AGENT_ASAN_RUNTIME OR AGENT_ASAN_RUNTIME STREQUAL "")
+        agent_detect_asan_runtime(AGENT_ASAN_RUNTIME)
     endif()
-    if(NOT agent_asan_probe_result EQUAL 0 OR NOT EXISTS "${agent_asan_runtime}")
-        message(FATAL_ERROR "Unable to locate the dynamic ASan runtime for ${CMAKE_CXX_COMPILER}")
-    endif()
-    message(STATUS "ASan runtime for Node tests: ${agent_asan_runtime}")
+    message(STATUS "ASan runtime for Node tests: ${AGENT_ASAN_RUNTIME}")
     set(AGENT_TS_TEST_ENV
-        "LD_PRELOAD=${agent_asan_runtime}"
+        "LD_PRELOAD=${AGENT_ASAN_RUNTIME}"
         "ASAN_OPTIONS=detect_leaks=0"
         "UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1")
 endif()

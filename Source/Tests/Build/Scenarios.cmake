@@ -75,4 +75,13 @@ if(NOT EnabledIndex EQUAL -1)
     message(FATAL_ERROR "Indirect header change did not update generated metadata")
 endif()
 
+# 作为子目录嵌入时 sanitizer/警告开关必须被忽略，宿主可正常链接。
+set(EmbedFixture "${TEST_ROOT}/EmbedFixture")
+file(COPY "${AGENT_SOURCE_DIR}/Source/Tests/Build/EmbedFixture/." DESTINATION "${EmbedFixture}")
+run(cmake -S "${EmbedFixture}" -B "${TEST_ROOT}/embed-sanitizers" -G Ninja
+    "-DAGENT_SOURCE_DIR=${AGENT_SOURCE_DIR}"
+    -DAGENT_ENABLE_SANITIZERS=ON -DAGENT_ENABLE_WARNINGS=ON)
+run(cmake --build "${TEST_ROOT}/embed-sanitizers" --parallel 8)
+run("${TEST_ROOT}/embed-sanitizers/Consumer")
+
 message(STATUS "Reflection build scenarios passed")

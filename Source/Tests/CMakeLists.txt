@@ -1,7 +1,8 @@
 function(agent_clear_test_preload test)
-    # 让可执行文件自带的 ASan 运行时保持在初始库列表首位，同时保留默认 LSan 检查。
+    # 让可执行文件自带的 ASan 运行时保持在初始库列表首位，并让 UBSan 报告直接失败。
     if(AGENT_ENABLE_SANITIZERS)
-        set_tests_properties(${test} PROPERTIES ENVIRONMENT "LD_PRELOAD=")
+        set_tests_properties(${test} PROPERTIES
+            ENVIRONMENT "LD_PRELOAD=;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1")
     endif()
 endfunction()
 
@@ -86,8 +87,9 @@ if(TARGET AgentCLICommands)
     add_test(NAME AgentEngine.HostIntegration COMMAND AgentHostTests)
     agent_clear_test_preload(AgentEngine.HostIntegration)
     foreach(mode IN ITEMS value reference)
-        add_test(NAME AgentEngine.Overload.${mode} COMMAND AgentHostTests test ${mode} --input example)
-        set_tests_properties(AgentEngine.Overload.${mode} PROPERTIES PASS_REGULAR_EXPRESSION "${mode}:example")
+        add_test(NAME AgentEngine.Overload.${mode} COMMAND "${CMAKE_COMMAND}"
+            "-DHOST=$<TARGET_FILE:AgentHostTests>" "-DMODE=${mode}" "-DINPUT=example"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/Reflection/CheckOverload.cmake")
         agent_clear_test_preload(AgentEngine.Overload.${mode})
     endforeach()
 endif()

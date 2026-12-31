@@ -8,6 +8,14 @@
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+#define AGENT_INTEROP_EXPORT __declspec(dllexport)
+#elif defined(__GNUC__) || defined(__clang__)
+#define AGENT_INTEROP_EXPORT __attribute__((visibility("default")))
+#else
+#define AGENT_INTEROP_EXPORT
+#endif
+
 namespace AgentEngine::Interop
 {
     namespace Detail
@@ -387,7 +395,7 @@ namespace AgentEngine::Interop
         }
     }
 
-    RegistrationResult Export(Registry& Source, napi_env Env, napi_value* Exports)
+    AGENT_INTEROP_EXPORT RegistrationResult Export(Registry& Source, napi_env Env, napi_value* Exports)
     {
         using namespace Detail;
         try

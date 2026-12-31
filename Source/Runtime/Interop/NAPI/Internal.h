@@ -11,7 +11,6 @@
 #include <functional>
 #include <map>
 #include <memory>
-#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -118,7 +117,12 @@ namespace AgentEngine::Interop::Detail
     napi_value Undefined(napi_env Env);
     napi_value Null(napi_env Env);
     napi_value String(napi_env Env, std::string_view Value);
-    napi_valuetype KindOf(napi_env Env, napi_value Value);
+    inline napi_valuetype KindOf(napi_env Env, napi_value Value)
+    {
+        napi_valuetype Kind;
+        Check(napi_typeof(Env, Value, &Kind), "napi_typeof");
+        return Kind;
+    }
     inline bool IsUndefined(napi_env Env, napi_value Value) { return KindOf(Env, Value) == napi_undefined; }
     inline bool IsNull(napi_env Env, napi_value Value) { return KindOf(Env, Value) == napi_null; }
     bool HasOwn(napi_env Env, napi_value Object, std::string_view Name);
@@ -135,11 +139,7 @@ namespace AgentEngine::Interop::Detail
     napi_value NewGlobalInstance(napi_env Env, std::string_view GlobalName);
     const TypeInfo* RequireType(Runtime& Runtime, std::type_index Type);
     const TypeExport* FindExport(Runtime& Runtime, const TypeInfo* Native);
-    const PropertyInfo* FindProperty(Runtime& Runtime, const TypeInfo* Type, std::string_view Name,
-                                     std::set<std::string, std::less<>>& Seen);
     const PropertyInfo* FindProperty(Runtime& Runtime, const TypeInfo* Type, std::string_view Name);
-    const MethodInfo* FindMethod(Runtime& Runtime, const TypeInfo* Type, std::string_view Name,
-                                 std::string_view Signature, std::set<std::string, std::less<>>& Seen);
     const MethodInfo* FindMethod(Runtime& Runtime, const TypeInfo* Type, std::string_view Name,
                                  std::string_view Signature);
     const char* ReflectionMessage(ReflectionError Error);
@@ -160,7 +160,7 @@ namespace AgentEngine::Interop::Detail
     std::shared_ptr<ProxyState> MakeProxyState(napi_env Env, const std::shared_ptr<Runtime>& Owner,
                                                const TypeExport* Export, napi_value Object);
 
-    napi_value CallbackResult(napi_env Env, napi_callback_info, auto&& Body)
+    inline napi_value CallbackResult(napi_env Env, napi_callback_info, auto&& Body)
     {
         try
         {
