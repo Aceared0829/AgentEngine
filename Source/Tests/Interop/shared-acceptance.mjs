@@ -268,6 +268,44 @@ test('delegates, events, exception isolation and function literals', (api, modul
     equal(api.invokeTransform(value => value * 3, 4), 12);
     source.transform.bind(value => value + 10);
     equal(api.invokeTransform(source.transform, 4), 14);
+    equal(source.transform.isBound, true);
+    equal(source.runTransform(4), 14);
+
+    const notifyEventValues = [];
+    assert(source.onNotifyEvent instanceof module.EventDelegate, 'onNotifyEvent must be an EventDelegate');
+    equal(typeof source.onNotifyEvent.broadcast, 'undefined');
+    const notifyEventHandle = source.onNotifyEvent.add((left, right) => notifyEventValues.push(left + right));
+    source.fireNotifyEvent(5);
+    deepEqual(notifyEventValues, [12]);
+    throws(() => module.MulticastDelegate.prototype.broadcast.call(source.onNotifyEvent, 1, 2),
+        error => error.code === 'INVALID_VALUE');
+    throws(() => module.MulticastDelegate.prototype.clear.call(source.onNotifyEvent),
+        error => error.code === 'INVALID_VALUE');
+    throws(() => module.MulticastDelegate.prototype.clear.call(source.onPing),
+        error => error.code === 'INVALID_VALUE');
+    source.fireNotifyEvent(6);
+    deepEqual(notifyEventValues, [12, 14]);
+    equal(notifyEventHandle.isValid, true);
+    notifyEventHandle.dispose();
+
+    const wrongCounter = new api.Counter(3);
+    const wrongHandle = source.onPing.add(() => {});
+    throws(() => module.Delegate.prototype.bind.call(wrongCounter, () => 1),
+        error => error.code === 'INVALID_VALUE');
+    throws(() => module.Delegate.prototype.execute.call(wrongHandle),
+        error => error.code === 'INVALID_VALUE');
+    throws(() => module.DelegateHandle.prototype.dispose.call(wrongCounter),
+        error => error.code === 'INVALID_VALUE');
+    throws(() => source.onPing.remove(wrongCounter),
+        error => error.code === 'INVALID_VALUE');
+    throws(() => api.invokeTransform(wrongCounter, 4),
+        error => error.code === 'INVALID_VALUE');
+    throws(() => api.Counter.prototype.Read.call(source.onPing),
+        error => error.code === 'INVALID_VALUE');
+    throws(() => api.Counter.prototype.dispose.call(wrongHandle),
+        error => error.code === 'INVALID_VALUE');
+    wrongHandle.dispose();
+    wrongCounter.dispose();
 
     const throwing = source.onPing.add(() => {
         throw new Error('listener failure');
@@ -303,6 +341,13 @@ test('TSAsync promises resolve, reject and run concurrently', async (api) => {
 
     const values = await Promise.all([1, 2, 3, 4, 5].map(value => api.ComputeAsync(value)));
     deepEqual(values, [2, 4, 6, 8, 10]);
+
+    const first = new api.Counter(10);
+    const second = new api.Counter(32);
+    const pendingSum = api.SumCountersAsync([first, second]);
+    first.dispose();
+    second.dispose();
+    equal(await pendingSum, 42);
 });
 
 test('cross-thread multicast events reach the script thread', async (api) => {
@@ -315,6 +360,22 @@ test('cross-thread multicast events reach the script thread', async (api) => {
     source.startPingThread(9);
     equal(await withTimeout(api, event, 2000, 'cross-thread event'), 9);
     handle.dispose();
+
+    const count = 200;
+    const burst = [];
+    let resolveBurst;
+    const burstDone = new Promise(resolve => {
+        resolveBurst = resolve;
+    });
+    const burstHandle = source.onPing.add(value => {
+        burst.push(value);
+        if (burst.length === count)
+            resolveBurst(burst);
+    });
+    source.startPingBurst(count);
+    const received = await withTimeout(api, burstDone, 3000, 'cross-thread burst');
+    deepEqual(received, Array.from({ length: count }, (_, index) => index));
+    burstHandle.dispose();
     source.dispose();
 });
 

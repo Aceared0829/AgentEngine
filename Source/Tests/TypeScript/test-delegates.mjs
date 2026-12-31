@@ -63,7 +63,54 @@ test('TypeScript function literals and delegate wrappers cross into C++', () => 
     const source = new api.EventSource();
     source.transform.bind(value => value + 10);
     assert.equal(api.invokeTransform(source.transform, 4), 14);
+    assert.equal(source.transform.isBound, true);
+    assert.equal(source.runTransform(4), 14);
     source.dispose();
+});
+
+test('property-level TSEvent restricts broadcast on a shared multicast delegate type', () => {
+    const source = new api.EventSource();
+    const values = [];
+    assert.equal(source.onNotify instanceof bindings.MulticastDelegate, true);
+    assert.equal(source.onNotifyEvent instanceof bindings.EventDelegate, true);
+    assert.equal(typeof source.onNotifyEvent.broadcast, 'undefined');
+    const handle = source.onNotifyEvent.add((left, right) => values.push(left + right));
+    source.fireNotifyEvent(5);
+    assert.deepEqual(values, [12]);
+    assert.throws(() => bindings.MulticastDelegate.prototype.broadcast.call(source.onNotifyEvent, 1, 2),
+        error => error.code === 'INVALID_VALUE');
+    assert.throws(() => bindings.MulticastDelegate.prototype.clear.call(source.onNotifyEvent),
+        error => error.code === 'INVALID_VALUE');
+    assert.throws(() => bindings.MulticastDelegate.prototype.clear.call(source.onPing),
+        error => error.code === 'INVALID_VALUE');
+    source.fireNotifyEvent(6);
+    assert.deepEqual(values, [12, 14]);
+    assert.equal(handle.isValid, true);
+    handle.dispose();
+    source.dispose();
+});
+
+test('wrong native wrapper types fail with INVALID_VALUE', () => {
+    const counter = new api.Counter(3);
+    const source = new api.EventSource();
+    const handle = source.onPing.add(() => {});
+    assert.throws(() => bindings.Delegate.prototype.bind.call(counter, () => 1),
+        error => error.code === 'INVALID_VALUE');
+    assert.throws(() => bindings.Delegate.prototype.execute.call(handle),
+        error => error.code === 'INVALID_VALUE');
+    assert.throws(() => bindings.DelegateHandle.prototype.dispose.call(counter),
+        error => error.code === 'INVALID_VALUE');
+    assert.throws(() => source.onPing.remove(counter),
+        error => error.code === 'INVALID_VALUE');
+    assert.throws(() => api.invokeTransform(counter, 4),
+        error => error.code === 'INVALID_VALUE');
+    assert.throws(() => api.Counter.prototype.Read.call(source.onPing),
+        error => error.code === 'INVALID_VALUE');
+    assert.throws(() => api.Counter.prototype.dispose.call(handle),
+        error => error.code === 'INVALID_VALUE');
+    handle.dispose();
+    source.dispose();
+    counter.dispose();
 });
 
 test('multicast listener exceptions are isolated and pending exceptions cleared', () => {

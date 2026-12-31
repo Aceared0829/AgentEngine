@@ -705,7 +705,8 @@ namespace AgentEngine.ReflectionCodeGen
             Result.AppendLine("    static std::shared_ptr<void> CreateState() { return std::make_shared<State>(); }");
             Result.AppendLine("    static std::any MakeNative(std::shared_ptr<void> InState)");
             Result.AppendLine("    {");
-            Result.AppendLine("        return std::any(Delegate(std::static_pointer_cast<State>(InState)));");
+            Result.AppendLine("        auto Source = std::static_pointer_cast<State>(InState);");
+            Result.AppendLine("        return std::any(Delegate(Source ? Source->Clone() : std::make_shared<State>()));");
             Result.AppendLine("    }");
             Result.AppendLine("    static bool IsAlive(const void* InState)");
             Result.AppendLine("    {");
@@ -1238,7 +1239,7 @@ namespace AgentEngine.ReflectionCodeGen
                 {
                     Result.AppendLine($"{Indent}        auto* State = std::any_cast<AgentEngine::FDelegateStateRef>(&Result.value());");
                     Result.AppendLine($"{Indent}        if (!State) throw std::runtime_error(\"Native property '{Property.NativeName}' is not a delegate\");");
-                    Result.AppendLine($"{Indent}        return std::any(TI::NativeDelegate{{State->State, State->Type}});");
+                    Result.AppendLine($"{Indent}        return std::any(TI::NativeDelegate{{State->State, State->Type, {Bool(Property.EventOnly)}}});");
                 }
                 else
                 {
@@ -1374,7 +1375,7 @@ namespace AgentEngine.ReflectionCodeGen
             {
                 Result.AppendLine("            auto* State = std::any_cast<AgentEngine::FDelegateStateRef>(&Result.value());");
                 Result.AppendLine($"            if (!State) throw std::runtime_error(\"Native static value '{Value.NativePath}' is not a delegate\");");
-                Result.AppendLine("            return std::any(TI::NativeDelegate{State->State, State->Type});");
+                Result.AppendLine($"            return std::any(TI::NativeDelegate{{State->State, State->Type, {Bool(Value.EventOnly)}}});");
             }
             else
             {

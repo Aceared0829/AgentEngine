@@ -92,6 +92,11 @@ const multicast: MulticastDelegate<(arg0: number, arg1: number) => void> = sourc
 const notifyHandle: DelegateHandle = multicast.add((left: number, right: number) => { void [left, right]; });
 multicast.broadcast(1, 2);
 notifyHandle.dispose();
+const notifyEvent: EventDelegate<(arg0: number, arg1: number) => void> = source.onNotifyEvent;
+const notifyEventHandle: DelegateHandle = notifyEvent.add((left: number, right: number) => { void [left, right]; });
+// @ts-expect-error property-level TSEvent does not expose broadcast
+source.onNotifyEvent.broadcast(1, 2);
+notifyEventHandle.dispose();
 const transform: Delegate<(arg0: number) => number> = source.transform;
 transform.bind((value: number) => value + 1);
 const executed: number = transform.execute(1);

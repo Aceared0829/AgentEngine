@@ -155,6 +155,15 @@ namespace AgentEngine
                 }
             }
 
+            std::shared_ptr<State> Clone() const
+            {
+                auto Copy = std::make_shared<State>();
+                std::lock_guard Lock(Mutex);
+                if (Alive.load(std::memory_order_acquire))
+                    Copy->Function = Function;
+                return Copy;
+            }
+
             void Invalidate() noexcept
             {
                 std::lock_guard Lock(Mutex);
@@ -394,6 +403,23 @@ namespace AgentEngine
             {
                 std::lock_guard Lock(Mutex);
                 ErrorHandler = std::move(Handler);
+            }
+
+            std::shared_ptr<State> Clone() const
+            {
+                auto Copy = std::make_shared<State>();
+                std::lock_guard Lock(Mutex);
+                Copy->Name = Name;
+                Copy->ErrorHandler = ErrorHandler;
+                if (!Alive.load(std::memory_order_acquire))
+                    return Copy;
+                Copy->Slots.reserve(Slots.size());
+                for (const auto& Existing : Slots)
+                {
+                    auto Token = std::make_shared<Detail::FDelegateHandleToken>();
+                    Copy->Slots.push_back(std::make_shared<Slot>(Slot{Token, Existing->Callback}));
+                }
+                return Copy;
             }
 
             void Invalidate() noexcept

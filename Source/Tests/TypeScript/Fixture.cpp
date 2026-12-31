@@ -53,6 +53,7 @@ namespace TsFixture
     int NativeTask::Execute(int Input) { return Compute(Input) + 100; }
     std::string NativeTask::Describe() const { return "native"; }
     int NativeTask::ThreadValue(int Input) { return Seed + Input; }
+    int NativeTask::ThreadWithCounter(NativeCounter& Counter) { return Counter.Read() + 1; }
     int CallTask(NativeTask& Task, int Input) { return Task.Compute(Input); }
     int UseTask(NativeTask& Task, const NativeOptions& Input) { return Task.Compute(Input.Count); }
     int TaskDestroyedCount() { return NativeTask::Destroyed.load(std::memory_order_relaxed); }
@@ -232,11 +233,29 @@ namespace TsFixture
     {
         std::atomic<int> TransformThreadResult{0};
         std::atomic<int> TaskThreadResult{0};
+        std::atomic<int> TaskCounterThreadResult{0};
+        std::jthread ActiveTaskThread;
+    }
+
+    void NativeEventSource::UnbindTransformOnWorker()
+    {
+        std::thread Worker([this]() { Transform.Unbind(); });
+        Worker.join();
     }
 
     void NativeEventSource::StartPingThread(int Value)
     {
         std::thread Worker([this, Value]() { OnPing.Broadcast(Value); });
+        Worker.join();
+    }
+
+    void NativeEventSource::StartPingBurst(int Count)
+    {
+        std::thread Worker([this, Count]()
+        {
+            for (int Index = 0; Index < Count; ++Index)
+                OnPing.Broadcast(Index);
+        });
         Worker.join();
     }
 
@@ -279,11 +298,51 @@ namespace TsFixture
 
     void StartTaskThread(NativeTask& Task, int Input)
     {
+        if (ActiveTaskThread.joinable())
+            ActiveTaskThread.join();
         TaskThreadResult.store(0, std::memory_order_relaxed);
-        std::thread([&Task, Input]()
+        ActiveTaskThread = std::jthread([&Task, Input]()
         {
-            TaskThreadResult.store(Task.ThreadValue(Input), std::memory_order_relaxed);
-        }).detach();
+            try
+            {
+                TaskThreadResult.store(Task.ThreadValue(Input), std::memory_order_relaxed);
+            }
+            catch (const std::exception&)
+            {
+                TaskThreadResult.store(-999, std::memory_order_relaxed);
+            }
+        });
+    }
+
+    void StartTaskCounterThread(NativeTask& Task, int Seed)
+    {
+        if (ActiveTaskThread.joinable())
+            ActiveTaskThread.join();
+        TaskCounterThreadResult.store(0, std::memory_order_relaxed);
+        ActiveTaskThread = std::jthread([&Task, Seed]()
+        {
+            try
+            {
+                NativeCounter LocalCounter(Seed);
+                TaskCounterThreadResult.store(Task.ThreadWithCounter(LocalCounter),
+                                              std::memory_order_relaxed);
+            }
+            catch (const std::exception&)
+            {
+                TaskCounterThreadResult.store(-999, std::memory_order_relaxed);
+            }
+        });
+    }
+
+    int ReadTaskCounterThreadResult()
+    {
+        return TaskCounterThreadResult.load(std::memory_order_relaxed);
+    }
+
+    void JoinTaskThread()
+    {
+        if (ActiveTaskThread.joinable())
+            ActiveTaskThread.join();
     }
 
     int ReadTaskThreadResult()
@@ -314,13 +373,31 @@ namespace TsFixture
 
     int WaitTaskThread()
     {
-        return WaitForResult(TaskThreadResult);
+        const int Result = WaitForResult(TaskThreadResult);
+        JoinTaskThread();
+        return Result;
     }
 
     void WaitAsync(int Milliseconds)
     {
         if (Milliseconds > 0)
             std::this_thread::sleep_for(std::chrono::milliseconds(Milliseconds));
+    }
+
+    void SleepSyncMs(int Milliseconds)
+    {
+        if (Milliseconds > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(Milliseconds));
+    }
+
+    int SumCountersAsync(const std::vector<NativeCounter*>& Input)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        int Sum = 0;
+        for (NativeCounter* Counter : Input)
+            if (Counter)
+                Sum += Counter->Read();
+        return Sum;
     }
 
     int DestroyedCount()

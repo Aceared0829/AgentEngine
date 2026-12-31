@@ -163,6 +163,30 @@ namespace ReflectionCodeGen.Tests
         }
 
         [TestMethod]
+        public void ParsesEventOptionOnProperty()
+        {
+            var Diagnostics = new DiagnosticBag();
+            var Options = MacroAttributeParser.Parse("AGENT_PROPERTY", "TSExport, TSEvent",
+                Diagnostics, new SourceLocation("Test.h", 1, 1));
+
+            Assert.IsNotNull(Options);
+            Assert.IsTrue(Options.TSExport);
+            Assert.IsTrue(Options.TSEvent);
+            Assert.IsFalse(Diagnostics.HasErrors);
+        }
+
+        [TestMethod]
+        public void RejectsEventWithReadWriteOnProperty()
+        {
+            var Diagnostics = new DiagnosticBag();
+            var Options = MacroAttributeParser.Parse("AGENT_PROPERTY", "TSExport, TSReadWrite, TSEvent",
+                Diagnostics, new SourceLocation("Test.h", 1, 1));
+
+            Assert.IsNull(Options);
+            Assert.AreEqual(DiagnosticCodes.InvalidTypeScriptOption, Diagnostics.Items[0].Code);
+        }
+
+        [TestMethod]
         public void ReportsMalformedOptionsCode()
         {
             var Diagnostics = new DiagnosticBag();

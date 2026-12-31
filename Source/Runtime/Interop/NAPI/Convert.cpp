@@ -270,35 +270,57 @@ namespace AgentEngine::Interop::Detail
         return Converted;
     }
 
-    std::any ToNative(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type);
+    std::any ToNative(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type,
+                      std::vector<std::shared_ptr<DynamicObject>>* Lifetimes,
+                      std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes);
     std::any ToNativeWithContext(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type,
-                                 std::string_view Context);
+                                 std::string_view Context,
+                                 std::vector<std::shared_ptr<DynamicObject>>* Lifetimes,
+                                 std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes);
 
-    std::any ToNativeClass(napi_env Env, napi_value Value, std::type_index Type)
+    std::any ToNativeClass(napi_env Env, napi_value Value, std::type_index Type,
+                           std::vector<std::shared_ptr<DynamicObject>>* Lifetimes,
+                           std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes)
     {
         if (IsNull(Env, Value))
             return NativeObject{nullptr, Type, true};
         if (KindOf(Env, Value) != napi_object)
             throw Error("INVALID_VALUE", "Class object expected");
-        ObjectRecord* Record = nullptr;
-        napi_status Status = napi_unwrap(Env, Value, reinterpret_cast<void**>(&Record));
-        if (Status != napi_ok || !Record)
+        ObjectRecord* Record = UnwrapTyped<ObjectRecord>(Env, Value);
+        if (!Record)
             throw Error("INVALID_VALUE", "Invalid class object");
         if (Record->Disposed || !Record->Native.Pointer)
             throw Error("DISPOSED_OBJECT", "Disposed class object");
+        if (Record->Borrow)
+        {
+            if (Lifetimes)
+                throw Error("INVALID_VALUE",
+                            "Temporary borrowed object from a cross-thread override cannot be passed to an async call");
+            {
+                std::lock_guard Lock(Record->Borrow->Mutex);
+                if (!Record->Borrow->Valid)
+                    throw Error("DISPOSED_OBJECT", "Disposed class object");
+            }
+            if (BorrowScopes)
+                BorrowScopes->push_back(Record->Borrow);
+        }
         if (Record->Native.Type != Type)
             throw Error("INVALID_VALUE", "Class object type mismatch");
         NativeObject Result = Record->Native;
         Result.Owned.reset();
         Result.Lifetime = Record->Owned;
+        if (Lifetimes && Record->Owned)
+            Lifetimes->push_back(Record->Owned);
         return Result;
     }
 
-    std::any ToNativeRef(napi_env Env, Runtime& Runtime, napi_value Value, const ValueRef& Ref)
+    std::any ToNativeRef(napi_env Env, Runtime& Runtime, napi_value Value, const ValueRef& Ref,
+                         std::vector<std::shared_ptr<DynamicObject>>* Lifetimes,
+                         std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes)
     {
         if (Ref.ClassHandle)
-            return ToNativeClass(Env, Value, Ref.Type);
-        return ToNative(Env, Runtime, Value, Ref.Type);
+            return ToNativeClass(Env, Value, Ref.Type, Lifetimes, BorrowScopes);
+        return ToNative(Env, Runtime, Value, Ref.Type, Lifetimes, BorrowScopes);
     }
 
     std::string QualifyPath(std::string_view Path, const std::exception& ConversionError)
@@ -460,7 +482,9 @@ namespace AgentEngine::Interop::Detail
         return std::to_string(Index);
     }
 
-    std::any ToNativeImpl(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type)
+    std::any ToNativeImpl(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type,
+                          std::vector<std::shared_ptr<DynamicObject>>* Lifetimes,
+                          std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes)
     {
         if (Type == typeid(void))
             throw std::runtime_error("Cannot convert a JS value to void");
@@ -513,7 +537,7 @@ namespace AgentEngine::Interop::Detail
                 case ValueKind::Optional:
                     if (IsUndefined(Env, Value))
                         return Descriptor->MakeNone();
-                    return Descriptor->MakeSome(ToNativeRef(Env, Runtime, Value, Descriptor->Element));
+                    return Descriptor->MakeSome(ToNativeRef(Env, Runtime, Value, Descriptor->Element, Lifetimes, BorrowScopes));
                 case ValueKind::Sequence:
                 case ValueKind::FixedArray:
                 {
@@ -535,7 +559,7 @@ namespace AgentEngine::Interop::Detail
                         napi_value Element;
                         Check(napi_get_element(Env, Value, Index, &Element), "napi_get_element");
                         Elements.push_back(WithLazyContext(
-                            [&] { return ToNativeRef(Env, Runtime, Element, Descriptor->Element); },
+                            [&] { return ToNativeRef(Env, Runtime, Element, Descriptor->Element, Lifetimes, BorrowScopes); },
                             [&] { return "[" + std::to_string(Index) + "]"; }, true));
                     }
                     return Descriptor->MakeSequence(Elements);
@@ -558,10 +582,10 @@ namespace AgentEngine::Interop::Detail
                         Check(napi_get_element(Env, Entry, 0, &Key), "napi_get_element");
                         Check(napi_get_element(Env, Entry, 1, &MapValue), "napi_get_element");
                         std::any ConvertedKey = WithLazyContext(
-                            [&] { return ToNativeRef(Env, Runtime, Key, Descriptor->Key); },
+                            [&] { return ToNativeRef(Env, Runtime, Key, Descriptor->Key, Lifetimes, BorrowScopes); },
                             [&] { return "[" + DescribeJsKey(Env, Key, Index) + "]"; }, true);
                         std::any ConvertedValue = WithLazyContext(
-                            [&] { return ToNativeRef(Env, Runtime, MapValue, Descriptor->Value); },
+                            [&] { return ToNativeRef(Env, Runtime, MapValue, Descriptor->Value, Lifetimes, BorrowScopes); },
                             [&] { return "[" + DescribeKey(ConvertedKey, Index) + "]"; }, true);
                         Pairs.emplace_back(std::move(ConvertedKey), std::move(ConvertedValue));
                     }
@@ -581,7 +605,7 @@ namespace AgentEngine::Interop::Detail
                         napi_value Element;
                         Check(napi_get_element(Env, Values, Index, &Element), "napi_get_element");
                         Elements.push_back(WithLazyContext(
-                            [&] { return ToNativeRef(Env, Runtime, Element, Descriptor->Element); },
+                            [&] { return ToNativeRef(Env, Runtime, Element, Descriptor->Element, Lifetimes, BorrowScopes); },
                             [&] { return "[" + std::to_string(Index) + "]"; }, true));
                     }
                     return Descriptor->MakeSet(Elements);
@@ -594,7 +618,7 @@ namespace AgentEngine::Interop::Detail
         // Function/Method descriptions erase pointer/reference spellings to typeid(T).
         // Constructor descriptions retain storage spellings; both arrive here as NativeObject.
         if (const auto* Info = FindType(Runtime, Type); Info && Info->Kind == TypeKind::Class)
-            return ToNativeClass(Env, Value, Type);
+            return ToNativeClass(Env, Value, Type, Lifetimes, BorrowScopes);
         if (Type == typeid(bool))
         {
             bool Result = false;
@@ -642,7 +666,7 @@ namespace AgentEngine::Interop::Detail
                 if (!Native)
                     throw std::runtime_error("Missing native field description for '" + Property.Name + "'");
                 Fields.push_back(WithLazyContext(
-                    [&] { return ToNative(Env, Runtime, GetProperty(Env, Value, Property.Name), Native->ValueType); },
+                    [&] { return ToNative(Env, Runtime, GetProperty(Env, Value, Property.Name), Native->ValueType, Lifetimes, BorrowScopes); },
                     [&] { return "field " + Info->Name + "." + Property.Name; }, false));
             }
             return Export->Construct(Fields);
@@ -673,13 +697,27 @@ namespace AgentEngine::Interop::Detail
         // 仅未登记的指针/引用存储类型走 NativeObject；标量错误输入不能被误当成对象重载。
         if (KindOf(Env, Value) == napi_object && !IsNull(Env, Value))
         {
-            ObjectRecord* Record = nullptr;
-            if (napi_unwrap(Env, Value, reinterpret_cast<void**>(&Record)) == napi_ok && Record &&
-                !Record->Disposed && Record->Native.Pointer)
+            ObjectRecord* Record = UnwrapTyped<ObjectRecord>(Env, Value);
+            if (Record && !Record->Disposed && Record->Native.Pointer)
             {
+                if (Record->Borrow)
+                {
+                    if (Lifetimes)
+                        throw Error("INVALID_VALUE",
+                                    "Temporary borrowed object from a cross-thread override cannot be passed to an async call");
+                    {
+                        std::lock_guard Lock(Record->Borrow->Mutex);
+                        if (!Record->Borrow->Valid)
+                            throw Error("DISPOSED_OBJECT", "Disposed class object");
+                    }
+                    if (BorrowScopes)
+                        BorrowScopes->push_back(Record->Borrow);
+                }
                 NativeObject Result = Record->Native;
                 Result.Owned.reset();
                 Result.Lifetime = Record->Owned;
+                if (Lifetimes && Record->Owned)
+                    Lifetimes->push_back(Record->Owned);
                 return Result;
             }
         }
@@ -688,11 +726,13 @@ namespace AgentEngine::Interop::Detail
         throw std::runtime_error("Unsupported native parameter type in Interop conversion");
     }
 
-    std::any ToNative(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type)
+    std::any ToNative(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type,
+                      std::vector<std::shared_ptr<DynamicObject>>* Lifetimes,
+                      std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes)
     {
         try
         {
-            return ToNativeImpl(Env, Runtime, Value, Type);
+            return ToNativeImpl(Env, Runtime, Value, Type, Lifetimes, BorrowScopes);
         }
         catch (const JsErrorPending&)
         {
@@ -709,11 +749,13 @@ namespace AgentEngine::Interop::Detail
     }
 
     std::any ToNativeWithContext(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type,
-                                 std::string_view Context)
+                                 std::string_view Context,
+                                 std::vector<std::shared_ptr<DynamicObject>>* Lifetimes,
+                                 std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes)
     {
         try
         {
-            return ToNative(Env, Runtime, Value, Type);
+            return ToNative(Env, Runtime, Value, Type, Lifetimes, BorrowScopes);
         }
         catch (const Error& ConversionError)
         {
@@ -726,16 +768,19 @@ namespace AgentEngine::Interop::Detail
     ConvertedArguments ConvertArguments(napi_env Env, Runtime& Runtime,
                                         std::span<const std::type_index> Types,
                                         std::size_t Count, napi_value* Values,
-                                        std::span<const std::string> Names)
+                                        std::span<const std::string> Names,
+                                        bool bRetainLifetimes)
     {
         ConvertedArguments Result;
         Result.Count = Count;
+        auto* Lifetimes = bRetainLifetimes ? &Result.Lifetimes : nullptr;
+        auto* BorrowScopes = bRetainLifetimes ? nullptr : &Result.BorrowScopes;
         if (Count <= ConvertedArguments::InlineCapacity)
         {
             for (std::size_t I = 0; I < Count; ++I)
             {
                 Result.Inline[I] = WithLazyContext(
-                    [&] { return ToNative(Env, Runtime, Values[I], Types[I]); },
+                    [&] { return ToNative(Env, Runtime, Values[I], Types[I], Lifetimes, BorrowScopes); },
                     [&] { return "argument " + (I < Names.size() && !Names[I].empty() ? Names[I] : std::to_string(I)); },
                     false);
             }
@@ -746,7 +791,7 @@ namespace AgentEngine::Interop::Detail
             for (std::size_t I = 0; I < Count; ++I)
             {
                 Result.Extra.push_back(WithLazyContext(
-                    [&] { return ToNative(Env, Runtime, Values[I], Types[I]); },
+                    [&] { return ToNative(Env, Runtime, Values[I], Types[I], Lifetimes, BorrowScopes); },
                     [&] { return "argument " + (I < Names.size() && !Names[I].empty() ? Names[I] : std::to_string(I)); },
                     false));
             }

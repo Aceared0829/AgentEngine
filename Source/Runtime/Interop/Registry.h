@@ -30,8 +30,8 @@ namespace AgentEngine::Interop
             : std::runtime_error(std::move(Message)), Code(std::move(Code)) {}
     };
 
-    using ScriptTask = std::function<void()>;
-    using ScriptSyncTask = std::function<std::any()>;
+    using ScriptTask = std::move_only_function<void()>;
+    using ScriptSyncTask = std::move_only_function<std::any()>;
 
     /** 引擎无关的脚本线程调度接口；具体后端负责线程安全函数和关闭生命周期。 */
     class ScriptDispatcher
@@ -76,27 +76,30 @@ namespace AgentEngine::Interop
         /** JS 派生对象是否提供了不同于基类原型的同名方法。 */
         bool HasOverride(std::string_view Name) const;
         /** 当前进行中的回派层数；回派期间 dispose 被拒绝，避免销毁代理造成 UAF。 */
-        std::size_t ActiveDepth() const noexcept { return Active.load(std::memory_order_relaxed); }
+        std::size_t ActiveDepth() const noexcept { return Active->load(std::memory_order_relaxed); }
+        /** 供跨线程回派持有活动计数，避免超时返回后提前解除 dispose 保护。 */
+        std::shared_ptr<std::atomic<std::size_t>> ActiveToken() const noexcept { return Active; }
 
     private:
         struct ActiveGuard
         {
-            explicit ActiveGuard(const ProxyState& InState) noexcept : State(InState)
+            explicit ActiveGuard(const ProxyState& InState) noexcept : Counter(InState.Active)
             {
-                State.Active.fetch_add(1, std::memory_order_relaxed);
+                Counter->fetch_add(1, std::memory_order_relaxed);
             }
             ~ActiveGuard()
             {
-                State.Active.fetch_sub(1, std::memory_order_relaxed);
+                Counter->fetch_sub(1, std::memory_order_relaxed);
             }
             ActiveGuard(const ActiveGuard&) = delete;
             ActiveGuard& operator=(const ActiveGuard&) = delete;
-            const ProxyState& State;
+            std::shared_ptr<std::atomic<std::size_t>> Counter;
         };
 
         void* Context;
         ProxyCallbacks Callbacks;
-        mutable std::atomic<std::size_t> Active{0};
+        mutable std::shared_ptr<std::atomic<std::size_t>> Active{
+            std::make_shared<std::atomic<std::size_t>>(0)};
     };
 
     /** 复合值的原生类型引用；ClassHandle 表示 any 中携带 NativeObject 而不是原生存储类型。 */
@@ -165,6 +168,7 @@ namespace AgentEngine::Interop
     {
         std::shared_ptr<void> State;
         std::type_index Type{typeid(void)};
+        bool EventOnly = false;
     };
 
     /**

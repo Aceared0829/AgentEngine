@@ -27,8 +27,33 @@ namespace AgentEngine::Interop::QuickJS
         JSContext* Context = nullptr;
         std::unordered_map<std::string, std::unique_ptr<ModuleEntry>> Modules;
         std::unordered_map<JSModuleDef*, ModuleEntry*> ByModule;
+        std::vector<JSValue> PendingModules;
         std::string Error;
         bool bError = false;
+
+        void CheckPendingModules()
+        {
+            if (!Context || PendingModules.empty())
+                return;
+            for (auto It = PendingModules.begin(); It != PendingModules.end();)
+            {
+                JSPromiseStateEnum PromiseState = JS_PromiseState(Context, *It);
+                if (PromiseState == JS_PROMISE_PENDING)
+                {
+                    ++It;
+                    continue;
+                }
+                if (PromiseState == JS_PROMISE_REJECTED)
+                {
+                    JS_PromiseMarkAsHandled(Context, *It);
+                    JSValue Reason = JS_PromiseResult(Context, *It);
+                    SetValueError(Reason, "QuickJS module promise rejected");
+                    JS_FreeValue(Context, Reason);
+                }
+                JS_FreeValue(Context, *It);
+                It = PendingModules.erase(It);
+            }
+        }
 
         void SetError(std::string Message)
         {
@@ -36,13 +61,18 @@ namespace AgentEngine::Interop::QuickJS
             bError = true;
         }
 
+        void SetValueError(JSValue Value, const char* Fallback)
+        {
+            const char* Text = JS_ToCString(Context, Value);
+            SetError(Text && Text[0] != '\0' ? std::string(Text) : std::string(Fallback));
+            if (Text)
+                JS_FreeCString(Context, Text);
+        }
+
         void SetException()
         {
             JSValue Exception = JS_GetException(Context);
-            const char* Text = JS_ToCString(Context, Exception);
-            SetError(Text ? Text : "QuickJS exception");
-            if (Text)
-                JS_FreeCString(Context, Text);
+            SetValueError(Exception, "QuickJS exception");
             JS_FreeValue(Context, Exception);
         }
     };
@@ -140,6 +170,9 @@ namespace AgentEngine::Interop::QuickJS
                 if (Entry->Module)
                     ModuleOwners.erase(Entry->Module);
         }
+        for (JSValue Pending : State->PendingModules)
+            JS_FreeValue(State->Context, Pending);
+        State->PendingModules.clear();
         for (auto& [Name, Entry] : State->Modules)
             JS_FreeValue(State->Context, Entry->Exports);
         State->Modules.clear();
@@ -228,8 +261,27 @@ namespace AgentEngine::Interop::QuickJS
             State->SetException();
             return false;
         }
-        JS_FreeValue(State->Context, Result);
         Pump();
+        if (JS_IsPromise(Result))
+        {
+            JSPromiseStateEnum PromiseState = JS_PromiseState(State->Context, Result);
+            if (PromiseState == JS_PROMISE_REJECTED)
+            {
+                JS_PromiseMarkAsHandled(State->Context, Result);
+                JSValue Reason = JS_PromiseResult(State->Context, Result);
+                State->SetValueError(Reason, "QuickJS module promise rejected");
+                JS_FreeValue(State->Context, Reason);
+                JS_FreeValue(State->Context, Result);
+                return false;
+            }
+            if (PromiseState == JS_PROMISE_PENDING)
+            {
+                // 延迟求值的顶层 await 模块可能稍后拒绝，保留 Promise 并在后续 Tick/Pump 中持续检查。
+                State->PendingModules.push_back(Result);
+                return !State->bError;
+            }
+        }
+        JS_FreeValue(State->Context, Result);
         return !State->bError;
     }
 
@@ -241,8 +293,10 @@ namespace AgentEngine::Interop::QuickJS
         if (Status < 0)
         {
             State->SetException();
+            State->CheckPendingModules();
             return true;
         }
+        State->CheckPendingModules();
         return bWork || Status > 0;
     }
 

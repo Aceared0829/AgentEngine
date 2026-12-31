@@ -87,6 +87,13 @@ namespace AgentEngine::Interop::Detail
                 }
                 if (State->Closing.load())
                     return std::unexpected(Error("INTERNAL_ERROR", "Script environment is closing"));
+                enum class SyncStatus
+                {
+                    Pending,
+                    Running,
+                    Completed,
+                    Cancelled,
+                };
                 struct SyncState
                 {
                     std::mutex Mutex;
@@ -94,36 +101,70 @@ namespace AgentEngine::Interop::Detail
                     std::any Result;
                     std::string Code;
                     std::string Message;
-                    std::atomic<bool> Done{false};
-                    std::atomic<bool> Cancelled{false};
+                    SyncStatus Status = SyncStatus::Pending;
+                };
+                struct AbandonGuard
+                {
+                    std::shared_ptr<SyncState> Sync;
+                    bool Disarmed = false;
+                    ~AbandonGuard()
+                    {
+                        if (Disarmed || !Sync)
+                            return;
+                        {
+                            std::lock_guard Lock(Sync->Mutex);
+                            if (Sync->Status == SyncStatus::Pending)
+                            {
+                                Sync->Code = "INTERNAL_ERROR";
+                                Sync->Message = "Script environment is closing";
+                                Sync->Status = SyncStatus::Completed;
+                            }
+                        }
+                        Sync->Cv.notify_all();
+                    }
                 };
                 auto Sync = std::make_shared<SyncState>();
-                if (!Post([Sync, Task = std::move(Task)]() mutable
+                if (!Post([Sync, Guard = std::make_shared<AbandonGuard>(Sync),
+                           Task = std::move(Task)]() mutable
                 {
-                    if (Sync->Cancelled.load())
-                        return;
+                    {
+                        std::lock_guard Lock(Sync->Mutex);
+                        if (Sync->Status != SyncStatus::Pending)
+                        {
+                            Guard->Disarmed = true;
+                            return;
+                        }
+                        Sync->Status = SyncStatus::Running;
+                    }
+                    std::any LocalResult;
+                    std::string LocalCode;
+                    std::string LocalMessage;
                     try
                     {
-                        Sync->Result = Task();
+                        LocalResult = Task();
                     }
                     catch (const Error& Exception)
                     {
-                        Sync->Code = Exception.Code;
-                        Sync->Message = Exception.what();
+                        LocalCode = Exception.Code;
+                        LocalMessage = Exception.what();
                     }
                     catch (const std::exception& Exception)
                     {
-                        Sync->Code = "INTERNAL_ERROR";
-                        Sync->Message = Exception.what();
+                        LocalCode = "INTERNAL_ERROR";
+                        LocalMessage = Exception.what();
                     }
                     catch (...)
                     {
-                        Sync->Code = "INTERNAL_ERROR";
-                        Sync->Message = "Unknown exception in script task";
+                        LocalCode = "INTERNAL_ERROR";
+                        LocalMessage = "Unknown exception in script task";
                     }
                     {
                         std::lock_guard Lock(Sync->Mutex);
-                        Sync->Done.store(true);
+                        Sync->Result = std::move(LocalResult);
+                        Sync->Code = std::move(LocalCode);
+                        Sync->Message = std::move(LocalMessage);
+                        Sync->Status = SyncStatus::Completed;
+                        Guard->Disarmed = true;
                     }
                     Sync->Cv.notify_all();
                 }))
@@ -131,9 +172,15 @@ namespace AgentEngine::Interop::Detail
                     return std::unexpected(Error("INTERNAL_ERROR", "Script environment is closing"));
                 }
                 std::unique_lock Lock(Sync->Mutex);
-                if (!Sync->Cv.wait_for(Lock, std::chrono::seconds(5), [&] { return Sync->Done.load(); }))
+                const bool bCompleted = Sync->Cv.wait_for(
+                    Lock, std::chrono::seconds(5),
+                    [&] { return Sync->Status == SyncStatus::Completed; });
+                if (!bCompleted)
                 {
-                    Sync->Cancelled.store(true);
+                    // 无论任务仍排队还是已开始运行，超过五秒都必须返回超时错误，避免重入死锁永久挂起；
+                    // 调用方负责释放借用作用域与维持 ProxyState 活动计数。
+                    if (Sync->Status == SyncStatus::Pending)
+                        Sync->Status = SyncStatus::Cancelled;
                     return std::unexpected(Error("INTERNAL_ERROR",
                                                  "ScriptDispatcher::InvokeSync timed out; possible deadlock"));
                 }
@@ -163,11 +210,12 @@ namespace AgentEngine::Interop::Detail
             delete Holder;
         }
 
-        void CallDispatcher(napi_env, napi_value, void* Context, void*)
+        void CallDispatcher(napi_env Env, napi_value, void* Context, void*)
         {
-            auto* State = static_cast<DispatcherState*>(Context);
-            if (!State)
+            // Node 关闭时可能先调用 finalizer 释放 DispatcherState，再以空 env 排空剩余队列项。
+            if (!Env || !Context)
                 return;
+            auto* State = static_cast<DispatcherState*>(Context);
             std::vector<ScriptTask> Tasks;
             {
                 std::lock_guard Lock(State->Mutex);

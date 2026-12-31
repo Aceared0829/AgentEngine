@@ -113,7 +113,38 @@ namespace ReflectionCodeGen.Tests
             StringAssert.Contains(Adapter, "Entry.EventOnly = true;");
             StringAssert.Contains(Adapter, "Entry.ThreadSafe = true;");
             StringAssert.Contains(Adapter, "Registry.AddDelegate(std::move(Entry))");
+            StringAssert.Contains(Adapter, "Source ? Source->Clone()");
             Assert.IsFalse(Adapter.Contains("node_api.h", StringComparison.Ordinal));
+        }
+
+        [TestMethod]
+        public void PropertyLevelEventEmitsEventDelegateViewAndFlag()
+        {
+            var Delegate = new FDelegateModel("Test::FOnNotify", "FOnNotify", "FOnNotify",
+                "AgentEngine::TMulticastDelegate<void(int)>", "Test::FOnNotify", true, false, VoidType,
+                ImmutableArray.Create(new FSTSParameter("arg0", IntType, false)), "", "Test.h:1");
+            var DelegateType = new FSType(FTSTypeKind.Delegate, "Test::FOnNotify", "Test::FOnNotify",
+                "FOnNotify", false, false, false, 0, "Test::FOnNotify");
+            var Property = new FSTSProperty("OnNotifyEvent", "OnNotifyEvent", "Host.OnNotifyEvent",
+                "Test::Host::OnNotifyEvent", DelegateType, true, false, "", "Test.h:3")
+            {
+                EventOnly = true
+            };
+            var Host = HostType() with { Properties = ImmutableArray.Create(Property) };
+            var RawModule = new FSTypeScriptModule(ImmutableArray.Create(Host),
+                ImmutableArray<FSTSFunction>.Empty, ImmutableArray<FSTSStaticValue>.Empty)
+            {
+                Delegates = ImmutableArray.Create(Delegate)
+            };
+            var Resolved = TypeScriptModuleResolver.Resolve(RawModule);
+
+            var Declaration = TsDeclarationEmitter.Emit(Resolved, []);
+            string? Adapter = TsAdapterEmitter.EmitAdapter("Probe", Resolved, ["Test.h"], out _);
+
+            StringAssert.Contains(Declaration.Declaration,
+                "readonly OnNotifyEvent: EventDelegate<(arg0: number) => void>;");
+            Assert.IsNotNull(Adapter);
+            StringAssert.Contains(Adapter, "TI::NativeDelegate{State->State, State->Type, true}");
         }
 
         [TestMethod]

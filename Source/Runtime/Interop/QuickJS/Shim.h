@@ -16,6 +16,16 @@ typedef enum { napi_tsfn_nonblocking, napi_tsfn_blocking } napi_threadsafe_funct
 typedef void(NAPI_CDECL* napi_async_execute_callback)(napi_env env, void* data);
 typedef void(NAPI_CDECL* napi_async_complete_callback)(napi_env env, napi_status status, void* data);
 
+typedef void(NAPI_CDECL* napi_cleanup_hook)(void* arg);
+
+NAPI_EXTERN napi_status NAPI_CDECL napi_type_tag_object(
+    napi_env env, napi_value value, const napi_type_tag* type_tag);
+NAPI_EXTERN napi_status NAPI_CDECL napi_check_object_type_tag(
+    napi_env env, napi_value value, const napi_type_tag* type_tag, bool* result);
+NAPI_EXTERN napi_status NAPI_CDECL napi_add_env_cleanup_hook(
+    napi_env env, napi_cleanup_hook fun, void* arg);
+NAPI_EXTERN napi_status NAPI_CDECL napi_remove_env_cleanup_hook(
+    napi_env env, napi_cleanup_hook fun, void* arg);
 NAPI_EXTERN napi_status NAPI_CDECL napi_create_threadsafe_function(
     napi_env env, napi_value func, napi_value async_resource, napi_value async_resource_name,
     size_t max_queue_size, size_t initial_thread_count, void* thread_finalize_data,

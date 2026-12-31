@@ -13,7 +13,7 @@ namespace AgentEngine.ReflectionCodeGen
                 int Dot = Path.LastIndexOf('.');
                 return Dot < 0 ? "" : Path[..Dot];
             }
-            FSType Resolve(FSType Type, string CurrentNamespace)
+            FSType Resolve(FSType Type, string CurrentNamespace, bool bEventOnly = false)
             {
                 var Resolved = Type;
                 if (Type.Element != null)
@@ -43,6 +43,13 @@ namespace AgentEngine.ReflectionCodeGen
                     var Delegate = Data.Delegates.FirstOrDefault(Candidate => Candidate.NativeName == Type.NativeName);
                     if (Delegate == null)
                         return Resolved;
+                    if (bEventOnly)
+                    {
+                        string ParametersTS = string.Join(", ", Delegate.Parameters.Select(Parameter =>
+                            $"{Parameter.Name}: {Resolve(Parameter.Type, CurrentNamespace).TSType}"));
+                        string ReturnTS = Resolve(Delegate.ReturnType, CurrentNamespace).TSType;
+                        return Resolved with { TSType = $"EventDelegate<({ParametersTS}) => {ReturnTS}>" };
+                    }
                     string DelegatePath = Delegate.TSPath;
                     if (CurrentNamespace.Length > 0 && DelegatePath.StartsWith(CurrentNamespace + ".", StringComparison.Ordinal))
                         DelegatePath = DelegatePath[(CurrentNamespace.Length + 1)..];
@@ -77,7 +84,7 @@ namespace AgentEngine.ReflectionCodeGen
                 return Type with
                 {
                     Properties = Type.Properties.Select(Property =>
-                        Property with { Type = Resolve(Property.Type, CurrentNamespace) }).ToImmutableArray(),
+                        Property with { Type = Resolve(Property.Type, CurrentNamespace, Property.EventOnly) }).ToImmutableArray(),
                     Methods = Type.Methods.Select(Method => Method with
                     {
                         ReturnType = Resolve(Method.ReturnType, CurrentNamespace),
@@ -97,7 +104,7 @@ namespace AgentEngine.ReflectionCodeGen
                 };
             }).ToImmutableArray();
             var StaticValues = Data.StaticValues.Select(Value =>
-                Value with { Type = Resolve(Value.Type, NamespaceOf(Value.TSPath)) }).ToImmutableArray();
+                Value with { Type = Resolve(Value.Type, NamespaceOf(Value.TSPath), Value.EventOnly) }).ToImmutableArray();
             var Delegates = Data.Delegates.Select(Delegate =>
             {
                 string CurrentNamespace = NamespaceOf(Delegate.TSPath);

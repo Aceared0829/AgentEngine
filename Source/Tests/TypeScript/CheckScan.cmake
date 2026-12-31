@@ -49,6 +49,78 @@ set(NoexceptFalse "${TEST_ROOT}/NoexceptFalse.h")
 file(WRITE "${NoexceptFalse}" "#include <AgentEngine/Reflection/Annotations.h>\nAGENT_CLASS(TSExport, TSSubclassable) class Good { public: AGENT_CONSTRUCTOR(TSExport) Good() = default; AGENT_FUNCTION(TSExport, TSOverride) virtual int Method() noexcept(false); };\n")
 run_scan("${NoexceptFalse}" 0)
 
+# 跨入口头的委托别名应能在合并后解析，且与入口头顺序无关。
+set(DelegateAliasHeader "${TEST_ROOT}/DelegateAlias.h")
+set(DelegateUserHeader "${TEST_ROOT}/DelegateUser.h")
+file(WRITE "${DelegateAliasHeader}" "#include <AgentEngine/Reflection/Annotations.h>\n#include <AgentEngine/Reflection/Delegate.h>\nnamespace Cross { AGENT_DELEGATE(TSExport) using FCrossPing = AgentEngine::TMulticastDelegate<void(int)>; }\n")
+file(WRITE "${DelegateUserHeader}" "#include <AgentEngine/Reflection/Annotations.h>\n#include \"${DelegateAliasHeader}\"\nnamespace Cross { AGENT_FUNCTION(TSExport) void UseCross(FCrossPing Handler, int Value); }\n")
+execute_process(COMMAND "${DOTNET}" "${TOOL}"
+    --header "${DelegateAliasHeader}" --header "${DelegateUserHeader}"
+    --module ProbeCross --out "${TEST_ROOT}/ProbeCross.cpp" --ts-dir "${TEST_ROOT}/ts-cross" --
+    "-resource-dir=${RESOURCE}" "-I${INCLUDE}"
+    RESULT_VARIABLE CrossStatus OUTPUT_VARIABLE CrossOut ERROR_VARIABLE CrossErr)
+if(NOT CrossStatus EQUAL 0)
+    message(FATAL_ERROR "Cross-header delegate (alias first) failed: ${CrossOut}\n${CrossErr}")
+endif()
+execute_process(COMMAND "${DOTNET}" "${TOOL}"
+    --header "${DelegateUserHeader}" --header "${DelegateAliasHeader}"
+    --module ProbeCross --out "${TEST_ROOT}/ProbeCross.cpp" --ts-dir "${TEST_ROOT}/ts-cross" --
+    "-resource-dir=${RESOURCE}" "-I${INCLUDE}"
+    RESULT_VARIABLE CrossRevStatus OUTPUT_VARIABLE CrossRevOut ERROR_VARIABLE CrossRevErr)
+if(NOT CrossRevStatus EQUAL 0)
+    message(FATAL_ERROR "Cross-header delegate (user first) failed: ${CrossRevOut}\n${CrossRevErr}")
+endif()
+
+# 多个独立错误（缺失入口头、多个未知类型）应在单次扫描中全部报告。
+execute_process(COMMAND "${DOTNET}" "${TOOL}"
+    --header "${TEST_ROOT}/MissingOne.h" --header "${TEST_ROOT}/MissingTwo.h"
+    --module ProbeMissing --out "${TEST_ROOT}/ProbeMissing.cpp" --ts-dir "${TEST_ROOT}/ts-missing" --
+    "-resource-dir=${RESOURCE}" "-I${INCLUDE}"
+    RESULT_VARIABLE MissingStatus OUTPUT_VARIABLE MissingOut ERROR_VARIABLE MissingErr)
+if(NOT MissingStatus EQUAL 1)
+    message(FATAL_ERROR "Missing headers should fail with 1, got ${MissingStatus}")
+endif()
+if(NOT MissingErr MATCHES "MissingOne\\.h" OR NOT MissingErr MATCHES "MissingTwo\\.h")
+    message(FATAL_ERROR "Expected both missing headers to be reported, got:\n${MissingErr}")
+endif()
+
+set(TwoUnknown "${TEST_ROOT}/TwoUnknown.h")
+file(WRITE "${TwoUnknown}" "#include <AgentEngine/Reflection/Annotations.h>\nUnknownAlpha First();\nUnknownBeta Second();\n")
+run_scan("${TwoUnknown}" 1)
+if(NOT ScanErrors MATCHES "UnknownAlpha" OR NOT ScanErrors MATCHES "UnknownBeta")
+    message(FATAL_ERROR "Expected both unknown types to be reported, got:\n${ScanErrors}")
+endif()
+
+# 缺失入口头不应阻断同一次扫描中其余有效入口头的诊断收集。
+execute_process(COMMAND "${DOTNET}" "${TOOL}"
+    --header "${TEST_ROOT}/MissingMix.h" --header "${TwoUnknown}"
+    --module ProbeMix --out "${TEST_ROOT}/ProbeMix.cpp" --ts-dir "${TEST_ROOT}/ts-mix" --
+    "-resource-dir=${RESOURCE}" "-I${INCLUDE}"
+    RESULT_VARIABLE MixStatus OUTPUT_VARIABLE MixOut ERROR_VARIABLE MixErr)
+if(NOT MixStatus EQUAL 1)
+    message(FATAL_ERROR "Mixed missing/invalid headers should fail with 1, got ${MixStatus}")
+endif()
+if(NOT MixErr MATCHES "MissingMix\\.h" OR NOT MixErr MATCHES "UnknownAlpha" OR NOT MixErr MATCHES "UnknownBeta")
+    message(FATAL_ERROR "Expected missing header and both unknown types to be reported, got:\n${MixErr}")
+endif()
+
+# 同一头文件内的 Clang 解析错误不应掩盖独立的宏选项诊断。
+set(ParseAndMacro "${TEST_ROOT}/ParseAndMacro.h")
+file(WRITE "${ParseAndMacro}" "#include <AgentEngine/Reflection/Annotations.h>\nUnknownGamma Bad();\nAGENT_FUNCTION(TSExport, BadOption) void Good();\n")
+run_scan("${ParseAndMacro}" 1)
+if(NOT ScanErrors MATCHES "AHT1003" OR NOT ScanErrors MATCHES "UnknownGamma" OR
+   NOT ScanErrors MATCHES "AHT1005" OR NOT ScanErrors MATCHES "BadOption")
+    message(FATAL_ERROR "Expected both parse error and macro option diagnostic, got:\n${ScanErrors}")
+endif()
+
+set(ParseAndClass "${TEST_ROOT}/ParseAndClass.h")
+file(WRITE "${ParseAndClass}" "#include <AgentEngine/Reflection/Annotations.h>\nUnknownDelta Broken();\nAGENT_CLASS()\nvoid NotAClass();\n")
+run_scan("${ParseAndClass}" 1)
+if(NOT ScanErrors MATCHES "AHT1003" OR NOT ScanErrors MATCHES "UnknownDelta" OR
+   NOT ScanErrors MATCHES "AHT1009" OR NOT ScanErrors MATCHES "AGENT_CLASS")
+    message(FATAL_ERROR "Expected both parse error and AGENT_CLASS diagnostic, got:\n${ScanErrors}")
+endif()
+
 set(Cases
     "Duplicate^AGENT_FUNCTION(TSExport, TSName=\"same\") int One()@SEMI@ AGENT_FUNCTION(TSExport, TSName=\"same\") int Two()@SEMI@^duplicate"
     "Access^AGENT_FUNCTION(TSExport, TSReadOnly, TSReadWrite) int Bad()@SEMI@^TSRead"

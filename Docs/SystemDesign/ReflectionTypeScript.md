@@ -207,14 +207,17 @@ TS 创建的实例可以作为指针或引用参数传回 C++，与 C++ 实例�
 
 同一原生对象在同一注册表内按地址、类型和访问视图保持一个 JS 包装，因此同视图的 `===` 反映对象身份。可变与只读视图使用不同包装，避免常量引用绕过只读约束；包装释放后移除对应条目。`dispose()` 可重复调用，释放后访问属性或方法会抛错。
 
+通过跨线程 `TSThreadSafe` 回派传入的类指针/引用参数使用独立的临时借用包装（不写入共享身份表），绑定 `BorrowScope` 有效期。该临时包装仅在本次回派有效，超时或回派结束后自动失效（后续访问抛 `DISPOSED_OBJECT`）；为防止悬空访问，临时借用包装禁止作为 `TSAsync` 接收者或参数（含容器、`optional` 与结构体字段），违反时抛 `INVALID_VALUE`。模块运行时的构造器、身份表与委托回调引用跟随 JS 环境清理钩子（`napi_add_env_cleanup_hook`）释放，导出对象 `exports` 被 GC 回收不会提前失效仍存活的函数或实例；原生包装在 `napi_unwrap` 与读取内部头前均先通过 `napi_type_tag` 校验归属。
+
 ## 调用与线程模型
 
 - 普通调用在加载扩展的 JS 线程上同步执行；`TSAsync` 函数/方法返回 Promise，在 `napi_async_work` 工作线程执行 C++，完成时回 JS 线程 resolve/reject。
 - C++ 在 JS 线程内调用被 TS 重写的虚函数时同步进入 JS；JS 重入 C++ 允许。
 - 多播委托从非 JS 线程 `Broadcast` 时按值快照参数并通过 `ScriptDispatcher::Post` 投递到 JS 线程，不阻塞调用方；参数不能包含类句柄/裸指针。单播委托和 `TSOverride` 默认在非 JS 线程拒绝，只有显式 `TSThreadSafe` 才通过 `InvokeSync` 同步回派。
 - `InvokeSync` 在 JS 线程内联执行，其他线程带超时等待；JS 线程不得同步等待调用方线程，否则返回可能的死锁错误。环境关闭时 `Post` 返回 false、`InvokeSync` 返回 `INTERNAL_ERROR`。
-- 借用对象与宿主服务在调用期间必须有效；异步参数转换在 JS 线程完成并保活顶层对象句柄。
-- QuickJS 后端由 `Interop/QuickJS/Shim` 提供等价的 TSFN 与 async work，由 JS 线程上的 `PumpPending` 驱动 `CallJs`/`Complete`；同步调用、Promise 和跨线程回派语义与 Node 后端一致。宿主必须按 D3 宿主 API 循环驱动 `Pump`，否则异步完成不会执行。
+- 借用对象与宿主服务在调用期间必须有效；`TSAsync` 参数转换在 JS 线程同步完成，并为 JS 持有的对象（含容器、`optional` 与结构体字段内的类句柄）保留保活引用直至异步工作结束。跨线程回派传入的临时借用对象禁止逃逸到 `TSAsync` 调用，否则抛 `INVALID_VALUE`。
+- 同步调用只在参数转换（可能执行 JS getter）全部完成后才进入 `BorrowScope` 活动计数，避免超时清理与 JS getter 重入形成循环等待。
+- QuickJS 后端由 `Interop/QuickJS/Shim` 提供等价的 TSFN、async work、环境清理钩子与类型标签声明，由 JS 线程上的 `PumpPending` 驱动 `CallJs`/`Complete`；延迟求值的顶层 `await` 模块 Promise 由宿主持续追踪，拒绝后通过 `HasError()`/`LastError()` 上报。宿主必须按 D3 宿主 API 循环驱动 `Pump`，否则异步完成不会执行。
 
 ## 运行时热路径
 
@@ -273,8 +276,8 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 ## 异步与跨线程（D2）
 
 - `AGENT_FUNCTION(TSExport, TSAsync)` 生成 `Promise<T>`；`void` 为 `Promise<void>`，`std::expected<T, std::string>` 为 `Promise<T>`。调用时 JS 线程同步完成参数转换/对象保活，C++ 在 `napi_async_work` 工作线程执行，完成时回 JS 线程 resolve；`std::expected` 失败或 C++ 异常 reject 为带 `code` 的 `AgentError`。`TSAsync` 支持自由函数、实例方法和静态方法，不能与 `TSOverride` 组合。
-- `ScriptDispatcher` 位于 `Runtime/Interop`：`IsScriptThread`、`Post(MoveOnlyTask)`、`InvokeSync(Task)`；N-API 用 `napi_threadsafe_function` 实现，TSFN unref 不阻止 Node 退出，关闭阶段 drain/cancel 未执行任务。`InvokeSync` 在 JS 线程内联，跨线程带 5 秒超时。
-- 多播委托从非 JS 线程 `Broadcast` 时按值快照参数并 `Post`；生成期拒绝类句柄/裸指针参数。单播委托与 `TSOverride` 默认拒绝非 JS 线程，显式 `AGENT_DELEGATE(TSExport, TSThreadSafe)` / `AGENT_FUNCTION(TSExport, TSThreadSafe)` 启用 `InvokeSync`。
+- `ScriptDispatcher` 位于 `Runtime/Interop`：`IsScriptThread`、`Post(MoveOnlyTask)`、`InvokeSync(Task)`；N-API 用 `napi_threadsafe_function` 实现，TSFN unref 不阻止 Node 退出，关闭阶段 drain/cancel 未执行任务，并在 `CallDispatcher` 收到空 `env` 时安全跳过已释放状态。`InvokeSync` 在 JS 线程内联，跨线程对排队与已开始执行均保持 5 秒超时保护；超时后 `ProxyState` 的活动计数仍由 JS 线程闭包持有至回调实际退出（`dispose()` 持续拒绝），临时借用包装通过 `BorrowScope` 失效（后续访问抛 `DISPOSED_OBJECT`）。
+- 多播委托从非 JS 线程 `Broadcast` 时按值快照参数并 `Post`；生成期拒绝类句柄/裸指针参数。单播委托与 `TSOverride` 默认拒绝非 JS 线程，显式 `AGENT_DELEGATE(TSExport, TSThreadSafe)` / `AGENT_FUNCTION(TSExport, TSThreadSafe)` 启用 `InvokeSync`。`TSEvent` 可标记在委托别名或属性上，均禁止脚本外部 `broadcast` 与 `clear`。
 - 跨线程多播的 JS 异常在 JS 线程清理 pending exception，并通过全局 `SetDelegateErrorHandler`/默认 stderr 上报；实例级错误处理器仍用于 JS 线程内的同步广播。`InvokeSync` 的死锁契约：调用线程阻塞等待 JS 线程；JS 线程不得同时同步等待调用方线程，否则超时返回错误。
 
 ## 后端抽象与 QuickJS-NG（D3）

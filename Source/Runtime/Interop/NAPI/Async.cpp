@@ -173,7 +173,7 @@ namespace AgentEngine::Interop::Detail
             if (Count < Required || Count > Function.Parameters.size())
                 throw std::runtime_error("Argument count mismatch for async function '" + Function.Name + "'");
             auto Converted = ConvertArguments(Env, *Runtime, Function.Parameters, Count, Values,
-                                              Function.ParameterNames);
+                                              Function.ParameterNames, /*bRetainLifetimes=*/true);
             auto* State = new AsyncState;
             State->Owner = Runtime;
             State->Function = &Function;
@@ -195,36 +195,14 @@ namespace AgentEngine::Interop::Detail
             const auto* NativeMethod = Data.NativeMethod;
             if (!NativeMethod)
                 throw std::runtime_error("Missing native async method description");
-            ObjectRecord* Instance = NativeMethod->bStatic ? nullptr : &GetObject(Env, CallArgs.This);
-            if (Instance && Instance->Native.Type != Data.TypeEntry->NativeType)
-                throw Error("INVALID_VALUE", "Class object type mismatch");
-            if (Instance && Instance->ScriptProxy && Data.MethodEntry->PureVirtual)
-                throw Error("INVALID_VALUE", "Pure virtual method cannot be called directly");
-            NativeObject Receiver{};
-            if (Instance)
-            {
-                Receiver = Instance->Native;
-                Receiver.Owned.reset();
-                Receiver.Lifetime = Instance->Owned;
-            }
-            std::size_t Count = CallArgs.Count;
-            napi_value* Values = CallArgs.Values;
-            while (Count > NativeMethod->RequiredArguments && IsUndefined(Env, Values[Count - 1]))
-                --Count;
-            if (Count < NativeMethod->RequiredArguments || Count > NativeMethod->ParameterTypes.size())
-                throw std::runtime_error("Argument count mismatch for async method '" + Data.MethodEntry->Name + "'");
-            auto Converted = ConvertArguments(Env, *Runtime, NativeMethod->ParameterTypes, Count, Values,
-                                              Data.MethodEntry->ParameterNames);
-            if (!NativeMethod->bStatic && (Instance->Disposed || !Instance->Native.Pointer))
-                DisposedError(Env);
-            if (Instance && Instance->Native.Type != Data.TypeEntry->NativeType)
-                throw Error("INVALID_VALUE", "Class object type mismatch");
+            auto Prepared = PrepareMethodCall(Env, *Runtime, CallArgs, *Data.TypeEntry,
+                                              *Data.MethodEntry, *NativeMethod, /*bRetainLifetimes=*/true);
             auto* State = new AsyncState;
             State->Owner = Runtime;
             State->MethodEntry = Data.MethodEntry;
             State->TypeEntry = Data.TypeEntry;
-            State->Args = std::move(Converted);
-            State->Receiver = Receiver;
+            State->Args = std::move(Prepared.Args);
+            State->Receiver = std::move(Prepared.Receiver);
             State->bMethod = true;
             return BeginAsync(Env, State);
         });

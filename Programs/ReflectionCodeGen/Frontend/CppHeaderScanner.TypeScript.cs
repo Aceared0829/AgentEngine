@@ -134,8 +134,34 @@ namespace AgentEngine.ReflectionCodeGen
             }
             if (ValueType.StartsWith("AgentEngine::TDelegate<", StringComparison.Ordinal) ||
                 ValueType.StartsWith("AgentEngine::TMulticastDelegate<", StringComparison.Ordinal))
+            {
+                // 委托别名可能定义在另一份已登记的入口头中；这里保留限定别名，合并后再由 TypeScriptValidator 校验。
+                var Unwrapped = Native;
+                if (Unwrapped.kind is CXTypeKind.CXType_LValueReference or CXTypeKind.CXType_Pointer)
+                    Unwrapped = clang.getPointeeType(Unwrapped);
+                if (Unwrapped.kind == CXTypeKind.CXType_Elaborated)
+                    Unwrapped = clang.Type_getNamedType(Unwrapped);
+                var AliasDeclaration = clang.getTypeDeclaration(Unwrapped);
+                if (AliasDeclaration.Kind is CXCursor_TypeAliasDecl or CXCursor_TypedefDecl)
+                {
+                    string AliasQualified = GetQualifiedName(AliasDeclaration, Origin, Diagnostics) ?? "";
+                    if (AliasQualified.Length == 0)
+                        return null;
+                    if (bPointer)
+                        return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                            $"pointer to delegate '{NativeType}' is not supported in TypeScript");
+                    if (bParameter && bReference && !bReadOnly)
+                        return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                            $"writable delegate reference '{NativeType}' is not supported; pass by value or const reference");
+                    return new FSType(FTSTypeKind.Delegate, AliasQualified, AliasQualified,
+                        AliasQualified.Split("::")[^1], bReference, false, bReadOnly, 0, AliasQualified)
+                    {
+                        FunctionLiteral = bParameter
+                    };
+                }
                 return ErrorTypeScript<FSType>(Diagnostics, Origin,
                     $"delegate type '{NativeType}' must be declared with AGENT_DELEGATE");
+            }
 
             if (ValueType.StartsWith("std::unique_ptr<", StringComparison.Ordinal))
             {
@@ -696,9 +722,10 @@ namespace AgentEngine.ReflectionCodeGen
                         bool bConstant = Regex.IsMatch(Encoding.UTF8.GetString(Source,
                             (int)GetOffset(Target.Extent.Start), (int)(GetOffset(Target.Extent.End) - GetOffset(Target.Extent.Start))), @"\bconstexpr\b");
                         Builder.AddProperty(new(NativeMember, Name, Path, NativePath, PropertyType,
-                            Options.TSReadOnly, Target.Kind == CXCursor_VarDecl, Description, Origin, bConstant)
+                            Options.TSReadOnly || Options.TSEvent, Target.Kind == CXCursor_VarDecl, Description, Origin, bConstant)
                         {
-                            IsConst = clang.isConstQualifiedType(clang.getCursorType(Target)) != 0
+                            IsConst = clang.isConstQualifiedType(clang.getCursorType(Target)) != 0,
+                            EventOnly = Options.TSEvent
                         });
                     }
                     else if (Annotation == "AGENT_FUNCTION" && Target.Kind == CXCursor_CXXMethod)
@@ -866,10 +893,11 @@ namespace AgentEngine.ReflectionCodeGen
                 bool bConstant = Regex.IsMatch(Encoding.UTF8.GetString(Source,
                     (int)GetOffset(Variable.Extent.Start), (int)(GetOffset(Variable.Extent.End) - GetOffset(Variable.Extent.Start))), @"\bconstexpr\b");
                 StaticValues.Add(new(NativeVariable, VariableName, VariablePath, NativePath, OwnerName,
-                    VariableType, Options.TSReadOnly,
+                    VariableType, Options.TSReadOnly || Options.TSEvent,
                     DocCommentParser.Parse(Encoding.UTF8.GetString(Source, 0, (int)GetOffset(Marker.Location))), Origin, bConstant)
                 {
-                    IsConst = clang.isConstQualifiedType(clang.getCursorType(Variable)) != 0
+                    IsConst = clang.isConstQualifiedType(clang.getCursorType(Variable)) != 0,
+                    EventOnly = Options.TSEvent
                 });
                 }
                 catch (DiagnosticAbort)

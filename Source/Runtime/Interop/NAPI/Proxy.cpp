@@ -125,6 +125,56 @@ namespace AgentEngine::Interop::Detail
         std::thread::id Thread{};
         napi_ref BasePrototypeRef = nullptr;
         std::unordered_map<std::string_view, const Method*> Methods;
+        std::atomic<bool> Alive{true};
+        std::weak_ptr<std::atomic<std::size_t>> ActiveCounter;
+    };
+
+    struct ProxyActiveGuard
+    {
+        std::shared_ptr<std::atomic<std::size_t>> Counter;
+        explicit ProxyActiveGuard(std::shared_ptr<std::atomic<std::size_t>> InCounter)
+            : Counter(std::move(InCounter))
+        {
+            if (Counter)
+                Counter->fetch_add(1, std::memory_order_relaxed);
+        }
+        ~ProxyActiveGuard()
+        {
+            if (Counter)
+                Counter->fetch_sub(1, std::memory_order_relaxed);
+        }
+        ProxyActiveGuard(const ProxyActiveGuard&) = delete;
+        ProxyActiveGuard& operator=(const ProxyActiveGuard&) = delete;
+    };
+
+    struct ScopedBorrowScope
+    {
+        std::shared_ptr<BorrowScope> Previous;
+        std::shared_ptr<BorrowScope> Scope;
+        explicit ScopedBorrowScope(std::shared_ptr<BorrowScope> InScope)
+            : Previous(GetCurrentBorrowScope()), Scope(std::move(InScope))
+        {
+            SetCurrentBorrowScope(Scope);
+        }
+        ~ScopedBorrowScope()
+        {
+            SetCurrentBorrowScope(std::move(Previous));
+            if (Scope)
+                Scope->Invalidate();
+        }
+        ScopedBorrowScope(const ScopedBorrowScope&) = delete;
+        ScopedBorrowScope& operator=(const ScopedBorrowScope&) = delete;
+    };
+
+    struct ProxyHolder
+    {
+        std::shared_ptr<ProxyContext> Context;
+    };
+
+    struct ProxyInvokeOutcome
+    {
+        bool Invoked = false;
+        std::any Value;
     };
 
     napi_value ProxyObject(napi_env Env, napi_ref WeakObject)
@@ -165,17 +215,25 @@ namespace AgentEngine::Interop::Detail
 
     bool ProxyHasOverride(void* RawContext, std::string_view Name)
     {
-        auto& Context = *static_cast<ProxyContext*>(RawContext);
+        auto* Holder = static_cast<ProxyHolder*>(RawContext);
+        if (!Holder || !Holder->Context || !Holder->Context->Alive.load(std::memory_order_acquire))
+            throw Error("DISPOSED_OBJECT", "Disposed class object");
+        auto ContextPtr = Holder->Context;
+        auto& Context = *ContextPtr;
         if (std::this_thread::get_id() != Context.Thread)
         {
             auto It = Context.Methods.find(Name);
             if (It == Context.Methods.end() || !It->second->ThreadSafe)
                 throw Error("INTERNAL_ERROR",
                             "TypeScript override inspection from another thread is not supported");
-            auto Result = Context.Owner->Dispatcher->InvokeSync([&Context, Name]() -> std::any
-            {
-                return std::any(ProxyHasOverrideOnScriptThread(Context, Name));
-            });
+            std::string NameCopy(Name);
+            auto Result = Context.Owner->Dispatcher->InvokeSync(
+                [ContextPtr, NameCopy = std::move(NameCopy)]() -> std::any
+                {
+                    if (!ContextPtr->Alive.load(std::memory_order_acquire))
+                        throw Error("DISPOSED_OBJECT", "Disposed class object");
+                    return std::any(ProxyHasOverrideOnScriptThread(*ContextPtr, NameCopy));
+                });
             if (!Result)
                 throw Result.error();
             return std::any_cast<bool>(*Result);
@@ -185,6 +243,9 @@ namespace AgentEngine::Interop::Detail
 
     bool ProxyHasOverrideOnScriptThread(ProxyContext& Context, std::string_view Name)
     {
+        if (!Context.Owner || !Context.Owner->EnvAlive.load(std::memory_order_acquire) ||
+            !Context.WeakObject || !Context.BasePrototypeRef)
+            throw Error("DISPOSED_OBJECT", "Disposed class object");
         napi_env Env = Context.Env;
         napi_ref WeakObject = Context.WeakObject;
         napi_value Object = ProxyObject(Env, WeakObject);
@@ -209,20 +270,46 @@ namespace AgentEngine::Interop::Detail
     std::any ProxyInvoke(void* RawContext, std::string_view Name, std::span<const std::any> Args,
                          bool* bInvoked)
     {
-        auto& Context = *static_cast<ProxyContext*>(RawContext);
+        auto* Holder = static_cast<ProxyHolder*>(RawContext);
+        if (!Holder || !Holder->Context || !Holder->Context->Alive.load(std::memory_order_acquire))
+            throw Error("DISPOSED_OBJECT", "Disposed class object");
+        auto ContextPtr = Holder->Context;
+        auto& Context = *ContextPtr;
         if (std::this_thread::get_id() != Context.Thread)
         {
             auto It = Context.Methods.find(Name);
             if (It == Context.Methods.end() || !It->second->ThreadSafe)
                 throw Error("INTERNAL_ERROR",
                             "TypeScript override invocation from another thread is not supported");
-            auto Result = Context.Owner->Dispatcher->InvokeSync([&Context, Name, Args, bInvoked]() -> std::any
-            {
-                return ProxyInvokeOnScriptThread(Context, Name, Args, bInvoked);
-            });
+            std::string NameCopy(Name);
+            std::vector<std::any> ArgsSnapshot(Args.begin(), Args.end());
+            auto ActiveRef = Context.ActiveCounter.lock();
+            auto ActiveHold = ActiveRef ? std::make_shared<ProxyActiveGuard>(std::move(ActiveRef))
+                                        : std::shared_ptr<ProxyActiveGuard>{};
+            auto Borrow = std::make_shared<BorrowScope>();
+            auto Result = Context.Owner->Dispatcher->InvokeSync(
+                [ContextPtr, NameCopy = std::move(NameCopy),
+                 ArgsSnapshot = std::move(ArgsSnapshot),
+                 ActiveHold = std::move(ActiveHold), Borrow]() mutable -> std::any
+                {
+                    if (!ContextPtr->Alive.load(std::memory_order_acquire))
+                        throw Error("DISPOSED_OBJECT", "Disposed class object");
+                    ScopedBorrowScope ScopeGuard(Borrow);
+                    ProxyInvokeOutcome Outcome;
+                    Outcome.Value = ProxyInvokeOnScriptThread(*ContextPtr, NameCopy, ArgsSnapshot,
+                                                              &Outcome.Invoked);
+                    return std::any(std::move(Outcome));
+                });
             if (!Result)
+            {
+                // 超时或关闭后返回前，等待当前对借用对象的原生访问结束并永久标记失效，防止 UAF。
+                Borrow->Invalidate();
                 throw Result.error();
-            return std::move(*Result);
+            }
+            auto Outcome = std::any_cast<ProxyInvokeOutcome>(std::move(*Result));
+            if (bInvoked)
+                *bInvoked = Outcome.Invoked;
+            return std::move(Outcome.Value);
         }
         return ProxyInvokeOnScriptThread(Context, Name, Args, bInvoked);
     }
@@ -230,6 +317,9 @@ namespace AgentEngine::Interop::Detail
     std::any ProxyInvokeOnScriptThread(ProxyContext& Context, std::string_view Name,
                                        std::span<const std::any> Args, bool* bInvoked)
     {
+        if (!Context.Owner || !Context.Owner->EnvAlive.load(std::memory_order_acquire) ||
+            !Context.WeakObject || !Context.BasePrototypeRef)
+            throw Error("DISPOSED_OBJECT", "Disposed class object");
         napi_env Env = Context.Env;
         napi_ref WeakObject = Context.WeakObject;
         std::shared_ptr<Runtime> Owner = Context.Owner;
@@ -303,20 +393,28 @@ namespace AgentEngine::Interop::Detail
 
     void DestroyProxyContext(void* RawContext)
     {
-        auto* Context = static_cast<ProxyContext*>(RawContext);
+        auto* Holder = static_cast<ProxyHolder*>(RawContext);
+        if (!Holder)
+            return;
+        auto Context = std::move(Holder->Context);
+        delete Holder;
         if (!Context)
             return;
-        if (Context->WeakObject)
+        Context->Alive.store(false, std::memory_order_release);
+        if (Context->Owner && Context->Owner->EnvAlive.load(std::memory_order_acquire) &&
+            std::this_thread::get_id() == Context->Thread)
         {
-            napi_delete_reference(Context->Env, Context->WeakObject);
-            Context->WeakObject = nullptr;
+            if (Context->WeakObject)
+            {
+                napi_delete_reference(Context->Env, Context->WeakObject);
+                Context->WeakObject = nullptr;
+            }
+            if (Context->BasePrototypeRef)
+            {
+                napi_delete_reference(Context->Env, Context->BasePrototypeRef);
+                Context->BasePrototypeRef = nullptr;
+            }
         }
-        if (Context->BasePrototypeRef)
-        {
-            napi_delete_reference(Context->Env, Context->BasePrototypeRef);
-            Context->BasePrototypeRef = nullptr;
-        }
-        delete Context;
     }
 
     std::shared_ptr<ProxyState> MakeProxyState(napi_env Env, const std::shared_ptr<Runtime>& Owner,
@@ -337,17 +435,26 @@ namespace AgentEngine::Interop::Detail
                 napi_delete_reference(Env, Weak);
             throw;
         }
-        auto* Context = new ProxyContext{Env, Weak, Owner, Export, std::this_thread::get_id(), BasePrototypeRef, {}};
+        auto Context = std::make_shared<ProxyContext>();
+        Context->Env = Env;
+        Context->WeakObject = Weak;
+        Context->Owner = Owner;
+        Context->Export = Export;
+        Context->Thread = std::this_thread::get_id();
+        Context->BasePrototypeRef = BasePrototypeRef;
         for (const auto& Method : Export->Methods)
             Context->Methods.emplace(Method.Name, &Method);
+        auto* Holder = new ProxyHolder{Context};
         ProxyCallbacks Callbacks{&ProxyInvoke, &ProxyHasOverride, &DestroyProxyContext};
         try
         {
-            return std::make_shared<ProxyState>(Context, Callbacks);
+            auto State = std::make_shared<ProxyState>(Holder, Callbacks);
+            Context->ActiveCounter = State->ActiveToken();
+            return State;
         }
         catch (...)
         {
-            DestroyProxyContext(Context);
+            DestroyProxyContext(Holder);
             throw;
         }
     }

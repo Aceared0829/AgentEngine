@@ -72,8 +72,7 @@ if(AGENT_ENABLE_QUICKJS)
         include(FetchContent)
         FetchContent_Declare(quickjs_ng
             GIT_REPOSITORY https://github.com/quickjs-ng/quickjs.git
-            GIT_TAG 56499f410f593162fe2b64c782ca684fe0a3617d
-            GIT_SHALLOW TRUE)
+            GIT_TAG 56499f410f593162fe2b64c782ca684fe0a3617d)
         FetchContent_MakeAvailable(quickjs_ng)
         set(AGENT_QUICKJS_SOURCE_DIR "${quickjs_ng_SOURCE_DIR}")
     else()

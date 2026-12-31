@@ -122,9 +122,9 @@ namespace AgentEngine.ReflectionCodeGen
                 }
                 else if (Option == "TSEvent")
                 {
-                    if (Annotation != "AGENT_DELEGATE")
+                    if (Annotation is not ("AGENT_DELEGATE" or "AGENT_PROPERTY"))
                         return Fail(Diagnostics, Location, DiagnosticCodes.InvalidTypeScriptOption,
-                            "TSEvent is only valid on AGENT_DELEGATE");
+                            "TSEvent is only valid on AGENT_DELEGATE or AGENT_PROPERTY");
                     bEvent = true;
                 }
                 else if (Option == "TSSubclassable")
@@ -184,13 +184,16 @@ namespace AgentEngine.ReflectionCodeGen
             if ((bReadOnly && bReadWrite) || (bLegacyReadOnly && (bReadOnly || bReadWrite)))
                 return Fail(Diagnostics, Location, DiagnosticCodes.InvalidTypeScriptOption,
                     "TSReadOnly and TSReadWrite are mutually exclusive");
+            if (bEvent && bReadWrite)
+                return Fail(Diagnostics, Location, DiagnosticCodes.InvalidTypeScriptOption,
+                    "TSEvent cannot be combined with TSReadWrite");
             if ((bReadOnly || bReadWrite || bSubclassable || bOverride || bEvent || bAsync || bThreadSafe ||
                  TSName != null) && !bExport)
                 return Fail(Diagnostics, Location, DiagnosticCodes.InvalidTypeScriptOption,
                     "TypeScript options require TSExport");
-            if (Annotation == "AGENT_PROPERTY" && bExport && !bReadOnly && !bReadWrite)
+            if (Annotation == "AGENT_PROPERTY" && bExport && !bReadOnly && !bReadWrite && !bEvent)
                 return Fail(Diagnostics, Location, DiagnosticCodes.InvalidTypeScriptOption,
-                    "TS property requires TSReadOnly or TSReadWrite");
+                    "TS property requires TSReadOnly, TSReadWrite, or TSEvent");
             if (CliOptions.Count > 0 && !bCLI)
                 return Fail(Diagnostics, Location, DiagnosticCodes.InvalidCliOption,
                     "CLI options require CLIImport");

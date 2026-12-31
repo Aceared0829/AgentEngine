@@ -39,6 +39,15 @@ test('concurrent async work resolves independently', async () => {
     assert.deepEqual(values, [2, 4, 6, 8, 10]);
 });
 
+test('TSAsync retains class handles inside containers across dispose', async () => {
+    const first = new api.Counter(10);
+    const second = new api.Counter(32);
+    const pending = api.SumCountersAsync([first, second]);
+    first.dispose();
+    second.dispose();
+    assert.equal(await pending, 42);
+});
+
 test('cross-thread multicast broadcast posts a value snapshot', async () => {
     const source = new api.EventSource();
     const values = [];
@@ -47,6 +56,20 @@ test('cross-thread multicast broadcast posts a value snapshot', async () => {
     for (let attempt = 0; attempt < 100 && values.length === 0; ++attempt)
         await new Promise(resolve => setTimeout(resolve, 10));
     assert.deepEqual(values, [9]);
+    handle.dispose();
+    source.dispose();
+});
+
+test('high-frequency cross-thread multicast broadcasts deliver all snapshots in order', async () => {
+    const source = new api.EventSource();
+    const count = 200;
+    const values = [];
+    const handle = source.onPing.add(value => values.push(value));
+    source.startPingBurst(count);
+    for (let attempt = 0; attempt < 200 && values.length < count; ++attempt)
+        await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(values.length, count);
+    assert.deepEqual(values, Array.from({ length: count }, (_, index) => index));
     handle.dispose();
     source.dispose();
 });
@@ -85,6 +108,90 @@ test('TSThreadSafe TSOverride method uses InvokeSync', async () => {
         await new Promise(resolve => setTimeout(resolve, 10));
     }
     assert.equal(result, 1005);
+    api.joinTaskThread();
+    task.dispose();
+});
+
+test('InvokeSync re-entrant timeout unblocks deadlock and protects objects and ActiveGuard', async () => {
+    let disposeError = null;
+    let counterError = null;
+    let asyncArgError = null;
+    let asyncReceiverError = null;
+    class DeadlockTask extends api.Task {
+        constructor() {
+            super(1);
+        }
+        threadWithCounter(counter) {
+            try {
+                api.SumCountersAsync([counter]);
+            } catch (error) {
+                asyncArgError = error;
+            }
+            try {
+                counter.addAsync(1);
+            } catch (error) {
+                asyncReceiverError = error;
+            }
+            api.joinTaskThread();
+            try {
+                this.dispose();
+            } catch (error) {
+                disposeError = error;
+            }
+            try {
+                counter.Read();
+            } catch (error) {
+                counterError = error;
+            }
+            return 42;
+        }
+    }
+    const task = new DeadlockTask();
+    const start = Date.now();
+    api.startTaskCounterThread(task, 7);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    api.joinTaskThread();
+    const elapsed = Date.now() - start;
+    assert.ok(elapsed < 7500, `expected 5s timeout to unblock re-entrant deadlock, took ${elapsed}ms`);
+    assert.equal(api.readTaskCounterThreadResult(), -999);
+    assert.equal(asyncArgError && asyncArgError.code, 'INVALID_VALUE');
+    assert.equal(asyncReceiverError && asyncReceiverError.code, 'INVALID_VALUE');
+    assert.equal(disposeError && disposeError.code, 'INVALID_VALUE');
+    assert.equal(counterError && counterError.code, 'DISPOSED_OBJECT');
+    task.dispose();
+});
+
+test('InvokeSync timeout does not deadlock against a borrowed receiver getter', async () => {
+    let getterCallError = null;
+    class GetterTask extends api.Task {
+        constructor() {
+            super(1);
+        }
+        threadWithCounter(counter) {
+            try {
+                counter.AddOptions({
+                    get Count() {
+                        api.joinTaskThread();
+                        return 1;
+                    },
+                    Mode: 'Fast',
+                    Counter: null,
+                });
+            } catch (error) {
+                getterCallError = error;
+            }
+            return 42;
+        }
+    }
+    const task = new GetterTask();
+    const start = Date.now();
+    api.startTaskCounterThread(task, 7);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    api.joinTaskThread();
+    const elapsed = Date.now() - start;
+    assert.ok(elapsed < 7500, `expected 5s timeout without getter circular wait, took ${elapsed}ms`);
+    assert.equal(api.readTaskCounterThreadResult(), -999);
+    assert.equal(getterCallError && getterCallError.code, 'DISPOSED_OBJECT');
     task.dispose();
 });
 

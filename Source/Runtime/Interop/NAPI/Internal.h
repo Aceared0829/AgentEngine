@@ -5,12 +5,16 @@
 
 #include <any>
 #include <array>
+#include <atomic>
 #include <compare>
+#include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -18,12 +22,31 @@
 #include <typeindex>
 #include <typeinfo>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace AgentEngine::Interop::Detail
 {
     struct JsErrorPending {};
+
+    enum class WrapperKind : std::uint32_t
+    {
+        Object,
+        Delegate,
+        DelegateHandle,
+        External,
+        Module,
+    };
+
+    /** 所有 N-API 原生包装的公共基类；先转回 WrapperHeader 再校验 Kind，避免错型强转 UB。 */
+    struct WrapperHeader
+    {
+        static constexpr std::uint64_t MagicValue = 0x4147454E54575250ULL;
+        std::uint64_t Magic = MagicValue;
+        WrapperKind Kind;
+        explicit WrapperHeader(WrapperKind InKind) noexcept : Kind(InKind) {}
+    };
 
     struct IdentityKey
     {
@@ -52,17 +75,43 @@ namespace AgentEngine::Interop::Detail
         napi_ref DelegateConstructor = nullptr;
         napi_ref MulticastDelegateConstructor = nullptr;
         napi_ref EventDelegateConstructor = nullptr;
+        std::unordered_set<napi_ref> DelegateCallbackRefs;
+        std::atomic<bool> EnvAlive{true};
+        void* CleanupHookArg = nullptr;
+
+        void RegisterEnvironmentCleanup();
+        void ReleaseEnvironmentReferences(bool bFromCleanupHook = false) noexcept;
     };
 
-    struct DelegateRecord
+    struct DelegateRecord : WrapperHeader
     {
+        static constexpr WrapperKind KindTag = WrapperKind::Delegate;
+        static constexpr napi_type_tag TypeTag{0x4147454E54444C47ULL, 0x9E3779B97F4A7C15ULL};
+        DelegateRecord(std::shared_ptr<Runtime> InOwner, std::shared_ptr<void> InState,
+                       const DelegateDescriptor* InDescriptor, bool bInEventOnly)
+            : WrapperHeader(KindTag), Owner(std::move(InOwner)), State(std::move(InState)),
+              Descriptor(InDescriptor), EventOnly(bInEventOnly)
+        {
+        }
+
         std::shared_ptr<Runtime> Owner;
         std::shared_ptr<void> State;
         const DelegateDescriptor* Descriptor = nullptr;
+        bool EventOnly = false;
     };
 
-    struct DelegateHandleRecord
+    struct DelegateHandleRecord : WrapperHeader
     {
+        static constexpr WrapperKind KindTag = WrapperKind::DelegateHandle;
+        static constexpr napi_type_tag TypeTag{0x4147454E5448444CULL, 0x9E3779B97F4A7C16ULL};
+        DelegateHandleRecord(std::shared_ptr<Runtime> InOwner, std::shared_ptr<void> InState,
+                             const DelegateDescriptor* InDescriptor, FDelegateHandle InHandle,
+                             bool bInDisposed)
+            : WrapperHeader(KindTag), Owner(std::move(InOwner)), State(std::move(InState)),
+              Descriptor(InDescriptor), Handle(std::move(InHandle)), Disposed(bInDisposed)
+        {
+        }
+
         std::shared_ptr<Runtime> Owner;
         std::shared_ptr<void> State;
         const DelegateDescriptor* Descriptor = nullptr;
@@ -70,8 +119,78 @@ namespace AgentEngine::Interop::Detail
         bool Disposed = false;
     };
 
-    struct ObjectRecord
+    /** 跨线程回派借用参数的存活保护；超时返回前等待当前访问退出并标记失效，防止 UAF。 */
+    struct BorrowScope
     {
+        std::mutex Mutex;
+        std::condition_variable Cv;
+        bool Valid = true;
+        std::size_t ActiveCalls = 0;
+
+        bool TryEnter()
+        {
+            std::lock_guard Lock(Mutex);
+            if (!Valid)
+                return false;
+            ++ActiveCalls;
+            return true;
+        }
+
+        void Leave()
+        {
+            std::lock_guard Lock(Mutex);
+            if (ActiveCalls > 0 && --ActiveCalls == 0)
+                Cv.notify_all();
+        }
+
+        void Invalidate()
+        {
+            std::unique_lock Lock(Mutex);
+            Valid = false;
+            Cv.wait(Lock, [&] { return ActiveCalls == 0; });
+        }
+    };
+
+    struct BorrowCallGuard
+    {
+        std::shared_ptr<BorrowScope> Scope;
+        BorrowCallGuard() = default;
+        explicit BorrowCallGuard(std::shared_ptr<BorrowScope> InScope) : Scope(std::move(InScope)) {}
+        BorrowCallGuard(BorrowCallGuard&& Other) noexcept : Scope(std::move(Other.Scope)) {}
+        BorrowCallGuard& operator=(BorrowCallGuard&& Other) noexcept
+        {
+            if (this != &Other)
+            {
+                if (Scope)
+                    Scope->Leave();
+                Scope = std::move(Other.Scope);
+            }
+            return *this;
+        }
+        BorrowCallGuard(const BorrowCallGuard&) = delete;
+        BorrowCallGuard& operator=(const BorrowCallGuard&) = delete;
+        ~BorrowCallGuard()
+        {
+            if (Scope)
+                Scope->Leave();
+        }
+    };
+
+    void SetCurrentBorrowScope(std::shared_ptr<BorrowScope> Scope);
+    std::shared_ptr<BorrowScope> GetCurrentBorrowScope();
+    [[nodiscard]] BorrowCallGuard EnterBorrowScope(napi_env Env, const std::shared_ptr<BorrowScope>& Scope);
+
+    struct ObjectRecord : WrapperHeader
+    {
+        static constexpr WrapperKind KindTag = WrapperKind::Object;
+        static constexpr napi_type_tag TypeTag{0x4147454E544F424AULL, 0x9E3779B97F4A7C17ULL};
+        ObjectRecord(std::shared_ptr<Runtime> InOwner, NativeObject InNative,
+                     std::shared_ptr<DynamicObject> InOwned, IdentityKey InKey)
+            : WrapperHeader(KindTag), Owner(std::move(InOwner)), Native(std::move(InNative)),
+              Owned(std::move(InOwned)), Key(std::move(InKey))
+        {
+        }
+
         std::shared_ptr<Runtime> Owner;
         NativeObject Native;
         std::shared_ptr<DynamicObject> Owned;
@@ -82,10 +201,27 @@ namespace AgentEngine::Interop::Detail
         bool ScriptProxy = false;
         /** 与代理共享的 ProxyState；用于回派期间拒绝 dispose 与安全释放。 */
         std::shared_ptr<ProxyState> Proxy{};
+        /** 仅用于跨线程回派期间临时借用的原生对象包装。 */
+        std::shared_ptr<BorrowScope> Borrow{};
     };
 
-    struct ExternalData
+    struct ExternalData : WrapperHeader
     {
+        static constexpr WrapperKind KindTag = WrapperKind::External;
+        static constexpr napi_type_tag TypeTag{0x4147454E54455854ULL, 0x9E3779B97F4A7C18ULL};
+        ExternalData(std::shared_ptr<Runtime> InOwner,
+                     const Function* InFunction = nullptr,
+                     const AsyncFunction* InAsyncFunction = nullptr,
+                     const TypeExport* InType = nullptr,
+                     const Method* InMethod = nullptr,
+                     const Property* InProperty = nullptr,
+                     const StaticValue* InStaticValue = nullptr)
+            : WrapperHeader(KindTag), Owner(std::move(InOwner)), FunctionEntry(InFunction),
+              AsyncFunctionEntry(InAsyncFunction), TypeEntry(InType), MethodEntry(InMethod),
+              PropertyEntry(InProperty), StaticEntry(InStaticValue)
+        {
+        }
+
         std::shared_ptr<Runtime> Owner;
         const Function* FunctionEntry = nullptr;
         const AsyncFunction* AsyncFunctionEntry = nullptr;
@@ -98,8 +234,15 @@ namespace AgentEngine::Interop::Detail
         const PropertyInfo* NativeProperty = nullptr;
     };
 
-    struct ModuleData
+    struct ModuleData : WrapperHeader
     {
+        static constexpr WrapperKind KindTag = WrapperKind::Module;
+        static constexpr napi_type_tag TypeTag{0x4147454E544D4F44ULL, 0x9E3779B97F4A7C19ULL};
+        explicit ModuleData(std::shared_ptr<Runtime> InOwner)
+            : WrapperHeader(KindTag), Owner(std::move(InOwner))
+        {
+        }
+
         std::shared_ptr<Runtime> Owner;
     };
 
@@ -119,6 +262,12 @@ namespace AgentEngine::Interop::Detail
         std::array<std::any, InlineCapacity> Inline;
         std::vector<std::any> Extra;
         std::size_t Count = 0;
+        /** 异步调用期间保活从参数、容器、optional 和结构体中提取出的原生对象。 */
+        std::vector<std::shared_ptr<DynamicObject>> Lifetimes;
+        /** 同步调用参数转换期间收集的借用作用域；转换结束后才进入 ActiveCalls，防止 JS getter 重入形成循环等待。 */
+        std::vector<std::shared_ptr<BorrowScope>> BorrowScopes;
+
+        [[nodiscard]] std::vector<BorrowCallGuard> EnterBorrows(napi_env Env) const;
 
         std::span<const std::any> View() const
         {
@@ -128,7 +277,50 @@ namespace AgentEngine::Interop::Detail
         }
     };
 
+    struct PreparedMethodCall
+    {
+        ObjectRecord* Instance = nullptr;
+        NativeObject Receiver{};
+        ConvertedArguments Args;
+        BorrowCallGuard ReceiverGuard;
+        std::vector<BorrowCallGuard> ArgGuards;
+    };
+
     void Check(napi_status Status, std::string_view Operation);
+
+    template<class T>
+    void WrapTyped(napi_env Env, napi_value Object, T* Record, napi_finalize Finalize,
+                   std::string_view Operation)
+    {
+        WrapperHeader* Header = Record;
+        Check(napi_wrap(Env, Object, Header, Finalize, nullptr, nullptr), Operation);
+        Check(napi_type_tag_object(Env, Object, &T::TypeTag), "napi_type_tag_object");
+    }
+
+    template<class T>
+    T* UnwrapTyped(napi_env Env, napi_value Value)
+    {
+        bool bMatch = false;
+        if (napi_check_object_type_tag(Env, Value, &T::TypeTag, &bMatch) != napi_ok || !bMatch)
+            return nullptr;
+        void* Raw = nullptr;
+        if (napi_unwrap(Env, Value, &Raw) != napi_ok || !Raw)
+            return nullptr;
+        auto* Header = static_cast<WrapperHeader*>(Raw);
+        if (Header->Magic != WrapperHeader::MagicValue || Header->Kind != T::KindTag)
+            return nullptr;
+        return static_cast<T*>(Header);
+    }
+
+    template<class T>
+    void DeleteTyped(void* Data)
+    {
+        if (!Data)
+            return;
+        auto* Header = static_cast<WrapperHeader*>(Data);
+        if (Header->Magic == WrapperHeader::MagicValue && Header->Kind == T::KindTag)
+            delete static_cast<T*>(Header);
+    }
     void FinalizeExternal(napi_env Env, void* Data, void*);
     void FinalizeModule(napi_env Env, void* Data, void*);
     ExternalData* MakeData(const std::shared_ptr<Runtime>& Runtime,
@@ -182,13 +374,22 @@ namespace AgentEngine::Interop::Detail
 
     napi_value WrapObject(napi_env Env, Runtime& Runtime, const NativeObject& Native);
     napi_value ToJS(napi_env Env, Runtime& Runtime, const std::any& Value);
-    std::any ToNative(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type);
+    std::any ToNative(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type,
+                      std::vector<std::shared_ptr<DynamicObject>>* Lifetimes = nullptr,
+                      std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes = nullptr);
     std::any ToNativeWithContext(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type,
-                                 std::string_view Context);
+                                 std::string_view Context,
+                                 std::vector<std::shared_ptr<DynamicObject>>* Lifetimes = nullptr,
+                                 std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes = nullptr);
     ConvertedArguments ConvertArguments(napi_env Env, Runtime& Runtime,
                                         std::span<const std::type_index> Types,
                                         std::size_t Count, napi_value* Values,
-                                        std::span<const std::string> Names = {});
+                                        std::span<const std::string> Names = {},
+                                        bool bRetainLifetimes = false);
+    PreparedMethodCall PrepareMethodCall(napi_env Env, Runtime& Runtime, const CallbackArgs& CallArgs,
+                                         const TypeExport& TypeEntry, const Method& MethodEntry,
+                                         const MethodInfo& NativeMethod,
+                                         bool bRetainLifetimes = false);
     [[noreturn]] void DisposedError(napi_env Env);
     ObjectRecord& GetObject(napi_env Env, napi_value Object);
     napi_value ConstructCallback(napi_env Env, napi_callback_info Info);

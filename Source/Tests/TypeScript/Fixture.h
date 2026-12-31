@@ -136,6 +136,9 @@ namespace TsFixture
         AGENT_FUNCTION(TSExport, TSOverride, TSThreadSafe, TSName = "threadValue")
         virtual int ThreadValue(int Input);
 
+        AGENT_FUNCTION(TSExport, TSOverride, TSThreadSafe, TSName = "threadWithCounter")
+        virtual int ThreadWithCounter(NativeCounter& Counter);
+
         inline static std::atomic<int> Destroyed{0};
         virtual ~NativeTask();
 
@@ -220,6 +223,9 @@ namespace TsFixture
         AGENT_PROPERTY(TSExport, TSReadOnly, TSName = "onNotify")
         FOnNotify OnNotify;
 
+        AGENT_PROPERTY(TSExport, TSEvent, TSName = "onNotifyEvent")
+        FOnNotify OnNotifyEvent;
+
         AGENT_PROPERTY(TSExport, TSReadWrite, TSName = "transform")
         FTransform Transform;
 
@@ -232,11 +238,20 @@ namespace TsFixture
         AGENT_FUNCTION(TSExport, TSName = "fireNotify")
         void FireNotify(int Value) { OnNotify.Broadcast(Value, Value + 1); }
 
+        AGENT_FUNCTION(TSExport, TSName = "fireNotifyEvent")
+        void FireNotifyEvent(int Value) { OnNotifyEvent.Broadcast(Value, Value + 2); }
+
         AGENT_FUNCTION(TSExport, TSName = "runTransform")
         int RunTransform(int Value) { return Transform.ExecuteIfBound(Value).value_or(-1); }
 
+        AGENT_FUNCTION(TSExport, TSName = "unbindTransformOnWorker")
+        void UnbindTransformOnWorker();
+
         AGENT_FUNCTION(TSExport, TSName = "startPingThread")
         void StartPingThread(int Value);
+
+        AGENT_FUNCTION(TSExport, TSName = "startPingBurst")
+        void StartPingBurst(int Count);
 
         AGENT_FUNCTION(TSExport, TSName = "startTransformThread")
         void StartTransformThread(int Value);
@@ -272,11 +287,26 @@ namespace TsFixture
     AGENT_FUNCTION(TSExport, TSAsync)
     void WaitAsync(int Milliseconds);
 
+    AGENT_FUNCTION(TSExport, TSName = "sleepSyncMs")
+    void SleepSyncMs(int Milliseconds);
+
+    AGENT_FUNCTION(TSExport, TSAsync)
+    int SumCountersAsync(const std::vector<NativeCounter*>& Input);
+
     AGENT_FUNCTION(TSExport, TSName = "startTaskThread")
     void StartTaskThread(NativeTask& Task, int Input);
 
+    AGENT_FUNCTION(TSExport, TSName = "startTaskCounterThread")
+    void StartTaskCounterThread(NativeTask& Task, int Seed);
+
+    AGENT_FUNCTION(TSExport, TSName = "joinTaskThread")
+    void JoinTaskThread();
+
     AGENT_FUNCTION(TSExport, TSName = "readTaskThreadResult")
     int ReadTaskThreadResult();
+
+    AGENT_FUNCTION(TSExport, TSName = "readTaskCounterThreadResult")
+    int ReadTaskCounterThreadResult();
 
     AGENT_PROPERTY(TSExport, TSReadOnly, TSName = "answer")
     inline constexpr int GlobalAnswer = 42;

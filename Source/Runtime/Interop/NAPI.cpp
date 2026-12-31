@@ -42,6 +42,7 @@ namespace AgentEngine::Interop
                     throw std::runtime_error("Argument count mismatch for function '" + Function.Name + "'");
                 auto Args = ConvertArguments(Env, *Runtime, Function.Parameters, Count, Values,
                                              Function.ParameterNames);
+                auto BorrowGuards = Args.EnterBorrows(Env);
                 return ToJS(Env, *Runtime, Function.Invoke(Args.View()));
             });
         }
@@ -55,40 +56,19 @@ namespace AgentEngine::Interop
                 auto Runtime = Data.Owner;
                 if (!Data.TypeEntry || !Data.MethodEntry)
                     throw std::runtime_error("Missing method description");
-                napi_value This = CallArgs.This;
                 const auto* NativeMethod = Data.NativeMethod;
                 if (!NativeMethod)
                     throw std::runtime_error("Missing native method description");
-                ObjectRecord* Instance = NativeMethod->bStatic ? nullptr : &GetObject(Env, This);
-                if (Instance && Instance->Native.Type != Data.TypeEntry->NativeType)
-                    throw Error("INVALID_VALUE", "Class object type mismatch");
-                if (Instance && Instance->ScriptProxy && Data.MethodEntry->PureVirtual)
-                    throw Error("INVALID_VALUE", "Pure virtual method cannot be called directly");
-                NativeObject Receiver{};
-                if (Instance)
-                {
-                    Receiver = Instance->Native;
-                    Receiver.Owned.reset();
-                    Receiver.Lifetime = Instance->Owned;
-                }
-                std::size_t Count = CallArgs.Count;
-                napi_value* Values = CallArgs.Values;
-                while (Count > NativeMethod->RequiredArguments && IsUndefined(Env, Values[Count - 1]))
-                    --Count;
-                if (Count < NativeMethod->RequiredArguments || Count > NativeMethod->ParameterTypes.size())
-                    throw std::runtime_error("Argument count mismatch for method '" + Data.MethodEntry->Name + "'");
-                auto Args = ConvertArguments(Env, *Runtime, NativeMethod->ParameterTypes, Count, Values,
-                                             Data.MethodEntry->ParameterNames);
+                auto Prepared = PrepareMethodCall(Env, *Runtime, CallArgs, *Data.TypeEntry,
+                                                  *Data.MethodEntry, *NativeMethod);
                 if (NativeMethod->bStatic)
-                    return ToJS(Env, *Runtime, Data.MethodEntry->InvokeObject(Runtime->Types, NativeObject{}, Args.View()));
-                if (Instance->Disposed || !Instance->Native.Pointer)
-                    DisposedError(Env);
-                if (Instance->Native.Type != Data.TypeEntry->NativeType)
-                    throw Error("INVALID_VALUE", "Class object type mismatch");
-                if (Instance->ScriptProxy && Data.MethodEntry->InvokeBaseObject)
                     return ToJS(Env, *Runtime,
-                                Data.MethodEntry->InvokeBaseObject(Runtime->Types, Receiver, Args.View()));
-                return ToJS(Env, *Runtime, Data.MethodEntry->InvokeObject(Runtime->Types, Receiver, Args.View()));
+                                Data.MethodEntry->InvokeObject(Runtime->Types, NativeObject{}, Prepared.Args.View()));
+                if (Prepared.Instance->ScriptProxy && Data.MethodEntry->InvokeBaseObject)
+                    return ToJS(Env, *Runtime,
+                                Data.MethodEntry->InvokeBaseObject(Runtime->Types, Prepared.Receiver, Prepared.Args.View()));
+                return ToJS(Env, *Runtime,
+                            Data.MethodEntry->InvokeObject(Runtime->Types, Prepared.Receiver, Prepared.Args.View()));
             });
         }
 
@@ -107,6 +87,7 @@ namespace AgentEngine::Interop
                 if (NativeProperty->bStatic)
                     return ToJS(Env, *Runtime, Data.PropertyEntry->ReadObject(Runtime->Types, NativeObject{}));
                 auto& Record = GetObject(Env, CallArgs.This);
+                auto BorrowGuard = EnterBorrowScope(Env, Record.Borrow);
                 if (Record.Native.Type != Data.TypeEntry->NativeType)
                     throw Error("INVALID_VALUE", "Class object type mismatch");
                 return ToJS(Env, *Runtime, Data.PropertyEntry->ReadObject(Runtime->Types, Record.Native));
@@ -141,10 +122,19 @@ namespace AgentEngine::Interop
                 }
                 if (CallArgs.Count != 1)
                     throw std::runtime_error("Property setter requires one value");
+                std::vector<std::shared_ptr<BorrowScope>> ValueBorrows;
                 auto Converted = ToNativeWithContext(Env, *Runtime, CallArgs.Values[0], NativeProperty->ValueType,
-                                                     "property " + Data.PropertyEntry->Name);
+                                                     "property " + Data.PropertyEntry->Name,
+                                                     nullptr, &ValueBorrows);
                 if (NativeProperty->bStatic)
+                {
+                    std::vector<BorrowCallGuard> ValueGuards;
+                    ValueGuards.reserve(ValueBorrows.size());
+                    for (const auto& Scope : ValueBorrows)
+                        if (Scope)
+                            ValueGuards.push_back(EnterBorrowScope(Env, Scope));
                     Data.PropertyEntry->WriteObject(Runtime->Types, NativeObject{}, Converted);
+                }
                 else
                 {
                     if (Instance->Disposed || !Instance->Native.Pointer)
@@ -153,6 +143,12 @@ namespace AgentEngine::Interop
                         throw Error("INVALID_VALUE", "Class object type mismatch");
                     if (Instance->Native.ReadOnly)
                         throw std::runtime_error("Property '" + Data.PropertyEntry->Name + "' is read-only");
+                    auto ReceiverGuard = EnterBorrowScope(Env, Instance->Borrow);
+                    std::vector<BorrowCallGuard> ValueGuards;
+                    ValueGuards.reserve(ValueBorrows.size());
+                    for (const auto& Scope : ValueBorrows)
+                        if (Scope && Scope != Instance->Borrow)
+                            ValueGuards.push_back(EnterBorrowScope(Env, Scope));
                     Data.PropertyEntry->WriteObject(Runtime->Types, Receiver, Converted);
                 }
                 return Undefined(Env);
@@ -407,9 +403,10 @@ namespace AgentEngine::Interop
             auto RuntimeState = std::make_shared<Runtime>(Source);
             RuntimeState->Env = Env;
             RuntimeState->Thread = std::this_thread::get_id();
+            RuntimeState->RegisterEnvironmentCleanup();
             RuntimeState->Dispatcher = CreateScriptDispatcher(Env);
-            Check(napi_wrap(Env, *Exports, new ModuleData{RuntimeState}, FinalizeModule, nullptr, nullptr),
-                  "napi_wrap exports");
+            WrapTyped(Env, *Exports, new ModuleData(RuntimeState), FinalizeModule,
+                      "napi_wrap exports");
             ExportDelegateClasses(Env, Exports, RuntimeState);
             for (const auto& Type : RuntimeState->Types.TypeExports())
                 SetExport(Env, *Exports, Type.Name, InstallType(Env, RuntimeState, Type));

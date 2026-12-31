@@ -367,7 +367,8 @@ namespace AgentEngine.ReflectionCodeGen
                 Parent = clang.getCursorSemanticParent(Parent);
             }
             if (Parent.Kind != CXCursor_TranslationUnit ||
-                (Function.Kind != CXCursor_TypeAliasDecl && Function.Linkage != CXLinkageKind.CXLinkage_External))
+                (Function.Kind is not (CXCursor_TypeAliasDecl or CXCursor_TypedefDecl) &&
+                 Function.Linkage != CXLinkageKind.CXLinkage_External))
             {
                 return ErrorReflection<string>(Diagnostics, Origin, $"expected a declaration with external linkage");
             }
@@ -389,6 +390,7 @@ namespace AgentEngine.ReflectionCodeGen
             using var ClangIndex = CXIndex.Create(false, false);
             using var Unit = CXTranslationUnit.Parse(ClangIndex, Header, Flags, Overlay,
                 CXTranslationUnit_DetailedPreprocessingRecord | CXTranslationUnit_SkipFunctionBodies);
+            bool bHasParseError = false;
             for (uint Index = 0; Index < Unit.NumDiagnostics; ++Index)
             {
                 using var Diagnostic = Unit.GetDiagnostic(Index);
@@ -396,7 +398,7 @@ namespace AgentEngine.ReflectionCodeGen
                 {
                     Diagnostics.Error(DiagnosticCodes.ClangParseError, ToSourceLocation(Diagnostic.Location),
                         $"{Diagnostic}");
-                    return null;
+                    bHasParseError = true;
                 }
             }
 
@@ -487,6 +489,22 @@ namespace AgentEngine.ReflectionCodeGen
                     if (!Declarations.TryGetValue(GetDeclarationOffset(Marker, Source, Expansions, Declarations.Keys), out var NativeType))
                     {
                         return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"missing type after {Annotation}");
+                    }
+                    bool bKindMatches = Annotation switch
+                    {
+                        "AGENT_CLASS" => NativeType.Kind == CXCursor_ClassDecl,
+                        "AGENT_STRUCT" => NativeType.Kind == CXCursor_StructDecl,
+                        "AGENT_ENUM" => NativeType.Kind == CXCursor_EnumDecl,
+                        _ => false
+                    };
+                    if (!bKindMatches)
+                    {
+                        return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"incompatible declaration after {Annotation}",
+                            DiagnosticCodes.IncompatibleDeclaration);
+                    }
+                    if (bHasParseError)
+                    {
+                        continue;
                     }
 
                     var Info = ReadType(NativeType, Annotation, Markers, Source, Origin, Body != null, Expansions, Diagnostics);
@@ -581,7 +599,7 @@ namespace AgentEngine.ReflectionCodeGen
                 }
 
                 FunctionTargets[Start] = Function;
-                if (!Options.CLIImport)
+                if (!Options.CLIImport || bHasParseError)
                 {
                     continue;
                 }
@@ -700,6 +718,10 @@ namespace AgentEngine.ReflectionCodeGen
                 {
                     continue;
                 }
+            }
+            if (bHasParseError)
+            {
+                return null;
             }
             FSTypeScriptModule? TypeScript;
             try

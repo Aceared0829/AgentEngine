@@ -47,19 +47,21 @@ namespace AgentEngine::Interop::Detail
 
         DelegateRecord& GetDelegateRecord(napi_env Env, napi_value This)
         {
-            DelegateRecord* Record = nullptr;
-            Check(napi_unwrap(Env, This, reinterpret_cast<void**>(&Record)), "napi_unwrap delegate");
+            if (KindOf(Env, This) != napi_object)
+                throw Error("INVALID_VALUE", "Invalid delegate wrapper");
+            DelegateRecord* Record = UnwrapTyped<DelegateRecord>(Env, This);
             if (!Record)
-                throw std::runtime_error("Invalid delegate wrapper");
+                throw Error("INVALID_VALUE", "Invalid delegate wrapper");
             return *Record;
         }
 
         DelegateHandleRecord& GetDelegateHandleRecord(napi_env Env, napi_value This)
         {
-            DelegateHandleRecord* Record = nullptr;
-            Check(napi_unwrap(Env, This, reinterpret_cast<void**>(&Record)), "napi_unwrap delegate handle");
+            if (KindOf(Env, This) != napi_object)
+                throw Error("INVALID_VALUE", "Invalid delegate handle");
+            DelegateHandleRecord* Record = UnwrapTyped<DelegateHandleRecord>(Env, This);
             if (!Record)
-                throw std::runtime_error("Invalid delegate handle");
+                throw Error("INVALID_VALUE", "Invalid delegate handle");
             return *Record;
         }
 
@@ -92,19 +94,43 @@ namespace AgentEngine::Interop::Detail
             {
                 Check(napi_create_reference(Env, Function, 1, &FunctionRef),
                       "napi_create_reference delegate callback");
+                if (Owner)
+                    Owner->DelegateCallbackRefs.insert(FunctionRef);
             }
 
             ~JsDelegateCallback() override
             {
-                if (FunctionRef && std::this_thread::get_id() == Thread)
-                    napi_delete_reference(Env, FunctionRef);
+                if (!FunctionRef)
+                    return;
+                napi_ref Ref = FunctionRef;
+                FunctionRef = nullptr;
+                if (std::this_thread::get_id() == Thread)
+                {
+                    if (Owner && Owner->EnvAlive.load(std::memory_order_acquire) &&
+                        Owner->DelegateCallbackRefs.erase(Ref) > 0)
+                        napi_delete_reference(Env, Ref);
+                    return;
+                }
+                if (Owner && Owner->Dispatcher && Owner->EnvAlive.load(std::memory_order_acquire))
+                {
+                    auto OwnerCopy = Owner;
+                    napi_env EnvCopy = Env;
+                    OwnerCopy->Dispatcher->Post([OwnerCopy, EnvCopy, Ref]()
+                    {
+                        if (OwnerCopy->EnvAlive.load(std::memory_order_acquire) &&
+                            OwnerCopy->DelegateCallbackRefs.erase(Ref) > 0)
+                            napi_delete_reference(EnvCopy, Ref);
+                    });
+                }
             }
 
             std::any Invoke(std::span<const std::any> Args) override
             {
+                if (!Owner || !Owner->EnvAlive.load(std::memory_order_acquire))
+                    throw Error("DISPOSED_OBJECT", "Delegate callback environment was destroyed");
                 if (std::this_thread::get_id() == Thread)
                     return InvokeOnScriptThread(Args);
-                if (!Owner || !Owner->Dispatcher)
+                if (!Owner->Dispatcher)
                     throw Error("INTERNAL_ERROR", "Delegate has no script dispatcher");
                 std::vector<std::any> Snapshot(Args.begin(), Args.end());
                 auto Self = shared_from_this();
@@ -165,6 +191,9 @@ namespace AgentEngine::Interop::Detail
             {
                 if (std::this_thread::get_id() != Thread)
                     throw Error("INTERNAL_ERROR", "Delegate callback must run on the script thread");
+                if (!Owner || !Owner->EnvAlive.load(std::memory_order_acquire) || !FunctionRef ||
+                    !Owner->DelegateCallbackRefs.contains(FunctionRef))
+                    throw Error("DISPOSED_OBJECT", "Delegate callback environment was destroyed");
                 if (Args.size() != ParameterTypes.size())
                     throw Error("INVALID_VALUE", "Delegate argument count mismatch");
                 napi_value Function = nullptr;
@@ -221,12 +250,12 @@ namespace AgentEngine::Interop::Detail
 
         void FinalizeDelegate(napi_env, void* Data, void*)
         {
-            delete static_cast<DelegateRecord*>(Data);
+            DeleteTyped<DelegateRecord>(Data);
         }
 
         void FinalizeDelegateHandle(napi_env, void* Data, void*)
         {
-            delete static_cast<DelegateHandleRecord*>(Data);
+            DeleteTyped<DelegateHandleRecord>(Data);
         }
 
         napi_value DelegateConstructor(napi_env Env, napi_callback_info)
@@ -371,9 +400,9 @@ namespace AgentEngine::Interop::Detail
                     return Undefined(Env);
                 if (Args.Count < 1)
                     throw Error("INVALID_VALUE", "MulticastDelegate.remove requires a DelegateHandle");
-                DelegateHandleRecord* HandleRecord = nullptr;
-                if (napi_unwrap(Env, Args.Values[0], reinterpret_cast<void**>(&HandleRecord)) != napi_ok ||
-                    !HandleRecord)
+                DelegateHandleRecord* HandleRecord = KindOf(Env, Args.Values[0]) == napi_object
+                    ? UnwrapTyped<DelegateHandleRecord>(Env, Args.Values[0]) : nullptr;
+                if (!HandleRecord)
                     throw Error("INVALID_VALUE", "MulticastDelegate.remove expects a DelegateHandle");
                 bool bRemoved = false;
                 if (!HandleRecord->Disposed && HandleRecord->Descriptor == Record.Descriptor &&
@@ -396,8 +425,8 @@ namespace AgentEngine::Interop::Detail
                 ReadMethodArguments(Env, Info, Args);
                 auto& Record = GetDelegateRecord(Env, Args.This);
                 RequireAlive(Record);
-                if (!Record.Descriptor->Multicast)
-                    throw Error("INVALID_VALUE", "MulticastDelegate.clear requires a multicast delegate");
+                if (!Record.Descriptor->Multicast || Record.Descriptor->EventOnly || Record.EventOnly)
+                    throw Error("INVALID_VALUE", "clear is only available on MulticastDelegate");
                 Record.Descriptor->Clear(Record.State.get());
                 return Undefined(Env);
             });
@@ -424,7 +453,7 @@ namespace AgentEngine::Interop::Detail
                 ReadMethodArguments(Env, Info, Args);
                 auto& Record = GetDelegateRecord(Env, Args.This);
                 RequireAlive(Record);
-                if (!Record.Descriptor->Multicast || Record.Descriptor->EventOnly)
+                if (!Record.Descriptor->Multicast || Record.Descriptor->EventOnly || Record.EventOnly)
                     throw Error("INVALID_VALUE", "broadcast is only available on MulticastDelegate");
                 auto Converted = ConvertArguments(Env, *Record.Owner,
                                                   std::span<const std::type_index>(Record.Descriptor->ParameterTypes),
@@ -491,8 +520,9 @@ namespace AgentEngine::Interop::Detail
         const DelegateDescriptor* Descriptor = Runtime.Types.FindDelegate(Native.Type);
         if (!Descriptor)
             throw Error("INTERNAL_ERROR", "Missing delegate descriptor");
+        const bool bEventOnly = Descriptor->EventOnly || Native.EventOnly;
         napi_ref ConstructorRef = Descriptor->Multicast
-            ? (Descriptor->EventOnly ? Runtime.EventDelegateConstructor : Runtime.MulticastDelegateConstructor)
+            ? (bEventOnly ? Runtime.EventDelegateConstructor : Runtime.MulticastDelegateConstructor)
             : Runtime.DelegateConstructor;
         if (!ConstructorRef)
             throw Error("INTERNAL_ERROR", "Missing delegate constructor");
@@ -503,8 +533,8 @@ namespace AgentEngine::Interop::Detail
               "napi_get_reference_value delegate constructor");
         napi_value Prototype = GetProperty(Env, Constructor, "prototype");
         SetProperty(Env, Object, "__proto__", Prototype);
-        auto* Record = new DelegateRecord{Runtime.shared_from_this(), Native.State, Descriptor};
-        Check(napi_wrap(Env, Object, Record, FinalizeDelegate, nullptr, nullptr), "napi_wrap delegate");
+        auto* Record = new DelegateRecord(Runtime.shared_from_this(), Native.State, Descriptor, bEventOnly);
+        WrapTyped(Env, Object, Record, FinalizeDelegate, "napi_wrap delegate");
         return Object;
     }
 
@@ -520,9 +550,8 @@ namespace AgentEngine::Interop::Detail
               "napi_get_reference_value delegate handle constructor");
         napi_value Prototype = GetProperty(Env, Constructor, "prototype");
         SetProperty(Env, Object, "__proto__", Prototype);
-        auto* Record = new DelegateHandleRecord{Runtime.shared_from_this(), State, &Descriptor, Handle, false};
-        Check(napi_wrap(Env, Object, Record, FinalizeDelegateHandle, nullptr, nullptr),
-              "napi_wrap delegate handle");
+        auto* Record = new DelegateHandleRecord(Runtime.shared_from_this(), State, &Descriptor, Handle, false);
+        WrapTyped(Env, Object, Record, FinalizeDelegateHandle, "napi_wrap delegate handle");
         return Object;
     }
 
@@ -550,9 +579,8 @@ namespace AgentEngine::Interop::Detail
         }
         if (Kind == napi_object)
         {
-            DelegateRecord* Record = nullptr;
-            if (napi_unwrap(Env, Value, reinterpret_cast<void**>(&Record)) == napi_ok && Record &&
-                Record->Descriptor && Record->Descriptor->NativeType == Descriptor.NativeType)
+            DelegateRecord* Record = UnwrapTyped<DelegateRecord>(Env, Value);
+            if (Record && Record->Descriptor && Record->Descriptor->NativeType == Descriptor.NativeType)
             {
                 return Descriptor.MakeNative(Record->State);
             }

@@ -253,7 +253,7 @@ namespace AgentEngine.ReflectionCodeGen
                 }
             }
 
-            ValidateDeclarations(Module, Diagnostics);
+            ValidateDeclarations(Module, RegisteredDelegates, Diagnostics);
         }
 
         private static bool ContainsClassHandle(FSType Type, FSTypeScriptModule Module, HashSet<string> Seen)
@@ -284,7 +284,8 @@ namespace AgentEngine.ReflectionCodeGen
                    (Type.Value != null && ContainsDelegate(Type.Value));
         }
 
-        private static void ValidateDeclarations(FSTypeScriptModule Module, DiagnosticBag Diagnostics)
+        private static void ValidateDeclarations(FSTypeScriptModule Module,
+            IReadOnlyDictionary<string, FDelegateModel> RegisteredDelegates, DiagnosticBag Diagnostics)
         {
             foreach (var Type in Module.Types)
             {
@@ -583,6 +584,23 @@ namespace AgentEngine.ReflectionCodeGen
                                 $"delegate inside container/optional is not supported: {Property.NativePath}");
                         }
                     }
+                    if (Property.EventOnly)
+                    {
+                        if (Property.Type.Kind != FTSTypeKind.Delegate)
+                        {
+                            Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptOption,
+                                SourceLocation.FromOrigin(Origin),
+                                $"TSEvent requires a TMulticastDelegate property on {Property.NativePath}");
+                        }
+                        else if (Property.Type.NativeName != null &&
+                                 RegisteredDelegates.TryGetValue(Property.Type.NativeName, out var EventDelegate) &&
+                                 !EventDelegate.Multicast)
+                        {
+                            Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptOption,
+                                SourceLocation.FromOrigin(Origin),
+                                $"TSEvent requires TMulticastDelegate on property {Property.NativePath}");
+                        }
+                    }
                 }
             }
 
@@ -654,6 +672,23 @@ namespace AgentEngine.ReflectionCodeGen
                     Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptType,
                         SourceLocation.FromOrigin(Value.Origin),
                         $"delegate inside container/optional is not supported: {Value.NativePath}");
+                }
+                if (Value.EventOnly)
+                {
+                    if (Value.Type.Kind != FTSTypeKind.Delegate)
+                    {
+                        Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptOption,
+                            SourceLocation.FromOrigin(Value.Origin),
+                            $"TSEvent requires a TMulticastDelegate property on {Value.NativePath}");
+                    }
+                    else if (Value.Type.NativeName != null &&
+                             RegisteredDelegates.TryGetValue(Value.Type.NativeName, out var EventDelegate) &&
+                             !EventDelegate.Multicast)
+                    {
+                        Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptOption,
+                            SourceLocation.FromOrigin(Value.Origin),
+                            $"TSEvent requires TMulticastDelegate on property {Value.NativePath}");
+                    }
                 }
             }
         }

@@ -43,16 +43,54 @@ namespace
         napi_status Status = napi_ok;
     };
 
+    struct CleanupHookEntry
+    {
+        napi_env Env = nullptr;
+        napi_cleanup_hook Hook = nullptr;
+        void* Arg = nullptr;
+    };
+
     std::mutex Mutex;
     std::deque<PendingCall> Calls;
     std::deque<PendingCompletion> Completions;
     std::vector<napi_threadsafe_function> Functions;
     std::vector<napi_async_work> Works;
+    std::vector<CleanupHookEntry> CleanupHooks;
     std::atomic<bool> ShuttingDown{false};
 }
 
 extern "C"
 {
+    napi_status NAPI_CDECL napi_add_env_cleanup_hook(
+        napi_env Env, napi_cleanup_hook Fun, void* Arg)
+    {
+        if (!Env || !Fun)
+            return napi_invalid_arg;
+        std::lock_guard Lock(Mutex);
+        for (const auto& Entry : CleanupHooks)
+            if (Entry.Env == Env && Entry.Hook == Fun && Entry.Arg == Arg)
+                return napi_ok;
+        CleanupHooks.push_back(CleanupHookEntry{Env, Fun, Arg});
+        return napi_ok;
+    }
+
+    napi_status NAPI_CDECL napi_remove_env_cleanup_hook(
+        napi_env Env, napi_cleanup_hook Fun, void* Arg)
+    {
+        if (!Env || !Fun)
+            return napi_invalid_arg;
+        std::lock_guard Lock(Mutex);
+        for (auto It = CleanupHooks.begin(); It != CleanupHooks.end(); ++It)
+        {
+            if (It->Env == Env && It->Hook == Fun && It->Arg == Arg)
+            {
+                CleanupHooks.erase(It);
+                return napi_ok;
+            }
+        }
+        return napi_ok;
+    }
+
     napi_status NAPI_CDECL napi_create_threadsafe_function(
         napi_env Env, napi_value, napi_value, napi_value, size_t, size_t, void* FinalizeData,
         napi_finalize Finalize, void* Context, napi_threadsafe_function_call_js CallJs,
@@ -261,6 +299,26 @@ namespace AgentEngine::Interop::QuickJS
             if (bScope)
                 napi_close_handle_scope(Function->Env, Scope);
             delete Function;
+        }
+        std::vector<CleanupHookEntry> LocalHooks;
+        {
+            std::lock_guard Lock(Mutex);
+            LocalHooks.swap(CleanupHooks);
+        }
+        for (auto It = LocalHooks.rbegin(); It != LocalHooks.rend(); ++It)
+        {
+            napi_handle_scope Scope = nullptr;
+            const bool bScope = It->Env && napi_open_handle_scope(It->Env, &Scope) == napi_ok;
+            try
+            {
+                if (It->Hook)
+                    It->Hook(It->Arg);
+            }
+            catch (...)
+            {
+            }
+            if (bScope)
+                napi_close_handle_scope(It->Env, Scope);
         }
         {
             std::lock_guard Lock(Mutex);

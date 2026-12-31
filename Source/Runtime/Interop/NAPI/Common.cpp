@@ -38,14 +38,69 @@ namespace AgentEngine::Interop::Detail
                         Overridden(typeid(double)) || Overridden(typeid(long double)) ||
                         Overridden(typeid(std::string)));
     }
-    Runtime::~Runtime()
+    namespace
     {
+        void OnEnvironmentCleanup(void* Arg)
+        {
+            auto* Holder = static_cast<std::weak_ptr<Runtime>*>(Arg);
+            if (!Holder)
+                return;
+            auto Owner = Holder->lock();
+            delete Holder;
+            if (Owner)
+                Owner->ReleaseEnvironmentReferences(/*bFromCleanupHook=*/true);
+        }
+    }
+
+    void Runtime::RegisterEnvironmentCleanup()
+    {
+        if (CleanupHookArg || !Env)
+            return;
+        auto* Holder = new std::weak_ptr<Runtime>(shared_from_this());
+        napi_status Status = napi_add_env_cleanup_hook(Env, OnEnvironmentCleanup, Holder);
+        if (Status != napi_ok)
+        {
+            delete Holder;
+            throw std::runtime_error("napi_add_env_cleanup_hook failed");
+        }
+        CleanupHookArg = Holder;
+    }
+
+    void Runtime::ReleaseEnvironmentReferences(bool bFromCleanupHook) noexcept
+    {
+        if (!EnvAlive.exchange(false, std::memory_order_acq_rel))
+            return;
+        if (std::this_thread::get_id() != Thread)
+            return;
+        if (!bFromCleanupHook && CleanupHookArg)
+        {
+            auto* Holder = static_cast<std::weak_ptr<Runtime>*>(CleanupHookArg);
+            CleanupHookArg = nullptr;
+            napi_remove_env_cleanup_hook(Env, OnEnvironmentCleanup, Holder);
+            delete Holder;
+        }
+        else if (bFromCleanupHook)
+        {
+            CleanupHookArg = nullptr;
+        }
         for (auto& [Key, Reference] : Identity)
+        {
             if (Reference)
                 napi_delete_reference(Env, Reference);
+            Reference = nullptr;
+        }
+        Identity.clear();
         for (auto& [Name, Reference] : Constructors)
+        {
             if (Reference)
                 napi_delete_reference(Env, Reference);
+            Reference = nullptr;
+        }
+        Constructors.clear();
+        for (napi_ref Reference : DelegateCallbackRefs)
+            if (Reference)
+                napi_delete_reference(Env, Reference);
+        DelegateCallbackRefs.clear();
         for (napi_ref* Reference : {&DelegateHandleConstructor, &DelegateConstructor,
                                    &MulticastDelegateConstructor, &EventDelegateConstructor})
         {
@@ -55,14 +110,20 @@ namespace AgentEngine::Interop::Detail
         }
     }
 
+    Runtime::~Runtime()
+    {
+        ReleaseEnvironmentReferences();
+    }
+
     void FinalizeExternal(napi_env, void* Data, void*)
     {
-        delete static_cast<ExternalData*>(Data);
+        DeleteTyped<ExternalData>(Data);
     }
 
     void FinalizeModule(napi_env, void* Data, void*)
     {
-        delete static_cast<ModuleData*>(Data);
+        // exports 对象可在普通 GC 中被回收；引用清理必须跟随 JS 环境清理钩子，而不是 exports。
+        DeleteTyped<ModuleData>(Data);
     }
 
     ExternalData* MakeData(const std::shared_ptr<Runtime>& Runtime,
@@ -70,13 +131,105 @@ namespace AgentEngine::Interop::Detail
                            const Method* Method, const Property* Property,
                            const StaticValue* StaticValue)
     {
-        return new ExternalData{Runtime, Function, nullptr, Type, Method, Property, StaticValue};
+        return new ExternalData(Runtime, Function, nullptr, Type, Method, Property, StaticValue);
     }
 
     void OwnCallbackData(napi_env Env, napi_value Object, ExternalData* Data)
     {
-        Check(napi_wrap(Env, Object, Data, FinalizeExternal, nullptr, nullptr),
-              "napi_wrap callback data");
+        WrapTyped(Env, Object, Data, FinalizeExternal, "napi_wrap callback data");
+    }
+
+    namespace
+    {
+        thread_local std::shared_ptr<BorrowScope> CurrentBorrowScopeStorage;
+    }
+
+    void SetCurrentBorrowScope(std::shared_ptr<BorrowScope> Scope)
+    {
+        CurrentBorrowScopeStorage = std::move(Scope);
+    }
+
+    std::shared_ptr<BorrowScope> GetCurrentBorrowScope()
+    {
+        return CurrentBorrowScopeStorage;
+    }
+
+    BorrowCallGuard EnterBorrowScope(napi_env Env, const std::shared_ptr<BorrowScope>& Scope)
+    {
+        if (!Scope)
+            return {};
+        if (!Scope->TryEnter())
+            DisposedError(Env);
+        return BorrowCallGuard(Scope);
+    }
+
+    std::vector<BorrowCallGuard> ConvertedArguments::EnterBorrows(napi_env Env) const
+    {
+        std::vector<BorrowCallGuard> Guards;
+        Guards.reserve(BorrowScopes.size());
+        for (const auto& Scope : BorrowScopes)
+        {
+            if (!Scope)
+                continue;
+            bool bSeen = false;
+            for (const auto& Existing : Guards)
+                if (Existing.Scope == Scope)
+                {
+                    bSeen = true;
+                    break;
+                }
+            if (!bSeen)
+                Guards.push_back(EnterBorrowScope(Env, Scope));
+        }
+        return Guards;
+    }
+
+    PreparedMethodCall PrepareMethodCall(napi_env Env, Runtime& Runtime, const CallbackArgs& CallArgs,
+                                         const TypeExport& TypeEntry, const Method& MethodEntry,
+                                         const MethodInfo& NativeMethod,
+                                         bool bRetainLifetimes)
+    {
+        PreparedMethodCall Prepared;
+        if (!NativeMethod.bStatic)
+        {
+            Prepared.Instance = &GetObject(Env, CallArgs.This);
+            if (bRetainLifetimes && Prepared.Instance->Borrow)
+                throw Error("INVALID_VALUE",
+                            "Temporary borrowed object from a cross-thread override cannot be passed to an async call");
+            if (Prepared.Instance->Native.Type != TypeEntry.NativeType)
+                throw Error("INVALID_VALUE", "Class object type mismatch");
+            if (Prepared.Instance->ScriptProxy && MethodEntry.PureVirtual)
+                throw Error("INVALID_VALUE", "Pure virtual method cannot be called directly");
+            Prepared.Receiver = Prepared.Instance->Native;
+            Prepared.Receiver.Owned.reset();
+            Prepared.Receiver.Lifetime = Prepared.Instance->Owned;
+        }
+        std::size_t Count = CallArgs.Count;
+        napi_value* Values = CallArgs.Values;
+        while (Count > NativeMethod.RequiredArguments && IsUndefined(Env, Values[Count - 1]))
+            --Count;
+        if (Count < NativeMethod.RequiredArguments || Count > NativeMethod.ParameterTypes.size())
+            throw std::runtime_error("Argument count mismatch for method '" + MethodEntry.Name + "'");
+        Prepared.Args = ConvertArguments(Env, Runtime, NativeMethod.ParameterTypes, Count, Values,
+                                         MethodEntry.ParameterNames, bRetainLifetimes);
+        if (!NativeMethod.bStatic)
+        {
+            if (Prepared.Instance->Disposed || !Prepared.Instance->Native.Pointer)
+                DisposedError(Env);
+            if (bRetainLifetimes && Prepared.Instance->Borrow)
+                throw Error("INVALID_VALUE",
+                            "Temporary borrowed object from a cross-thread override cannot be passed to an async call");
+            if (Prepared.Instance->Native.Type != TypeEntry.NativeType)
+                throw Error("INVALID_VALUE", "Class object type mismatch");
+        }
+        if (!bRetainLifetimes)
+        {
+            // 参数转换（可能执行 JS getter）全部完成后才进入 BorrowScope，避免超时清理与 JS getter 循环等待。
+            if (!NativeMethod.bStatic)
+                Prepared.ReceiverGuard = EnterBorrowScope(Env, Prepared.Instance->Borrow);
+            Prepared.ArgGuards = Prepared.Args.EnterBorrows(Env);
+        }
+        return Prepared;
     }
 
     ExternalData& GetCallbackData(napi_env Env, napi_callback_info Info)

@@ -45,6 +45,7 @@ namespace AgentEngine.ReflectionCodeGen
         bool Constant = false)
     {
         public bool IsConst { get; init; }
+        public bool EventOnly { get; init; }
     }
 
     internal sealed record FSTSMethod(
@@ -107,6 +108,7 @@ namespace AgentEngine.ReflectionCodeGen
         string? OwnerTSPath = null)
     {
         public bool IsConst { get; init; }
+        public bool EventOnly { get; init; }
     }
 
     internal sealed record FSTSType(
@@ -135,7 +137,8 @@ namespace AgentEngine.ReflectionCodeGen
                 new FSTSStaticValue(Property.NativeName, Property.Name, Property.TSPath, Property.NativePath,
                     NativeName, Property.Type, Property.ReadOnly, Property.Description, Property.Origin, Property.Constant, TSPath)
                 {
-                    IsConst = Property.IsConst
+                    IsConst = Property.IsConst,
+                    EventOnly = Property.EventOnly
                 }));
     }
 

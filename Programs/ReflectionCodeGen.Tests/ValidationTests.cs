@@ -133,6 +133,32 @@ namespace ReflectionCodeGen.Tests
         }
 
         [TestMethod]
+        public void TypeScriptValidatorReportsEventOnlyPropertyOnSingleCast()
+        {
+            var Diagnostics = new DiagnosticBag();
+            var Single = Delegate("FOnSingle", false, false);
+            var Property = new FSTSProperty("OnSingle", "OnSingle", "Test::Host.OnSingle", "Test::Host::OnSingle",
+                DelegateType("FOnSingle"), true, false, "", "Test.h:3")
+            {
+                EventOnly = true
+            };
+            var Host = Type("Test::Host", "Host", "Test::Host", "Test.h:2") with
+            {
+                Properties = ImmutableArray.Create(Property)
+            };
+            var TestModule = new FSTypeScriptModule(ImmutableArray.Create(Host),
+                ImmutableArray<FSTSFunction>.Empty, ImmutableArray<FSTSStaticValue>.Empty)
+            {
+                Delegates = ImmutableArray.Create(Single)
+            };
+
+            TypeScriptValidator.Validate(TestModule, Diagnostics);
+
+            CollectionAssert.Contains(Diagnostics.Items.Select(Item => Item.Code).ToArray(),
+                DiagnosticCodes.InvalidTypeScriptOption);
+        }
+
+        [TestMethod]
         public void TypeScriptValidatorReportsNonVoidMulticast()
         {
             var Diagnostics = new DiagnosticBag();

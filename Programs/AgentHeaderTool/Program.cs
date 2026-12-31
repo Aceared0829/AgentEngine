@@ -88,11 +88,19 @@ namespace AgentEngine.HeaderTool
             {
                 return Fail("Specify at least one --header");
             }
+            var MissingDiagnostics = new DiagnosticBag();
+            var ExistingHeaders = new List<HeaderInput>();
             foreach (var Header in Headers)
             {
                 if (!File.Exists(Header.Header))
                 {
-                    return Fail($"Missing header: {Header.Header}", DiagnosticCodes.MissingHeader);
+                    MissingDiagnostics.Error(DiagnosticCodes.MissingHeader,
+                        SourceLocation.FromOrigin(Header.Header),
+                        $"Missing header: {Header.Header}");
+                }
+                else
+                {
+                    ExistingHeaders.Add(Header);
                 }
             }
             if (Output == null && TypeScriptDirectory != null)
@@ -108,16 +116,28 @@ namespace AgentEngine.HeaderTool
                 return Fail("Virtual headers are for scan-only probes");
             }
 
+            if (ExistingHeaders.Count == 0 && MissingDiagnostics.HasErrors)
+            {
+                foreach (var Diagnostic in MissingDiagnostics.Sorted())
+                    Console.Error.WriteLine(Diagnostic.Format());
+                return 1;
+            }
+
             string Root = SourceRoot ?? Environment.CurrentDirectory;
             var Scanner = new CppHeaderScannerAdapter(Flags.ToArray(), Overlay.ToArray());
             var Pipeline = new GenerationPipeline(Scanner);
-            var Result = Pipeline.Run(new GenerationRequest(Module, Root, Headers, Output, TypeScriptDirectory));
+            var Result = Pipeline.Run(new GenerationRequest(Module, Root, ExistingHeaders,
+                MissingDiagnostics.HasErrors ? null : Output,
+                MissingDiagnostics.HasErrors ? null : TypeScriptDirectory));
 
-            foreach (var Diagnostic in Result.Diagnostics)
+            var AllDiagnostics = new DiagnosticBag();
+            AllDiagnostics.AddRange(MissingDiagnostics.Items);
+            AllDiagnostics.AddRange(Result.Diagnostics);
+            foreach (var Diagnostic in AllDiagnostics.Sorted())
             {
                 Console.Error.WriteLine(Diagnostic.Format());
             }
-            if (Result.Diagnostics.Any(Diagnostic => Diagnostic.Severity == DiagnosticSeverity.Error))
+            if (AllDiagnostics.HasErrors)
             {
                 return 1;
             }

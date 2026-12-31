@@ -19,13 +19,20 @@ namespace AgentEngine::Interop::Detail
 
     void FinalizeObject(napi_env, void* Data, void*)
     {
-        auto* Record = static_cast<ObjectRecord*>(Data);
-        if (Record->IdentityReference)
+        if (!Data)
+            return;
+        auto* Header = static_cast<WrapperHeader*>(Data);
+        if (Header->Magic != WrapperHeader::MagicValue || Header->Kind != ObjectRecord::KindTag)
+            return;
+        auto* Record = static_cast<ObjectRecord*>(Header);
+        if (Record->IdentityReference && Record->Owner)
         {
             auto It = Record->Owner->Identity.find(Record->Key);
             if (It != Record->Owner->Identity.end() && It->second == Record->IdentityReference)
             {
-                napi_delete_reference(Record->Owner->Env, Record->IdentityReference);
+                if (Record->Owner->EnvAlive.load(std::memory_order_acquire) &&
+                    std::this_thread::get_id() == Record->Owner->Thread)
+                    napi_delete_reference(Record->Owner->Env, Record->IdentityReference);
                 Record->Owner->Identity.erase(It);
             }
         }
@@ -40,50 +47,58 @@ namespace AgentEngine::Interop::Detail
         const auto* Info = RequireType(Runtime, Native.Type);
         if (Info->Kind != TypeKind::Class)
             throw std::runtime_error("NativeObject does not refer to a class");
-        const IdentityKey Key{Native.Pointer, Native.Type, Native.ReadOnly};
-        if (auto It = Runtime.Identity.find(Key); It != Runtime.Identity.end())
-        {
-            napi_value Existing = nullptr;
-            Check(napi_get_reference_value(Env, It->second, &Existing), "napi_get_reference_value");
-            ObjectRecord* ExistingRecord = nullptr;
-            bool bUsable = false;
-            if (!IsNull(Env, Existing) && !IsUndefined(Env, Existing) &&
-                KindOf(Env, Existing) == napi_object &&
-                napi_unwrap(Env, Existing, reinterpret_cast<void**>(&ExistingRecord)) == napi_ok &&
-                ExistingRecord && !ExistingRecord->Disposed)
-                bUsable = true;
-            if (bUsable)
-            {
-                if (Native.Owned)
-                {
-                    if (ExistingRecord->Owned)
-                    {
-                        if (ExistingRecord->Owned != Native.Owned)
-                            throw std::runtime_error(
-                                "Conflicting native ownership for existing object wrapper");
-                    }
-                    else
-                        ExistingRecord->Owned = Native.Owned;
-                }
-                return Existing;
-            }
-            if (ExistingRecord)
-                ExistingRecord->IdentityReference = nullptr;
-            napi_delete_reference(Env, It->second);
-            Runtime.Identity.erase(It);
-        }
-
         NativeObject Stored = Native;
         Stored.Owned.reset();
         Stored.Lifetime.reset();
         auto Owned = Native.Owned;
+        auto Borrow = Owned ? std::shared_ptr<BorrowScope>{} : GetCurrentBorrowScope();
+        if (!Borrow)
+        {
+            const IdentityKey Key{Native.Pointer, Native.Type, Native.ReadOnly};
+            if (auto It = Runtime.Identity.find(Key); It != Runtime.Identity.end())
+            {
+                napi_value Existing = nullptr;
+                Check(napi_get_reference_value(Env, It->second, &Existing), "napi_get_reference_value");
+                ObjectRecord* ExistingRecord = nullptr;
+                bool bUsable = false;
+                if (!IsNull(Env, Existing) && !IsUndefined(Env, Existing) &&
+                    KindOf(Env, Existing) == napi_object &&
+                    (ExistingRecord = UnwrapTyped<ObjectRecord>(Env, Existing)) != nullptr &&
+                    !ExistingRecord->Disposed)
+                    bUsable = true;
+                if (bUsable)
+                {
+                    if (Native.Owned)
+                    {
+                        if (ExistingRecord->Owned)
+                        {
+                            if (ExistingRecord->Owned != Native.Owned)
+                                throw std::runtime_error(
+                                    "Conflicting native ownership for existing object wrapper");
+                        }
+                        else
+                            ExistingRecord->Owned = Native.Owned;
+                    }
+                    return Existing;
+                }
+                if (ExistingRecord)
+                    ExistingRecord->IdentityReference = nullptr;
+                napi_delete_reference(Env, It->second);
+                Runtime.Identity.erase(It);
+            }
+        }
+        const IdentityKey Key{Native.Pointer, Native.Type, Native.ReadOnly};
         napi_value Object;
         Check(napi_create_object(Env, &Object), "napi_create_object");
-        auto* Record = new ObjectRecord{Runtime.shared_from_this(), Stored, std::move(Owned), Key};
-        Check(napi_wrap(Env, Object, Record, FinalizeObject, nullptr, nullptr), "napi_wrap");
-        Check(napi_create_reference(Env, Object, 0, &Record->IdentityReference),
-              "napi_create_reference");
-        Runtime.Identity.emplace(Key, Record->IdentityReference);
+        auto* Record = new ObjectRecord(Runtime.shared_from_this(), Stored, std::move(Owned), Key);
+        Record->Borrow = std::move(Borrow);
+        WrapTyped(Env, Object, Record, FinalizeObject, "napi_wrap");
+        if (!Record->Borrow)
+        {
+            Check(napi_create_reference(Env, Object, 0, &Record->IdentityReference),
+                  "napi_create_reference");
+            Runtime.Identity.emplace(Key, Record->IdentityReference);
+        }
 
         auto Constructor = Runtime.Constructors.find(Info->Name);
         napi_value Prototype = Undefined(Env);
@@ -102,12 +117,19 @@ namespace AgentEngine::Interop::Detail
 
     ObjectRecord& GetObject(napi_env Env, napi_value Object)
     {
-        ObjectRecord* Record = nullptr;
-        Check(napi_unwrap(Env, Object, reinterpret_cast<void**>(&Record)), "napi_unwrap");
+        if (KindOf(Env, Object) != napi_object)
+            throw Error("INVALID_VALUE", "Invalid class wrapper");
+        ObjectRecord* Record = UnwrapTyped<ObjectRecord>(Env, Object);
         if (!Record)
-            throw std::runtime_error("Invalid class wrapper");
+            throw Error("INVALID_VALUE", "Invalid class wrapper");
         if (Record->Disposed || !Record->Native.Pointer)
             DisposedError(Env);
+        if (Record->Borrow)
+        {
+            std::lock_guard Lock(Record->Borrow->Mutex);
+            if (!Record->Borrow->Valid)
+                DisposedError(Env);
+        }
         return *Record;
     }
 
@@ -281,12 +303,11 @@ namespace AgentEngine::Interop::Detail
                     throw std::runtime_error("Proxy factory returned an invalid native object handle");
                 NativeObject Stored = Handle;
                 Stored.Owned.reset();
-                auto* Record = new ObjectRecord{Runtime->shared_from_this(), Stored, std::move(Owned),
-                                               {Stored.Pointer, Stored.Type, Stored.ReadOnly}};
+                auto* Record = new ObjectRecord(Runtime->shared_from_this(), Stored, std::move(Owned),
+                                                IdentityKey{Stored.Pointer, Stored.Type, Stored.ReadOnly});
                 Record->ScriptProxy = true;
                 Record->Proxy = State;
-                Check(napi_wrap(Env, This, Record, FinalizeObject, nullptr, nullptr),
-                      "napi_wrap constructed proxy");
+                WrapTyped(Env, This, Record, FinalizeObject, "napi_wrap constructed proxy");
                 Check(napi_create_reference(Env, This, 0, &Record->IdentityReference),
                       "napi_create_reference constructed proxy");
                 Runtime->Identity.emplace(Record->Key, Record->IdentityReference);
@@ -311,9 +332,9 @@ namespace AgentEngine::Interop::Detail
             NativeObject Stored = Handle;
             Stored.Owned.reset();
             napi_value This = GetThis(Env, Info);
-            auto* Record = new ObjectRecord{Runtime->shared_from_this(), Stored, std::move(Owned),
-                                           {Stored.Pointer, Stored.Type, Stored.ReadOnly}};
-            Check(napi_wrap(Env, This, Record, FinalizeObject, nullptr, nullptr), "napi_wrap constructed");
+            auto* Record = new ObjectRecord(Runtime->shared_from_this(), Stored, std::move(Owned),
+                                            IdentityKey{Stored.Pointer, Stored.Type, Stored.ReadOnly});
+            WrapTyped(Env, This, Record, FinalizeObject, "napi_wrap constructed");
             Check(napi_create_reference(Env, This, 0, &Record->IdentityReference),
                   "napi_create_reference constructed");
             Runtime->Identity.emplace(Record->Key, Record->IdentityReference);
@@ -329,10 +350,11 @@ namespace AgentEngine::Interop::Detail
             if (Count)
                 throw std::runtime_error("dispose() takes no arguments");
             napi_value This = GetThis(Env, Info);
-            ObjectRecord* Record = nullptr;
-            Check(napi_unwrap(Env, This, reinterpret_cast<void**>(&Record)), "napi_unwrap");
+            if (KindOf(Env, This) != napi_object)
+                throw Error("INVALID_VALUE", "Invalid class wrapper");
+            ObjectRecord* Record = UnwrapTyped<ObjectRecord>(Env, This);
             if (!Record)
-                throw std::runtime_error("Invalid class wrapper");
+                throw Error("INVALID_VALUE", "Invalid class wrapper");
             if (Record->Disposed)
                 return Undefined(Env);
             if (Record->ScriptProxy && Record->Proxy && Record->Proxy->ActiveDepth() > 0)
