@@ -15,8 +15,9 @@
 ## 验证
 
 - `Scripts/ci.sh`：Debug 16/16、Release 16/16 通过。
-- 直接 Node：9/9；TypeScriptGC 单独通过；TypeScript 5.9 NodeNext 声明编译通过。
-- 独立只读审查发现高严重度回派期间 dispose UAF 等；已修复并重新跑全套验收。
+- 直接 Node：12/12；TypeScriptGC 单独通过；TypeScript 5.9 NodeNext 声明编译通过。
+- 独立只读审查发现高严重度回派期间 dispose UAF 等；本轮进一步修复 `throw()` 非抛出规范、混合构造可见性、受保护基类 `super` 访问、回派单次 getter 读取、转换重入接收方复核与参数保活、缺失发布 `.node` 恢复及宿主 Node 头文件传递，并补回归用例。
+- Release 性能对照（Node v24.22.3，固定 CPU 13，三轮交替、每轮 7 样本）中位数：标量 275→117 ns、成员 381→224 ns、属性 215→109 ns、虚回派 1201→739 ns、vector256 63.1→31.4 µs；构造释放基本持平，未宣称改善。
 - `git diff --check` 与 Aegis workspace check 通过。
 
 ## 剩余边界

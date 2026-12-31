@@ -1,10 +1,10 @@
 {
   "schemaVersion": "aegis.schema.v0",
-  "artifactKey": "review",
-  "type": "review",
-  "source": "stage3-review read-only review",
-  "summary": "审查发现回派期间 dispose UAF、纯虚签名 cv 匹配、纯虚直接调用范围、抽象类构造可见性等；运行时与生成器已修复并重新验收，剩余为低严重度边界。",
-  "verifier": "stage3-review",
+  "artifactKey": "build-recovery",
+  "type": "test",
+  "source": "isolated CMake host probe and missing .node recovery",
+  "summary": "仅向 agent_add_typescript_module 传 NODE_INCLUDE_DIR 的独立宿主构建成功；移走发布 .node 后增量构建恢复且哈希一致。",
+  "verifier": "lead",
   "sliceId": "stage3",
   "evidenceStatus": "evidence-finalized",
   "updatedAt": "2026-12-31"

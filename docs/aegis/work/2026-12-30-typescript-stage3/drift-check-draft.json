@@ -5,11 +5,11 @@
   "baselineRefs": [
     "Docs/SystemDesign/ReflectionTypeScript.md"
   ],
-  "scopeStatus": "阶段三完成；跨线程/其他宿主未实现",
-  "compatStatus": "阶段一、二回归保持",
-  "retirementStatus": "未删除旧路径",
+  "scopeStatus": "阶段三及审查修复/性能优化完成；跨线程、其他宿主未实现",
+  "compatStatus": "阶段一、二回归保持；混合构造保守按 protected",
+  "retirementStatus": "无旧路径删除",
   "newRiskSignals": [
-    "低严重度：错误上下文/构造参数名、复杂异常规范边界；未做多线程回派"
+    "构造释放未测得改善；跨线程回派仍不支持"
   ],
   "decision": "continue"
 }

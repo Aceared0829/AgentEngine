@@ -4,12 +4,12 @@
 
 - Requested outcome: 实现并验证 TS 继承、虚函数重写、super、纯虚检查与异常映射。
 - Goal: TypeScript 派生类可继承 TSSubclassable C++ 类，C++ 虚调用回派 JS，super 调用基类原生实现，代理生命周期与异常边界正确。
-- Success evidence: 阶段一、二回归保持，Debug/Release 16/16、直接 Node 9/9、TypeScriptGC、NodeNext 声明编译通过、独立审查问题已修复。
+- Success evidence: 阶段一、二回归保持，Debug/Release 16/16、直接 Node 12/12、TypeScriptGC、NodeNext 声明编译通过、审查问题已修复并有 Release 热路径对照。
 - Stop condition: 阶段三验收满足；跨线程回派与其他宿主仍明确不支持。
 - Non-goals: 跨线程回派、其他 JS 宿主、接口/委托宏。
-- Scope: ProxyState/NAPI 回派、代理类生成、TSSubclassable/TSOverride 扫描诊断、夹具与验收、文档。
+- Scope: ProxyState/NAPI 回派、代理类生成、TSSubclassable/TSOverride 扫描诊断、夹具与验收、文档、审查修复、构建/宿主接入与热路径性能优化。
 - Change kinds: architecture
-- Risk hints: super 递归、弱引用生命周期、回派期间 dispose UAF、pending exception、代理虚表。
+- Risk hints: super 递归、弱引用生命周期、回派期间 dispose UAF、转换重入生命周期、pending exception、代理虚表、性能回归。
 
 ## BaselineReadSetHint
 

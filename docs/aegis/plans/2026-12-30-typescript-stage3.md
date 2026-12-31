@@ -93,6 +93,7 @@ ProxyState 保持 Interop 单一所有者，生成器只生成代理类和类型
 
 ## 实施结果
 
-- `Scripts/ci.sh`：Debug 16/16、Release 16/16 通过（含 TypeScriptScan、TypeScript Node 9/9、TypeScriptGC、TypeScriptDeclarations NodeNext）。
-- 独立审查发现并修复回派期间 dispose UAF、纯虚签名顶层 cv 匹配、纯虚直接调用范围、抽象类构造可见性等；剩余低严重度为错误上下文/构造参数名、`noexcept(false)` 之外的复杂异常规范诊断边界。
+- `Scripts/ci.sh`：Debug 16/16、Release 16/16 通过（含 TypeScriptScan、TypeScript Node 12/12、TypeScriptGC、TypeScriptDeclarations NodeNext）。
+- 独立审查发现并修复回派期间 dispose UAF、纯虚签名顶层 cv 匹配、纯虚直接调用范围、抽象类构造可见性、混合构造可见性、转换重入生命周期、单次回派读取 JS getter 等；`throw()`/`noexcept(true)` 按 non-throwing 规范拒绝，`noexcept(false)` 允许。剩余低严重度为错误上下文/构造参数名、复杂 computed noexcept 诊断边界。
+- 热路径优化：安装期解析原生元数据、回调参数内联缓冲、单次回派读取 getter、常见标量快路径。Release/Node v24.22.3/固定 CPU 13 三轮对照中位数：标量 275→117 ns、成员 381→224 ns、属性 215→109 ns、虚回派 1201→739 ns、vector256 63.1→31.4 µs；构造释放基本持平，不宣称改善。
 - 阶段三已完成；跨线程回派、其他 JS 宿主、接口/委托宏仍不支持。

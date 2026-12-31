@@ -3,10 +3,10 @@
 
 ## EvidenceBundleDraft: stage3
 
-- Artifact key: review
+- Artifact key: build-recovery
 - Slice ID: stage3
-- Type: review
-- Source: stage3-review read-only review
-- Summary: 审查发现回派期间 dispose UAF、纯虚签名 cv 匹配、纯虚直接调用范围、抽象类构造可见性等；运行时与生成器已修复并重新验收，剩余为低严重度边界。
-- Verifier: stage3-review
+- Type: test
+- Source: isolated CMake host probe and missing .node recovery
+- Summary: 仅向 agent_add_typescript_module 传 NODE_INCLUDE_DIR 的独立宿主构建成功；移走发布 .node 后增量构建恢复且哈希一致。
+- Verifier: lead
 - Evidence status: evidence-finalized

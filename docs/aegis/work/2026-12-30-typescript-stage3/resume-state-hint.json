@@ -2,9 +2,9 @@
   "schemaVersion": "aegis.schema.v0",
   "taskId": "2026-12-30-typescript-stage3",
   "lastCheckpointRef": "docs/aegis/work/2026-12-30-typescript-stage3/todo-checkpoint-draft.json",
-  "resumeInstruction": "从 next-steps 工作区读取最终 checkpoint；阶段三已验证，跨线程/其他宿主仍需单独设计",
+  "resumeInstruction": "从 next-steps 工作区读取最终 checkpoint；准备推送并合并 PR #1",
   "knownPartialWork": [
-    "ProxyState/NAPI 回派、代理类与扫描诊断、继承/GC/NodeNext 验收、文档同步、审查修复"
+    "审查问题修复、回归用例、Release 基准、宿主构建与发布恢复验证"
   ],
   "mustReadBeforeContinuing": [
     "docs/aegis/work/2026-12-30-typescript-stage3/10-intent.md",
