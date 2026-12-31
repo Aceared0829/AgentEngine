@@ -60,21 +60,27 @@ namespace AgentEngine.ReflectionCodeGen
         private static string GetDocumentation(string Prefix)
         {
             Prefix = Prefix.TrimEnd();
-            if (!Prefix.EndsWith("*/"))
+            if (Prefix.EndsWith("*/", StringComparison.Ordinal))
             {
-                return "";
+                int Start = Prefix.LastIndexOf("/*", StringComparison.Ordinal);
+                if (Start < 0 || Prefix.IndexOf("*/", Start, StringComparison.Ordinal) != Prefix.Length - 2)
+                    return "";
+                int Body = Prefix.AsSpan(Start).StartsWith("/**", StringComparison.Ordinal) ? Start + 3 : Start + 2;
+                var Lines = Prefix[Body..^2].Split('\n')
+                    .Select(Line => Regex.Replace(Line.TrimEnd(), @"^\s*\* ?", ""))
+                    .TakeWhile(Line => !Regex.IsMatch(Line, @"^\s*@param\b", RegexOptions.IgnoreCase));
+                return string.Join("\n", Lines).Trim();
             }
 
-            int Start = Prefix.LastIndexOf("/**", StringComparison.Ordinal);
-            if (Start < 0 || Start + 5 > Prefix.Length || Prefix.IndexOf("*/", Start, StringComparison.Ordinal) != Prefix.Length - 2)
-            {
+            var SlashLines = Prefix.Split('\n');
+            int First = SlashLines.Length;
+            while (First > 0 && Regex.IsMatch(SlashLines[First - 1], @"^\s*///\s?"))
+                --First;
+            if (First == SlashLines.Length)
                 return "";
-            }
-
-            var Lines = Prefix[(Start + 3)..^2].Split('\n')
-                .Select(Line => Regex.Replace(Line.TrimEnd(), @"^\s*\* ?", ""))
+            var Text = SlashLines[First..].Select(Line => Regex.Replace(Line, @"^\s*///\s?", ""))
                 .TakeWhile(Line => !Regex.IsMatch(Line, @"^\s*@param\b", RegexOptions.IgnoreCase));
-            return string.Join("\n", Lines).Trim();
+            return string.Join("\n", Text).Trim();
         }
 
         private static string GetSpelling(CXString Value)
