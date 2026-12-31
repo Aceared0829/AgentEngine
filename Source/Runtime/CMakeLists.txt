@@ -33,6 +33,10 @@ endif()
 add_library(AgentEngineInterop STATIC EXCLUDE_FROM_ALL
     Interop/Registry.cpp
     Interop/NAPI.cpp
+    Interop/NAPI/Common.cpp
+    Interop/NAPI/Convert.cpp
+    Interop/NAPI/Objects.cpp
+    Interop/NAPI/Proxy.cpp
 )
 add_library(AgentEngine::Interop ALIAS AgentEngineInterop)
 target_link_libraries(AgentEngineInterop PUBLIC AgentEngine::AgentEngine)
