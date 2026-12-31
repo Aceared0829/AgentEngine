@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "candidateDocs": [
+    "Docs/SystemDesign/ReflectionTypeScript.md",
+    "Docs/SystemDesign/ReflectionCLI.md",
+    "Docs/SystemDesign/Reflection.md"
+  ],
+  "whyRelevant": "错误消息、long double 和注释提取的现行契约",
+  "missingAuthority": []
+}

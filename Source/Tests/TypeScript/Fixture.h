@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <atomic>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -76,7 +77,7 @@ namespace TsFixture
         AGENT_PROPERTY(TSExport, TSReadWrite, TSName = "cap")
         std::optional<int> Cap;
 
-        inline static int Destroyed = 0;
+        inline static std::atomic<int> Destroyed{0};
 
         AGENT_FUNCTION(TSExport, TSName = "add")
         int Add(int Delta);
@@ -125,7 +126,7 @@ namespace TsFixture
         AGENT_FUNCTION(TSExport)
         virtual std::string Describe() const;
 
-        inline static int Destroyed = 0;
+        inline static std::atomic<int> Destroyed{0};
         virtual ~NativeTask();
 
     private:

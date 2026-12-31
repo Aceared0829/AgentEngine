@@ -112,8 +112,22 @@ test('containers, optional values and ownership transfer', () => {
     assert.deepEqual([...api.Unique(new Set([1, 2, 2, 3]))].sort((a, b) => a - b), [1, 2, 3]);
     assert.deepEqual([...api.SetEcho(new Set([1, 2]))].sort((a, b) => a - b), [1, 2]);
     assert.deepEqual(api.Nested([[1, 2], [3]]), [[2, 3], [4]]);
-    assert.throws(() => api.DoubleAll([1, 'bad']), error => error.code === 'INVALID_VALUE');
-    assert.throws(() => api.MapEcho(new Map([['a', 'bad']])), error => error.code === 'INVALID_VALUE');
+    assert.throws(() => api.DoubleAll([1, 'bad']), error =>
+        error.code === 'INVALID_VALUE' && /argument Values: \[1\]/.test(error.message));
+    assert.throws(() => api.Nested([[1], ['bad']]), error =>
+        error.code === 'INVALID_VALUE' && /argument Input: \[1\]\[0\]/.test(error.message));
+    assert.throws(() => api.MapEcho(new Map([['a', 'bad']])), error =>
+        error.code === 'INVALID_VALUE' && /argument Input: \[a\]/.test(error.message));
+    assert.throws(() => api.MapEcho(new Map([[42, 1]])), error =>
+        error.code === 'INVALID_VALUE' && /argument Input: \[42\]/.test(error.message));
+    assert.throws(() => api.MapEcho(new Map([['a\0b', 'bad']])), error =>
+        error.code === 'INVALID_VALUE' && /argument Input: \[a\\u0000b\]/.test(error.message));
+    assert.throws(() => api.Unique(new Set(['bad'])), error =>
+        error.code === 'INVALID_VALUE' && /argument Input: \[0\]/.test(error.message));
+    assert.throws(() => new api.Counter('bad'), error =>
+        error.code === 'INVALID_VALUE' && /argument Start/.test(error.message));
+    assert.throws(() => api.EchoBag({ Numbers: ['bad'], Limit: undefined, Scores: new Map() }), error =>
+        error.code === 'INVALID_VALUE' && /Numbers: \[0\]/.test(error.message));
 
     assert.equal(api.MaybeAdd(undefined, 2), undefined);
     assert.equal(api.MaybeAdd(5, 2), 7);
@@ -143,6 +157,8 @@ test('containers, optional values and ownership transfer', () => {
     assert.equal(refs[0], owned);
     assert.equal(refs[1], null);
     owned.dispose();
+    assert.throws(() => api.Counters([owned]), error =>
+        error.code === 'DISPOSED_OBJECT' && /argument Input: \[0\]/.test(error.message));
 
     const before = api.DestroyedCount();
     const made = api.MakeCounter(4);

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "taskId": "2026-12-31-existing-surface-hardening",
+  "taskIntentRef": "docs/aegis/work/2026-12-31-existing-surface-hardening/task-intent-draft.json",
+  "baselineRefs": [
+    "Docs/SystemDesign/ReflectionTypeScript.md",
+    "Docs/SystemDesign/ReflectionCLI.md",
+    "Docs/SystemDesign/Reflection.md"
+  ],
+  "scopeStatus": "四项计划范围均已实现；worker 不能传入 --expose-gc，改为显式 dispose",
+  "compatStatus": "错误码、float/double、/** */ 和阶段一至三行为保持",
+  "retirementStatus": "无条件 double 子集和无注释提取已退出；未知 long double 布局仍保守拒绝",
+  "newRiskSignals": [],
+  "decision": "continue"
+}

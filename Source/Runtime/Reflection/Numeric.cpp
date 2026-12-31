@@ -53,6 +53,16 @@ namespace AgentEngine::Detail
     }
 
     // 仅允许数值类型参与转换，排除布尔值、枚举、对象指针和引用包装器。
+    // 匹配后显式赋值并返回 true，避免逗号表达式丢掉赋值结果而触发 -Wunused-value。
+    template<class Number, class From>
+    static bool AssignConverted(std::any& Result, const From& Value, std::type_index Target)
+    {
+        if (Target != typeid(Number))
+            return false;
+        Result = Convert<Number>(Value);
+        return true;
+    }
+
     template<class... Numbers>
     struct NumericTypes
     {
@@ -60,15 +70,23 @@ namespace AgentEngine::Detail
         static std::any To(const From& Value, std::type_index Target)
         {
             std::any Result;
-            ((Target == typeid(Numbers) && (Result = Convert<Numbers>(Value), true)) || ...);
+            ((AssignConverted<Numbers>(Result, Value, Target)) || ...);
             return Result;
+        }
+
+        template<class Number>
+        static bool Take(std::any& Result, const std::any& Value, std::type_index Target)
+        {
+            if (Value.type() != typeid(Number))
+                return false;
+            Result = To(*std::any_cast<Number>(&Value), Target);
+            return true;
         }
 
         static std::any Try(const std::any& Value, std::type_index Target)
         {
             std::any Result;
-            ((Value.type() == typeid(Numbers) &&
-              (Result = To(*std::any_cast<Numbers>(&Value), Target), true)) || ...);
+            ((Take<Numbers>(Result, Value, Target)) || ...);
             return Result;
         }
     };

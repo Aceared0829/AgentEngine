@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "artifactKey": "final-verification",
+  "type": "test",
+  "source": "ctest --preset debug and ctest --preset release",
+  "summary": "Debug 17/17 and Release 17/17 passed, including FirstScan, TypeScript, GC, workers and declarations",
+  "verifier": "lead",
+  "sliceId": "verification",
+  "evidenceStatus": "evidence-finalized",
+  "updatedAt": "2026-12-31"
+}

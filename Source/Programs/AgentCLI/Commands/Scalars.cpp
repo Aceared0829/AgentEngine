@@ -1,5 +1,8 @@
 #include "Scalars.h"
 
+#include <cmath>
+#include <limits>
+
 int Demo::Add(int Left, int Right)
 {
     return Left + Right;
@@ -13,6 +16,11 @@ bool Demo::Negate(bool Value)
 double Demo::Scale(double Value, double Factor)
 {
     return Value * Factor;
+}
+
+bool Demo::LongDefault(long double Value)
+{
+    return std::isfinite(Value) && Value > static_cast<long double>(std::numeric_limits<double>::max());
 }
 
 Demo::Mode Demo::ModeByName(Mode Value)

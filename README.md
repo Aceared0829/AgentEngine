@@ -20,7 +20,7 @@ Scripts/ci.sh
 
 脚本要求 `cmake`、`ninja`、`dotnet` 和 `clang` 已位于 `PATH`。
 
-Clang 23.1.7 的干净构建已验证。启用 Node 头文件时 Debug/Release 共 16 项测试通过，其中包含 4 项 TypeScript 验收（扫描、Node、GC 和 NodeNext 声明）；提供 TypeScript 编译器入口时运行 NodeNext 声明检查。未启用 Node 头文件时运行原有 12 项。构建仍有 [Numeric.cpp](Source/Runtime/Reflection/Numeric.cpp) 的既有 `-Wunused-value` 警告，不影响测试通过；这不是无警告构建声明。
+Clang 23.1.7 的干净构建已验证。启用 Node 头文件时 Debug/Release 共 17 项测试通过，其中包含 5 项 TypeScript 验收（扫描、Node、GC、worker 和 NodeNext 声明）；提供 TypeScript 编译器入口时运行 NodeNext 声明检查。未启用 Node 头文件时运行原有 12 项。这不是无警告构建声明。
 
 ## 集成
 
@@ -49,7 +49,7 @@ build/debug/Source/Programs/AgentCLI/AgentCLI text join --left "Hello " --right 
 
 `Source/Programs/AgentCLI/Commands/Text.h` 演示如何标记外部自由函数。用 `agent_enable_reflection(AgentCLICommands HEADERS Commands/Text.h Commands/Assets.h)` 登记扫描范围，宿主链接 `AgentEngine::CLI`，在启动时调用 `RegisterAgentCLICommandsCLI(CommandRegistry&)`。纯类型注册使用 `Register<目标名>Types(TypeRegistry&)` 并链接 `AgentEngine::AgentEngine`。CLI 支持具名的 `std::string`、`const std::string&`、`bool`、标准有符号和无符号整数、`float`、`double`、`long double`、枚举以及记录对象指针；对象指针由 `ObjectResolver<T>` 在调用前解析。返回值支持 `void`、上述标量、枚举、字符串，以及 `std::expected<T, std::string>`。枚举对外使用名称，帮助中的类型为 `string` 并附带 `enum` 数组；数值和布尔分别输出 JSON `number`、`boolean`。
 
-选项名从形参名生成 kebab-case。普通参数必填，`CLIDefault(Param="文本")` 可声明 CLI 默认值；字符串可包含逗号，生成期会校验参数名、重复项、类型、范围和枚举成员。整数范围按 Clang 目标判断，浮点默认值拒绝溢出和非零下溢；`long double` 默认值目前限制在 `double` 有限范围内。帮助将带默认值的参数标为 `required:false` 并给出 `default`。C++ 原生默认实参不会自动成为 CLI 默认值。`--json` 可放在命令前或末尾的选项位置，选项后紧跟的值允许以 `--` 开头。
+选项名从形参名生成 kebab-case。普通参数必填，`CLIDefault(Param="文本")` 可声明 CLI 默认值；字符串可包含逗号，生成期会校验参数名、重复项、类型、范围和枚举成员。整数范围按 Clang 目标判断，浮点默认值拒绝溢出和非零下溢；`long double` 默认值按目标格式校验，8 字节时与 `double` 相同，更宽的已知格式使用该格式的有限范围。帮助将带默认值的参数标为 `required:false` 并给出 `default`。C++ 原生默认实参不会自动成为 CLI 默认值。`--json` 可放在命令前或末尾的选项位置，选项后紧跟的值允许以 `--` 开头。
 
 成员方法也可带 `CLIImport`，所属类型须标记 `AGENT_CLASS` 或 `AGENT_STRUCT`。实例方法默认增加 `--<类名 kebab-case>` 接收者选项，可用 `CLIReceiver` 覆盖，并通过 `ObjectResolver<Owner>` 解析；静态方法没有接收者。私有或受保护成员由生成代码中的 `TypeAccess` 友元包装访问，重载按精确成员指针绑定；右值限定和 `volatile` 限定方法暂不支持。生成的 `Register<目标名>CLI` 使用 `CommandRegistry::Add(std::span<const Command>)` 一次校验并发布整批命令，失败不会留下部分注册。参数值或对象解析失败返回退出码 4，错误码为 `INVALID_VALUE` 或 `OBJECT_NOT_FOUND`；业务失败返回退出码 5，错误码为 `COMMAND_FAILED`。
 

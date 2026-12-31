@@ -61,7 +61,7 @@ std::expected<std::string, std::string> ImportAssetTo(
     AAsset* Asset, const std::string& To, ImportMode Mode, unsigned Retries);
 ```
 
-字符串使用 JSON 字符串转义，因此可包含逗号、空格和换行。生成期拒绝未知参数、重复默认项、错误类型、超范围整数和未知枚举名称。整数范围来自 Clang 目标信息，因此 Windows 的 32 位 `long` 与 Linux 的 64 位 `long` 分别校验；`char` 和 `wchar_t` 的有符号性与宽度也跟随目标。浮点默认值拒绝溢出和非零下溢。`long double` 默认值目前限制在 `double` 的有限范围内，完整范围验证留待按目标 `LDBL_MAX`、`LDBL_MIN` 和舍入规则实现。记录对象指针的默认值按外部 ID 文本处理，由调用时的 `ObjectResolver<T>` 解析。运行期省略带默认值的选项时填入默认文本；帮助中该参数为 `required:false` 并包含 `default`。没有默认值的参数仍为 `required:true`，省略时返回 `MISSING_PARAMETER`。
+字符串使用 JSON 字符串转义，因此可包含逗号、空格和换行。生成期拒绝未知参数、重复默认项、错误类型、超范围整数和未知枚举名称。整数范围来自 Clang 目标信息，因此 Windows 的 32 位 `long` 与 Linux 的 64 位 `long` 分别校验；`char` 和 `wchar_t` 的有符号性与宽度也跟随目标。浮点默认值拒绝溢出和非零下溢。`long double` 默认值按 Clang 目标的宽度和格式校验：8 字节与 `double` 相同；16 字节在未显式指定 `-mlong-double-128` 时，x86_64 SysV 按 80 位扩展精度，aarch64、riscv64 和 wasm 按二进制 128 位；`-mlong-double-128` 和 `-mlong-double-64` 覆盖目标默认格式。校验使用目标格式的有限范围与舍入阈值：接受会舍入为最大有限值或最小正次正规值的文本，拒绝舍入为无穷或零的文本。认不出的布局仍按 `double` 的有限范围拒绝，避免生成运行期无法解析的值。记录对象指针的默认值按外部 ID 文本处理，由调用时的 `ObjectResolver<T>` 解析。运行期省略带默认值的选项时填入默认文本；帮助中该参数为 `required:false` 并包含 `default`。没有默认值的参数仍为 `required:true`，省略时返回 `MISSING_PARAMETER`。
 
 ### 成员方法
 
