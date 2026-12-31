@@ -169,6 +169,7 @@ ctest --preset debug -R '^AgentEngine\.TypeScript' --output-on-failure
 - 删除单个生成头后，Ninja 自动恢复它。
 - Debug 和 Release 使用独立产物，条件编译导出互不串扰。
 - 修改间接头文件会触发重新生成，并移除不再有效的声明。
+- 作为子目录嵌入时，`AGENT_ENABLE_SANITIZERS=ON` 和 `AGENT_ENABLE_WARNINGS=ON` 不会给宿主目标添加选项，宿主可以正常链接运行。
 
 可单独运行该验收场景：
 

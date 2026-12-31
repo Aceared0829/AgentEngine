@@ -19,7 +19,7 @@ if(AGENT_ENABLE_SANITIZERS)
     set(AGENT_TS_TEST_ENV
         "LD_PRELOAD=${AGENT_ASAN_RUNTIME}"
         "ASAN_OPTIONS=detect_leaks=0"
-        "UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1")
+        "UBSAN_OPTIONS=${AGENT_UBSAN_OPTIONS}")
 endif()
 
 add_test(NAME AgentEngine.TypeScriptScan
