@@ -153,9 +153,11 @@ agent_add_typescript_module(AssetToolsAddon
     GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/Generated/Reflection/AssetTools/$<CONFIG>/ts")
 ```
 
-宿主 addon 在 `NAPI_MODULE` 初始化中调用生成的注册入口，再调用 `AgentEngine::Interop::Export`。`agent_add_typescript_module` 把静态宿主库及其传递静态依赖设置为 PIC；提供 `EXPORT_DIR` 与 `GENERATED_DIR` 时，把 `.node`、`.mjs`、`.d.ts` 和 `.d.mts` 收拢到 ESM 入口可加载的目录。Node 头文件通过 `AGENT_NODE_INCLUDE_DIR` 指定；`AgentEngineInterop` 只在实现文件中使用 N-API，`Registry.h` 不依赖 Node。
+宿主 addon 在 `NAPI_MODULE` 初始化中调用生成的注册入口，再调用 `AgentEngine::Interop::Export`。`agent_add_typescript_module` 把静态宿主库及其传递静态依赖设置为 PIC；提供 `EXPORT_DIR` 与 `GENERATED_DIR` 时，把 `.node`、`.mjs`、`.d.ts` 和 `.d.mts` 收拢到 ESM 入口可加载的目录。Node 头文件通过 `AGENT_NODE_INCLUDE_DIR` 指定。
 
-仓库的 TS 验收需要 `node` 和 Node 头文件。未提供头文件时 CTest 明确跳过 TS 测试，不能把跳过视为通过：
+Interop 运行时拆成三个目标：`AgentEngine::Interop` 只含后端无关注册表/描述符，生成的 `*.ts.generated.cpp` 只链接它；`AgentEngine::InteropNAPI` 是 Node N-API 适配，`agent_add_typescript_module` 链接此目标；`AgentEngine::InteropQuickJS` 复用同一批 N-API 适配源文件，但使用 QuickJS-NG 的 `node_api.h`、兼容 shim 和内嵌宿主。`Registry.h` 与生成适配代码不包含 Node 或 QuickJS 头文件。
+
+Node TS 验收需要 `node` 和 Node 头文件。未提供头文件时 Node CTest 明确跳过 TS 测试，不能把跳过视为通过；QuickJS 后端可独立构建，见下一节：
 
 ```sh
 cmake --preset debug -DAGENT_NODE_INCLUDE_DIR=/path/to/node/include/node
@@ -174,6 +176,36 @@ cmake --preset debug \
 ctest --preset debug -R '^AgentEngine\.TypeScript' --output-on-failure
 ```
 
+## QuickJS-NG 后端
+
+`AGENT_ENABLE_QUICKJS`（默认 OFF）启用可选的 QuickJS-NG 后端。`AGENT_QUICKJS_SOURCE_DIR` 可指向本地源码目录；未设置时 CMake `FetchContent` 从 `https://github.com/quickjs-ng/quickjs.git` 获取固定提交 `56499f410f593162fe2b64c782ca684fe0a3617d`。QuickJS 只构建 `qjs` 静态库并启用 `QJS_ENABLE_NAPI`，关闭安装、libc、示例和 CLI；第三方目标加 `-w`，仓库自身仍受 `AGENT_ENABLE_WARNINGS` 门槛约束。
+
+`AgentEngine::InteropQuickJS` 复用 `Interop/NAPI` 适配源码，包含 QuickJS 的 `node_api.h`。由于 QuickJS-NG 的 N-API 没有线程安全函数与异步工作接口，`Source/Runtime/Interop/QuickJS/Shim.h/.cpp` 补齐 `napi_threadsafe_function` 和 `napi_async_work`，由 JS 线程上的 `PumpPending` 驱动回调，并在每次回调前后打开/关闭 N-API handle scope。`ShutdownPending` 在宿主销毁前取消队列、调用 TSFN finalizer 并 join 异步工作线程。
+
+内嵌宿主 API 位于 `Source/Runtime/Interop/QuickJS/Host.h`，以 `<AgentEngine/Interop/QuickJS/Host.h>` 暴露：
+
+```cpp
+AgentEngine::Interop::QuickJS::Host Host;
+Host.MountModule("AgentTsFixture", std::move(Registry));
+Host.ExecuteModule(SuiteSource, "shared-acceptance.mjs");
+while (!Host.ReadGlobalBool("__agentAcceptanceDone"))
+    Host.Pump();
+```
+
+`MountModule` 同时把导出对象注册为 C 模块和 `globalThis[name]`；`ExecuteModule` 以 ESM 执行源码并调用一次 `Pump`；`Tick`/`Pump` 只处理当前已就绪的 shim 事件和 QuickJS job，不等待未来到达的工作线程事件。宿主需要在自己的事件循环中重复调用 `Pump`。`Host.h` 公开包含 `<quickjs.h>`，因此链接 `AgentEngine::InteropQuickJS` 的宿主会自动获得 QuickJS 头文件包含目录。
+
+QuickJS 后端可独立于 Node 构建和测试；Node 头文件缺失时仍会构建 `AgentTsFixture` 和 `AgentEngine.InteropQuickJS`。共享验收套件 `Source/Tests/Interop/shared-acceptance.mjs` 不依赖 Node 模块或定时器，由 Node runner 与 QuickJS C++ 宿主测试分别执行：
+
+```sh
+cmake -S . -B build/quickjs-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DAGENT_ENABLE_WARNINGS=ON -DAGENT_ENABLE_QUICKJS=ON \
+  -DAGENT_QUICKJS_SOURCE_DIR="$PWD/build/quickjs-src/quickjs"
+cmake --build build/quickjs-debug
+ctest --test-dir build/quickjs-debug -R '^AgentEngine\.InteropQuickJS$' --output-on-failure
+```
+
+同时提供 Node 头文件与 `node` 时，QuickJS 构建也会运行原有 Node TypeScript 测试和 `AgentEngine.InteropSharedNode`。`Scripts/ci.sh` 检测到 `AGENT_QUICKJS_SOURCE_DIR` 或 `AGENT_ENABLE_QUICKJS=ON` 时把对应选项传入 Debug/Release 配置。
+
 ## 验收场景
 
 [Source/Tests/Build/Scenarios.cmake](../../Source/Tests/Build/Scenarios.cmake) 由 CTest 的 `AgentEngine.BuildScenarios` 运行，覆盖以下场景：
@@ -188,6 +220,7 @@ ctest --preset debug -R '^AgentEngine\.TypeScript' --output-on-failure
 - 生成器集成场景重复运行多入口头，六类产物逐字节一致；同一头文件中的 3 个独立坏标记一次运行报告全部 `AHTxxxx` 诊断；`--timing` 写 stderr 且不破坏 scan-only 的 stdout JSON。
 - `Programs/ReflectionCodeGen.Tests` 覆盖宏解析、注释提取、诊断码/排序、三个 validator、六类发射器、TS 模型解析和流水线归并，不依赖 libclang；D1 另覆盖委托选项、签名冲突、委托使用位置和发射。
 - 原生 `AgentEngine.Delegate` 测试覆盖单播/多播、重入、异常隔离、复制/移动和句柄失效；Node `AgentEngine.TypeScriptDelegates`、`AgentEngine.TypeScriptAsync`、GC/Worker 与 NodeNext 声明检查覆盖委托/事件生命周期、Promise resolve/reject、跨线程广播、`TSThreadSafe` 回派和 Worker 退出竞态。
+- `AgentEngine.InteropSharedNode` 与 `AgentEngine.InteropQuickJS` 执行同一套共享验收套件，覆盖函数/结构体/容器/类句柄、`TSOverride`/`super`/纯虚、委托/事件、`TSAsync`、跨线程多播和 `TSThreadSafe`。QuickJS 测试由 C++ 宿主驱动 `Pump`，不启动 Node 进程。
 
 可单独运行新增场景：
 

@@ -2,20 +2,20 @@
 
 [返回 Reflection 设计索引](Reflection.md)
 
-> **状态：阶段一、二、三、D1 委托/事件与 D2 异步/跨线程已实现。** 当前扫描器接受 `TSExport`、`TSReadOnly`、`TSReadWrite`、`TSName`、`TSSubclassable`、`TSOverride`，以及 `AGENT_DELEGATE` 上的 `TSEvent`，并生成 TypeScript 声明、ESM 入口和 N-API 适配代码；容器、`std::optional<T>`、返回 `std::unique_ptr<T>` 的所有权转移、TypeScript 继承/虚函数重写、委托/事件以及 `TSAsync`/`ScriptDispatcher`/`TSThreadSafe` 已实现。已实现范围与阶段边界见[实施阶段](#实施阶段)，CLI 能力见 [Reflection CLI 导出设计](ReflectionCLI.md)，构建流程见 [Reflection 构建与代码生成](ReflectionBuild.md)。
+> **状态：阶段一、二、三、D1 委托/事件、D2 异步/跨线程与 D3 后端抽象/QuickJS-NG 已实现。** 当前扫描器接受 `TSExport`、`TSReadOnly`、`TSReadWrite`、`TSName`、`TSSubclassable`、`TSOverride`，以及 `AGENT_DELEGATE` 上的 `TSEvent`，并生成 TypeScript 声明、ESM 入口和 N-API 适配代码；容器、`std::optional<T>`、返回 `std::unique_ptr<T>` 的所有权转移、TypeScript 继承/虚函数重写、委托/事件、`TSAsync`/`ScriptDispatcher`/`TSThreadSafe` 以及 QuickJS-NG 内嵌后端已实现。已实现范围与阶段边界见[实施阶段](#实施阶段)，CLI 能力见 [Reflection CLI 导出设计](ReflectionCLI.md)，构建流程见 [Reflection 构建与代码生成](ReflectionBuild.md)。
 
 ## 目标与范围
 
 TypeScript 绑定以 Node.js 原生扩展（N-API）运行，与宿主 C++ 代码处于同一进程。每个启用 TS 导出的目标生成 TypeScript 类型声明（`.d.ts` 与 Node ESM 使用的 `.d.mts`）、C++ 适配代码（编译为 `.node` 扩展）和一层轻量的 ESM 入口。脚本通过 `import` 取得导出项，同步调用已导出的 C++ 函数、变量、类、枚举和结构体。
 
-设计覆盖从 TypeScript 继承 C++ 类（`TSSubclassable`、`TSOverride`）的完整契约。阶段一值导出与类句柄、阶段二容器/optional/所有权转移、阶段三继承与虚函数重写均已实现。
+设计覆盖从 TypeScript 继承 C++ 类（`TSSubclassable`、`TSOverride`）的完整契约。阶段一值导出与类句柄、阶段二容器/optional/所有权转移、阶段三继承与虚函数重写均已实现。D3 增加可选的 QuickJS-NG 内嵌后端，但默认宿主仍是 Node.js N-API。
 
 不在本期范围：
 
-- 其他 JavaScript 宿主（浏览器、内嵌 JS 引擎）与 WASM。
+- 浏览器、WASM 与 Node 特有 API（Buffer、Worker、Node 模块加载等）的完整兼容面。
 - 跨进程传输；进程间会话由宿主接入方式另行设计。
 - 接口专用宏（`AGENT_INTERFACE` 保持草案状态）；委托/事件宏 `AGENT_DELEGATE` 已在 D1 实现。
-- 异步调用与 Promise；绑定调用全部同步。
+- QuickJS 宿主未提供的定时器、网络和文件系统模块；共享验收套件不依赖这些能力。
 
 ## 导出声明
 
@@ -214,6 +214,7 @@ TS 创建的实例可以作为指针或引用参数传回 C++，与 C++ 实例�
 - 多播委托从非 JS 线程 `Broadcast` 时按值快照参数并通过 `ScriptDispatcher::Post` 投递到 JS 线程，不阻塞调用方；参数不能包含类句柄/裸指针。单播委托和 `TSOverride` 默认在非 JS 线程拒绝，只有显式 `TSThreadSafe` 才通过 `InvokeSync` 同步回派。
 - `InvokeSync` 在 JS 线程内联执行，其他线程带超时等待；JS 线程不得同步等待调用方线程，否则返回可能的死锁错误。环境关闭时 `Post` 返回 false、`InvokeSync` 返回 `INTERNAL_ERROR`。
 - 借用对象与宿主服务在调用期间必须有效；异步参数转换在 JS 线程完成并保活顶层对象句柄。
+- QuickJS 后端由 `Interop/QuickJS/Shim` 提供等价的 TSFN 与 async work，由 JS 线程上的 `PumpPending` 驱动 `CallJs`/`Complete`；同步调用、Promise 和跨线程回派语义与 Node 后端一致。宿主必须按 D3 宿主 API 循环驱动 `Pump`，否则异步完成不会执行。
 
 ## 运行时热路径
 
@@ -259,9 +260,15 @@ TS 创建的实例可以作为指针或引用参数传回 C++，与 C++ 实例�
 - 生成的 C++ 适配源码：注册入口 `Register<Module>TS(TsRegistry&)`，以及 N-API 类型转换与调用适配；与现有 CLI 注册入口并列。
 - 轻量 ESM 入口：加载编译好的 `.node` 扩展并导出声明中的名称。
 
-运行时新增 `Runtime/Interop`（`AgentEngine::Interop`）：绑定注册表、对象包装与身份表、值转换、错误映射和 N-API 适配。内核其他部分不依赖 Node 头文件。
+运行时在 `Runtime/Interop` 中拆成三个目标：
 
-CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一次扫描额外生成 `.d.ts`、C++ 适配源码和 ESM 入口；另提供 `agent_add_typescript_module` 把适配源码与宿主目标编成 `.node` 模块，并接收 Node 头文件目录。构建机需要 Node 头文件（`node_api.h`）和 `AgentEngine::Interop`，不依赖 node-gyp。宿主在自己的扩展初始化入口调用生成的注册入口，方式与 CLI 的显式汇总一致。测试使用 Node 自带测试运行器（`node --test`）验证生成结果与调用行为。
+- `AgentEngine::Interop`：后端无关注册表、对象包装/身份表、值转换与错误类型，不依赖 Node/QuickJS 头文件；生成的 `*.ts.generated.cpp` 只链接此目标。
+- `AgentEngine::InteropNAPI`：Node N-API 适配，供 `agent_add_typescript_module` 构建 `.node` 扩展。
+- `AgentEngine::InteropQuickJS`：复用 N-API 适配源码，改用 QuickJS-NG 的 `node_api.h`、`Shim` 与 `Host`，链接 `qjs` 静态库。仅在 `AGENT_ENABLE_QUICKJS=ON` 时定义。
+
+内核其他部分不依赖具体 JS 引擎头文件。
+
+CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一次扫描额外生成 `.d.ts`、C++ 适配源码和 ESM 入口；另提供 `agent_add_typescript_module` 把适配源码与宿主目标编成 `.node` 模块，并接收 Node 头文件目录。构建机需要 Node 头文件（`node_api.h`）和 `AgentEngine::InteropNAPI`，不依赖 node-gyp。宿主在自己的扩展初始化入口调用生成的注册入口，方式与 CLI 的显式汇总一致。Node 测试使用 Node 自带测试运行器（`node --test`）验证生成结果与调用行为；QuickJS 测试由 C++ 宿主测试导入挂载模块并驱动事件循环，不依赖 Node 进程。
 
 ## 异步与跨线程（D2）
 
@@ -270,14 +277,24 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 - 多播委托从非 JS 线程 `Broadcast` 时按值快照参数并 `Post`；生成期拒绝类句柄/裸指针参数。单播委托与 `TSOverride` 默认拒绝非 JS 线程，显式 `AGENT_DELEGATE(TSExport, TSThreadSafe)` / `AGENT_FUNCTION(TSExport, TSThreadSafe)` 启用 `InvokeSync`。
 - 跨线程多播的 JS 异常在 JS 线程清理 pending exception，并通过全局 `SetDelegateErrorHandler`/默认 stderr 上报；实例级错误处理器仍用于 JS 线程内的同步广播。`InvokeSync` 的死锁契约：调用线程阻塞等待 JS 线程；JS 线程不得同时同步等待调用方线程，否则超时返回错误。
 
+## 后端抽象与 QuickJS-NG（D3）
+
+- 三个目标：`AgentEngine::Interop`（后端无关核心）、`AgentEngine::InteropNAPI`（Node 后端）、`AgentEngine::InteropQuickJS`（QuickJS-NG 后端）。生成代码只链接核心目标，`Registry.h` 与 `*.ts.generated.cpp` 不包含 `<node_api.h>` 或 QuickJS 头文件。
+- QuickJS 后端复用 N-API 适配源码，编译时包含 QuickJS 的 `node_api.h`；`Interop/QuickJS/Shim.h/.cpp` 补齐 QuickJS 缺失的 `napi_threadsafe_function` 与 `napi_async_work`，由 JS 线程上的 `PumpPending` 调用 `CallJs`/`Complete`。每次回调前打开 N-API handle scope，保证 `napi_resolve_deferred` 等接口可以创建 `napi_value`。
+- 内嵌宿主 `AgentEngine::Interop::QuickJS::Host`：`MountModule(name, Registry)` 把 `Interop::Export` 的结果注册为 C 模块和 `globalThis[name]`；`ExecuteModule(source, name)` 以 ESM 执行源码；`Tick`/`Pump` 处理 shim 事件与 `JS_ExecutePendingJob`；`ReadGlobalString`/`ReadGlobalBool` 读取结果；`CollectGarbage`、`HasError`、`LastError` 提供诊断。`Pump` 只处理当前已就绪事件，不等待未来到达的工作线程事件，宿主应接入自身事件循环。
+- 共享验收 `Source/Tests/Interop/shared-acceptance.mjs` 不依赖 Node 模块或定时器，Node 与 QuickJS 后端执行同一套函数、结构体、容器、类句柄、继承、委托/事件、`TSAsync`、跨线程多播和 `TSThreadSafe` 用例。QuickJS 测试由 C++ 宿主导入挂载模块并循环 `Pump`，不启动 Node。
+- 边界：shim 的事件队列按单宿主/进程设计；宿主销毁前必须让仍持有原生回调的外部线程停止进入脚本。QuickJS 的 N-API 不是 Node 的完整实现，Node 特有 API 不在承诺范围。
+
 ## 实施阶段
 
 1. **阶段一：值导出与类句柄（已实现）。** 扫描器接受 TS 选项并诊断；生成 `.d.ts`、C++ 适配源码和 ESM 入口；`AgentEngine::Interop` 提供注册表、转换、错误映射与 N-API 适配；支持函数、成员方法、静态成员、属性、public 构造函数、枚举、结构体、标量/字符串/类句柄参数与返回，以及 `std::expected<T, std::string>` 抛错。验收 fixture 覆盖 `TSName`、默认参数、错误码、枚举、结构体、类构造、引用写回、只读视图、宽整数与释放行为。
 2. **阶段二：容器与所有权转移（已实现）。** 容器按值映射为数组、`Map`、`Set`，支持嵌套容器、类指针元素、聚合结构体字段、类属性和静态值；`std::optional<T>` 映射为 `T | undefined`；返回 `std::unique_ptr<T>` 的自由函数/静态成员把所有权转给 TS，空指针映射为 `null`。生成器注册递归 `ValueDescriptor`，N-API 按描述递归转换；实例方法 `unique_ptr` 返回、`unique_ptr` 参数/字段和容器/optional 中的 `unique_ptr` 在生成期诊断。验收覆盖 Node 运行与 NodeNext 声明编译。
-3. **阶段三：继承与重写（已实现）。** `TSSubclassable` 类生成 C++ 代理；`TSOverride` 虚函数通过 `ProxyState` 回派到 JS，`super.Method(...)` 通过生成的非虚基类调用执行原生实现，纯虚方法在创建代理前检查 JS 派生类是否实现；JS 异常在回派边界清空 pending exception 并转为 `Interop::Error`/`std::runtime_error`，再由 N-API 边界转为 JS Error。代理由 JS 包装持有，`dispose()`/GC 释放；回派期间 dispose 被拒绝。non-throwing 异常规范、非 class 引用返回、`std::expected`、`std::unique_ptr` 的 `TSOverride` 签名在生成期诊断；`noexcept(false)` 允许，`throw()`/`noexcept(true)` 拒绝；跨线程回派仍不支持。
+3. **阶段三：继承与重写（已实现）。** `TSSubclassable` 类生成 C++ 代理；`TSOverride` 虚函数通过 `ProxyState` 回派到 JS，`super.Method(...)` 通过生成的非虚基类调用执行原生实现，纯虚方法在创建代理前检查 JS 派生类是否实现；JS 异常在回派边界清空 pending exception 并转为 `Interop::Error`/`std::runtime_error`，再由 N-API 边界转为 JS Error。代理由 JS 包装持有，`dispose()`/GC 释放；回派期间 dispose 被拒绝。non-throwing 异常规范、非 class 引用返回、`std::expected`、`std::unique_ptr` 的 `TSOverride` 签名在生成期诊断；`noexcept(false)` 允许，`throw()`/`noexcept(true)` 拒绝；跨线程回派由 D2 的显式 `TSThreadSafe` 开放。
 
 4. **D1：委托与事件（已实现）。** `FDelegateHandle`/`TDelegate`/`TMulticastDelegate`、`AGENT_DELEGATE`/`TSEvent`、`Delegate`/`MulticastDelegate`/`EventDelegate` 运行时类、函数字面量隐式委托参数、句柄与宿主生命周期、异常隔离和 N-API 强引用释放；原生 C++ 测试、Node 委托测试、GC/Worker 与 NodeNext 声明检查通过。
 
 5. **D2：调度与异步（已实现）。** `ScriptDispatcher`、N-API TSFN、`TSAsync` Promise（自由函数/实例方法/静态方法）、跨线程多播参数快照、`TSThreadSafe` 单播/`TSOverride` 同步回派、Worker/环境关闭竞态测试通过。
 
-暂缓：其他 JS 宿主、接口专用宏；D3 后端抽象与 QuickJS-NG 按后续阶段推进。
+6. **D3：后端抽象与 QuickJS-NG（已实现）。** 拆分 `Interop` 核心/NAPI/QuickJS 目标，增加 `AGENT_ENABLE_QUICKJS`、QuickJS-NG 宿主 API、缺失的 TSFN/async work shim，以及 Node/QuickJS 共享验收套件。QuickJS 测试在 C++ 宿主中驱动事件循环，不依赖 Node 进程。
+
+暂缓：Node 特有 API、浏览器/WASM 宿主和接口专用宏。

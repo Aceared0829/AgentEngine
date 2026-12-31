@@ -32,8 +32,15 @@ if(NOT AGENT_NODE_INCLUDE_DIR)
     message(STATUS "Node headers not found; AgentEngineInterop N-API source will require AGENT_NODE_INCLUDE_DIR")
 endif()
 
+# 后端无关核心：生成代码只链接此目标，不依赖 Node 或 QuickJS 头文件。
 add_library(AgentEngineInterop STATIC EXCLUDE_FROM_ALL
     Interop/Registry.cpp
+)
+add_library(AgentEngine::Interop ALIAS AgentEngineInterop)
+target_link_libraries(AgentEngineInterop PUBLIC AgentEngine::AgentEngine)
+set_target_properties(AgentEngineInterop PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+set(agent_interop_napi_sources
     Interop/NAPI.cpp
     Interop/NAPI/Common.cpp
     Interop/NAPI/Convert.cpp
@@ -43,29 +50,72 @@ add_library(AgentEngineInterop STATIC EXCLUDE_FROM_ALL
     Interop/NAPI/Objects.cpp
     Interop/NAPI/Proxy.cpp
 )
-add_library(AgentEngine::Interop ALIAS AgentEngineInterop)
-target_link_libraries(AgentEngineInterop PUBLIC AgentEngine::AgentEngine)
-set_target_properties(AgentEngineInterop PROPERTIES POSITION_INDEPENDENT_CODE ON)
-if(NOT MSVC)
-    set_source_files_properties(
-        Interop/NAPI.cpp
-        Interop/NAPI/Common.cpp
-        Interop/NAPI/Convert.cpp
-        Interop/NAPI/Delegate.cpp
-        Interop/NAPI/Async.cpp
-        Interop/NAPI/ScriptDispatcher.cpp
-    Interop/NAPI/ScriptDispatcher.cpp
-        Interop/NAPI/Objects.cpp
-        Interop/NAPI/Proxy.cpp
-        PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
-endif()
+add_library(AgentEngineInteropNAPI STATIC EXCLUDE_FROM_ALL ${agent_interop_napi_sources})
+add_library(AgentEngine::InteropNAPI ALIAS AgentEngineInteropNAPI)
+target_link_libraries(AgentEngineInteropNAPI PUBLIC AgentEngineInterop)
+set_target_properties(AgentEngineInteropNAPI PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(AGENT_NODE_INCLUDE_DIR)
-    target_include_directories(AgentEngineInterop PRIVATE "${AGENT_NODE_INCLUDE_DIR}")
+    target_include_directories(AgentEngineInteropNAPI PRIVATE "${AGENT_NODE_INCLUDE_DIR}")
+endif()
+if(NOT MSVC)
+    target_compile_options(AgentEngineInteropNAPI PRIVATE -fvisibility=hidden)
+endif()
+
+if(AGENT_ENABLE_QUICKJS)
+    set(AGENT_QUICKJS_SOURCE_DIR "" CACHE PATH "QuickJS-NG source directory")
+    set(QJS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+    set(QJS_BUILD_LIBC OFF CACHE BOOL "" FORCE)
+    set(QJS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(QJS_BUILD_CLI OFF CACHE BOOL "" FORCE)
+    set(QJS_ENABLE_NAPI ON CACHE BOOL "" FORCE)
+    if(NOT AGENT_QUICKJS_SOURCE_DIR)
+        include(FetchContent)
+        FetchContent_Declare(quickjs_ng
+            GIT_REPOSITORY https://github.com/quickjs-ng/quickjs.git
+            GIT_TAG 56499f410f593162fe2b64c782ca684fe0a3617d
+            GIT_SHALLOW TRUE)
+        FetchContent_MakeAvailable(quickjs_ng)
+        set(AGENT_QUICKJS_SOURCE_DIR "${quickjs_ng_SOURCE_DIR}")
+    else()
+        add_subdirectory("${AGENT_QUICKJS_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/quickjs" EXCLUDE_FROM_ALL)
+    endif()
+    if(NOT TARGET qjs)
+        message(FATAL_ERROR "QuickJS-NG target 'qjs' was not found")
+    endif()
+    if(NOT MSVC)
+        target_compile_options(qjs PRIVATE -w)
+    endif()
+    set(quickjs_shim_dir "${CMAKE_BINARY_DIR}/quickjs-shim")
+    file(MAKE_DIRECTORY "${quickjs_shim_dir}")
+    file(CONFIGURE OUTPUT "${quickjs_shim_dir}/node_api.h"
+        CONTENT "#pragma once\n#include \"@AGENT_QUICKJS_SOURCE_DIR@/node_api.h\"\n#include \"@CMAKE_CURRENT_SOURCE_DIR@/Interop/QuickJS/Shim.h\"\n" @ONLY)
+    add_library(AgentEngineInteropQuickJS STATIC EXCLUDE_FROM_ALL
+        ${agent_interop_napi_sources}
+        Interop/QuickJS/Shim.cpp
+        Interop/QuickJS/Host.cpp
+    )
+    add_library(AgentEngine::InteropQuickJS ALIAS AgentEngineInteropQuickJS)
+    target_link_libraries(AgentEngineInteropQuickJS PUBLIC AgentEngineInterop PRIVATE qjs)
+    set_target_properties(AgentEngineInteropQuickJS PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    # shim 必须排在 QuickJS 源码目录前，确保 <node_api.h> 解析到带异步/TSFN 声明的包装头。
+    target_include_directories(AgentEngineInteropQuickJS
+        PUBLIC "${quickjs_shim_dir}" "${AGENT_QUICKJS_SOURCE_DIR}"
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Interop/QuickJS")
+    if(NOT MSVC)
+        target_compile_options(AgentEngineInteropQuickJS PRIVATE -fvisibility=hidden)
+    endif()
 endif()
 
 # 用转发头保留 AgentEngine/... 包含路径，让 IDE 和编译器读取同一份源码声明。
 set(include_root "${CMAKE_CURRENT_BINARY_DIR}/include")
-foreach(header IN ITEMS Core/Version/Version.h Reflection/Annotations.h Reflection/Delegate.h Reflection/Value.h Reflection/Containers.h Reflection/Bindings.h Reflection/DynamicObject.h Reflection/Types.h CLI/Registry.h Interop/Registry.h Interop/NAPI.h)
+set(agent_forward_headers
+    Core/Version/Version.h Reflection/Annotations.h Reflection/Delegate.h Reflection/Value.h
+    Reflection/Containers.h Reflection/Bindings.h Reflection/DynamicObject.h Reflection/Types.h
+    CLI/Registry.h Interop/Registry.h Interop/NAPI.h)
+if(AGENT_ENABLE_QUICKJS)
+    list(APPEND agent_forward_headers Interop/QuickJS/Host.h)
+endif()
+foreach(header IN LISTS agent_forward_headers)
     string(REPLACE "Core/Version/" "" relative "${header}")
     file(CONFIGURE OUTPUT "${include_root}/AgentEngine/${relative}"
         CONTENT "#pragma once\n#include \"@CMAKE_CURRENT_SOURCE_DIR@/@header@\"\n" @ONLY)

@@ -263,6 +263,15 @@ namespace TsFixture
     AGENT_FUNCTION(TSExport, TSAsync)
     void VoidAsync();
 
+    AGENT_FUNCTION(TSExport, TSAsync, TSName = "waitTransformThread")
+    int WaitTransformThread();
+
+    AGENT_FUNCTION(TSExport, TSAsync, TSName = "waitTaskThread")
+    int WaitTaskThread();
+
+    AGENT_FUNCTION(TSExport, TSAsync)
+    void WaitAsync(int Milliseconds);
+
     AGENT_FUNCTION(TSExport, TSName = "startTaskThread")
     void StartTaskThread(NativeTask& Task, int Input);
 

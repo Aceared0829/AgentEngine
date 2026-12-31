@@ -1,5 +1,6 @@
 #include "Fixture.h"
 
+#include <chrono>
 #include <limits>
 #include <cmath>
 #include <thread>
@@ -241,6 +242,7 @@ namespace TsFixture
 
     void NativeEventSource::StartTransformThread(int Value)
     {
+        TransformThreadResult.store(0, std::memory_order_relaxed);
         std::thread([this, Value]()
         {
             TransformThreadResult.store(TransformThreadSafe.ExecuteIfBound(Value, 1).value_or(-1),
@@ -277,6 +279,7 @@ namespace TsFixture
 
     void StartTaskThread(NativeTask& Task, int Input)
     {
+        TaskThreadResult.store(0, std::memory_order_relaxed);
         std::thread([&Task, Input]()
         {
             TaskThreadResult.store(Task.ThreadValue(Input), std::memory_order_relaxed);
@@ -286,6 +289,38 @@ namespace TsFixture
     int ReadTaskThreadResult()
     {
         return TaskThreadResult.load(std::memory_order_relaxed);
+    }
+
+    namespace
+    {
+        int WaitForResult(const std::atomic<int>& Value)
+        {
+            const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (std::chrono::steady_clock::now() < Deadline)
+            {
+                const int Current = Value.load(std::memory_order_relaxed);
+                if (Current != 0)
+                    return Current;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            return Value.load(std::memory_order_relaxed);
+        }
+    }
+
+    int WaitTransformThread()
+    {
+        return WaitForResult(TransformThreadResult);
+    }
+
+    int WaitTaskThread()
+    {
+        return WaitForResult(TaskThreadResult);
+    }
+
+    void WaitAsync(int Milliseconds)
+    {
+        if (Milliseconds > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(Milliseconds));
     }
 
     int DestroyedCount()

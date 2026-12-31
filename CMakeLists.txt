@@ -5,6 +5,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(AGENT_ENABLE_SANITIZERS "Build AgentEngine targets with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(AGENT_ENABLE_WARNINGS "Enable -Wall -Wextra for AgentEngine targets" OFF)
+option(AGENT_ENABLE_QUICKJS "Build the embedded QuickJS-NG Interop backend" OFF)
 
 function(agent_detect_asan_runtime out_var)
     set(agent_asan_result 1)

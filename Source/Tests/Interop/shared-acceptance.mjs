@@ -1,0 +1,364 @@
+// Shared acceptance suite for the Node and QuickJS-NG Interop backends.
+// This file must not import Node modules or use timers; both hosts execute it
+// directly and pass the generated bindings module into run().
+
+function failure(message) {
+    throw new Error(message || 'assertion failed');
+}
+
+function assert(condition, message) {
+    if (!condition)
+        failure(message);
+}
+
+function equal(actual, expected, message) {
+    if (!Object.is(actual, expected))
+        failure((message || 'values differ') + ': expected ' + String(expected) + ', got ' + String(actual));
+}
+
+function deepEqual(actual, expected, message) {
+    const actualText = JSON.stringify(actual);
+    const expectedText = JSON.stringify(expected);
+    if (actualText !== expectedText)
+        failure((message || 'values differ') + ': expected ' + expectedText + ', got ' + actualText);
+}
+
+function throws(call, predicate, message) {
+    try {
+        call();
+    } catch (error) {
+        if (predicate && !predicate(error))
+            failure((message || 'unexpected error') + ': ' + String(error && error.stack || error));
+        return;
+    }
+    failure(message || 'expected an exception');
+}
+
+async function rejects(promise, predicate, message) {
+    try {
+        await promise;
+    } catch (error) {
+        if (predicate && !predicate(error))
+            failure((message || 'unexpected rejection') + ': ' + String(error && error.stack || error));
+        return;
+    }
+    failure(message || 'expected a rejection');
+}
+
+function withTimeout(api, promise, milliseconds, label) {
+    return Promise.race([
+        promise,
+        api.WaitAsync(milliseconds).then(() => {
+            throw new Error(label + ' timed out');
+        }),
+    ]);
+}
+
+const tests = [];
+
+function test(name, body) {
+    tests.push({ name, body });
+}
+
+test('functions, scalars, enums and defaults', (api) => {
+    equal(api.sum(4, 5), 9);
+    equal(api.SumNine(1, 2, 3, 4, 5, 6, 7, 8, 9), 45);
+    equal(api.Constant(), 9);
+    equal(api.greet('ab'), 'abab');
+    equal(api.greet('x', undefined), 'xx');
+    equal(api.greet('x', 3), 'xxx');
+    equal(api.Number(1.5), 1.5);
+    equal(api.Byte(255), 255);
+    equal(api.Wide(42n), 42n);
+    equal(typeof api.Wide(42n), 'bigint');
+    equal(api.Next(api.Mode.Fast), 'Slow');
+    equal(api.NamespaceMode(), 'Fast');
+    equal(api.answer, 42);
+    throws(() => api.sum(1), error => /argument|parameter|count/i.test(error.message));
+    throws(() => api.sum(1.5, 2), error => error.code === 'INVALID_VALUE');
+    throws(() => api.greet('fail'), error =>
+        error.code === 'COMMAND_FAILED' && /greeting failed/.test(error.message));
+    throws(() => api.Byte(256), error => /range|integer/i.test(error.message));
+    throws(() => api.Next('Missing'), error => /enum|value|type/i.test(error.message));
+});
+
+test('enums, structures, containers, optional and unique ownership', (api) => {
+    const input = { Count: 3, Mode: 'Slow', Counter: null };
+    const echoed = api.Echo(input);
+    equal(echoed.Count, 3);
+    equal(echoed.Mode, 'Slow');
+    equal(echoed.Counter, null);
+    input.Count = 99;
+    equal(api.Echo({ Count: 1, Mode: 'Fast', Counter: null }).Count, 1);
+    equal(api.OptionHidden({ Count: 1, Mode: 'Fast', Counter: null }), 5);
+    throws(() => api.Echo({ Count: 'bad', Mode: 'Fast', Counter: null }), error =>
+        error.code === 'INVALID_VALUE' && /Count/.test(error.message));
+
+    deepEqual(api.DoubleAll([1, 2, 3]), [2, 4, 6]);
+    deepEqual(api.RepeatNames(['a', 'b'], 2), ['a', 'a', 'b', 'b']);
+    deepEqual(api.Triple([1, 2, 3]), [3, 6, 9]);
+    deepEqual(api.Nested([[1, 2], [3]]), [[2, 3], [4]]);
+    const counted = api.CountWords(new Map([['a', 1], ['b', 2]]));
+    deepEqual([...counted.entries()].sort(), [['a', 2], ['b', 3]]);
+    deepEqual([...api.MapEcho(new Map([['a', 1]])).entries()], [['a', 1]]);
+    deepEqual([...api.Unique(new Set([1, 2, 2, 3]))].sort((left, right) => left - right), [1, 2, 3]);
+    deepEqual([...api.SetEcho(new Set([1, 2]))].sort((left, right) => left - right), [1, 2]);
+    throws(() => api.DoubleAll([1, 'bad']), error =>
+        error.code === 'INVALID_VALUE' && /argument Values: \[1\]/.test(error.message));
+    throws(() => api.Nested([[1], ['bad']]), error =>
+        error.code === 'INVALID_VALUE' && /argument Input: \[1\]\[0\]/.test(error.message));
+
+    equal(api.MaybeAdd(undefined, 2), undefined);
+    equal(api.MaybeAdd(5, 2), 7);
+    equal(api.MaybeName(true), 'named');
+    equal(api.MaybeName(false), undefined);
+    deepEqual(api.MaybeList([1, 2]), [1, 2]);
+    equal(api.MaybeList(undefined), undefined);
+    equal(api.MaybeCounter(false), undefined);
+    equal(api.MaybeCounter(true).Read(), 7);
+
+    const bag = { Numbers: [1, 2], Limit: undefined, Scores: new Map([['a', 1]]) };
+    const echoedBag = api.EchoBag(bag);
+    deepEqual(echoedBag.Numbers, [1, 2]);
+    equal(echoedBag.Limit, undefined);
+    deepEqual([...echoedBag.Scores.entries()], [['a', 1]]);
+
+    const before = api.DestroyedCount();
+    const made = api.MakeCounter(4);
+    equal(made.value, 4);
+    equal(api.DestroyedCount(), before);
+    made.dispose();
+    equal(api.DestroyedCount(), before + 1);
+    equal(api.MakeNullCounter(), null);
+    throws(() => api.TryCounter(-1), error => error.code === 'COMMAND_FAILED');
+    const tried = api.TryCounter(5);
+    equal(tried.value, 5);
+    tried.dispose();
+});
+
+test('class handles, properties, static members and disposal', (api, module) => {
+    const counter = new api.Counter(3);
+    equal(counter.value, 3);
+    equal(new api.Counter(undefined).value, 0);
+    equal(new api.Counter(3.5).value, 1003);
+    equal(counter.add(4), 7);
+    equal(counter.Read(), 7);
+    equal(counter.Bump(), 9);
+    equal(counter.history.length, 0);
+    counter.history = [1, 2];
+    deepEqual(counter.history, [1, 2]);
+    equal(counter.cap, undefined);
+    counter.cap = 4;
+    equal(counter.cap, 4);
+    counter.cap = undefined;
+    equal(counter.cap, undefined);
+
+    const borrowed = api.BorrowedCounter();
+    const readonly = api.ReadOnlyCounter();
+    equal(borrowed.Read(), 7);
+    equal(readonly.Read(), 7);
+    equal(api.addressRef(borrowed), api.addressPtr(borrowed));
+    equal(api.SameCounter(borrowed, api.BorrowedCounter()), true);
+    equal(api.SameCounter(counter, borrowed), false);
+    throws(() => readonly.add(1), error => /readonly|read.only|const/i.test(error.message));
+
+    equal(api.Counter.Twice(6), 12);
+    equal(api.Counter.total, 0);
+    const target = new api.Counter(10);
+    equal(counter.AddTo(target, 5), 15);
+    equal(target.Read(), 15);
+    target.dispose();
+    assert(typeof counter.dispose === 'function', 'dispose must be a function');
+    assert(typeof counter[Symbol.dispose] === 'function', 'Symbol.dispose must be a function');
+    const before = api.DestroyedCount();
+    counter.dispose();
+    equal(api.DestroyedCount(), before + 1);
+    throws(() => counter.Read(), error => error.code === 'DISPOSED_OBJECT');
+    counter.dispose();
+
+    const refs = api.Counters([borrowed, null]);
+    equal(refs[0], borrowed);
+    equal(refs[1], null);
+    assert(module.Delegate !== undefined, 'generated module must export Delegate');
+});
+
+test('TypeScript subclass overrides, super and pure virtual methods', (api) => {
+    class JsTask extends api.Task {
+        constructor(seed = 1) {
+            super(seed);
+        }
+        Compute(input) {
+            return input + 10;
+        }
+        Describe() {
+            return 'js';
+        }
+    }
+    const task = new JsTask(2);
+    equal(task.Compute(3), 13);
+    equal(task.Execute(3), 113);
+    equal(task.Describe(), 'js');
+    equal(api.CallTask(task, 3), 13);
+
+    class SuperTask extends api.Task {
+        constructor() {
+            super(1);
+        }
+        Compute(input) {
+            return super.Compute(input) + 1;
+        }
+        Describe() {
+            return super.Describe() + '+js';
+        }
+    }
+    const superTask = new SuperTask();
+    equal(superTask.Compute(3), 8);
+    equal(superTask.Execute(3), 108);
+    equal(superTask.Describe(), 'native+js');
+
+    class JsPure extends api.PureTask {
+        constructor() {
+            super();
+        }
+        Value() {
+            return 42;
+        }
+    }
+    const pure = new JsPure();
+    equal(pure.Read(), 42);
+
+    task.dispose();
+    superTask.dispose();
+    pure.dispose();
+});
+
+test('delegates, events, exception isolation and function literals', (api, module) => {
+    const source = new api.EventSource();
+    const values = [];
+    const handle = source.onPing.add(value => values.push(value));
+    assert(handle instanceof module.DelegateHandle, 'add must return a DelegateHandle');
+    assert(source.onPing instanceof module.EventDelegate, 'onPing must be an EventDelegate');
+    equal(handle.isValid, true);
+    equal(source.onPing.isBound, true);
+    source.firePing(4);
+    deepEqual(values, [4]);
+    equal(source.onPing.remove(handle), true);
+    equal(handle.isValid, false);
+    equal(source.onPing.remove(handle), false);
+    source.firePing(5);
+    deepEqual(values, [4]);
+
+    const notifyValues = [];
+    const notifyHandle = source.onNotify.add((left, right) => notifyValues.push(left + right));
+    assert(source.onNotify instanceof module.MulticastDelegate, 'onNotify must be a MulticastDelegate');
+    source.onNotify.broadcast(2, 3);
+    deepEqual(notifyValues, [5]);
+    notifyHandle.dispose();
+
+    const filter = source.transform;
+    assert(filter instanceof module.Delegate, 'transform must be a Delegate');
+    equal(filter.isBound, false);
+    equal(filter.executeIfBound(3), undefined);
+    filter.bind(value => value * 2);
+    equal(filter.isBound, true);
+    equal(filter.execute(3), 6);
+    equal(source.runTransform(4), 8);
+    filter.unbind();
+    throws(() => filter.execute(3), error => error.code === 'INVALID_VALUE');
+    equal(api.invokeTransform(value => value * 3, 4), 12);
+    source.transform.bind(value => value + 10);
+    equal(api.invokeTransform(source.transform, 4), 14);
+
+    const throwing = source.onPing.add(() => {
+        throw new Error('listener failure');
+    });
+    const receiving = source.onPing.add(value => values.push(value));
+    source.firePing(6);
+    deepEqual(values, [4, 6]);
+    throwing.dispose();
+    receiving.dispose();
+
+    const disposable = source.onPing.add(() => {});
+    disposable[Symbol.dispose]();
+    equal(disposable.isValid, false);
+    source.dispose();
+    assert(typeof module.DelegateHandle === 'function', 'module must export DelegateHandle');
+});
+
+test('TSAsync promises resolve, reject and run concurrently', async (api) => {
+    equal(await api.ComputeAsync(3), 6);
+    equal(await api.FailAsync(false), 42);
+    await rejects(api.FailAsync(true), error =>
+        error.code === 'COMMAND_FAILED' && /async failure/.test(error.message));
+    await rejects(api.ThrowAsync(), error =>
+        error.code === 'INTERNAL_ERROR' && /async exception/.test(error.message));
+    equal(await api.VoidAsync(), undefined);
+
+    const counter = new api.Counter(1);
+    equal(await counter.addAsync(4), 5);
+    equal(await api.Counter.twiceAsync(3), 6);
+    throws(() => api.ComputeAsync('not-a-number'), error => error.code === 'INVALID_VALUE');
+    counter.dispose();
+    throws(() => counter.addAsync(1), error => error.code === 'DISPOSED_OBJECT');
+
+    const values = await Promise.all([1, 2, 3, 4, 5].map(value => api.ComputeAsync(value)));
+    deepEqual(values, [2, 4, 6, 8, 10]);
+});
+
+test('cross-thread multicast events reach the script thread', async (api) => {
+    const source = new api.EventSource();
+    let resolveEvent;
+    const event = new Promise(resolve => {
+        resolveEvent = resolve;
+    });
+    const handle = source.onPing.add(value => resolveEvent(value));
+    source.startPingThread(9);
+    equal(await withTimeout(api, event, 2000, 'cross-thread event'), 9);
+    handle.dispose();
+    source.dispose();
+});
+
+test('TSThreadSafe delegates dispatch back to the script thread', async (api) => {
+    const source = new api.EventSource();
+    source.transformThreadSafe.bind((value, extra) => value + extra + 100);
+    source.startTransformThread(20);
+    equal(await api.waitTransformThread(), 121);
+    source.dispose();
+});
+
+test('TSThreadSafe overrides dispatch back to the script thread', async (api) => {
+    class ThreadTask extends api.Task {
+        constructor() {
+            super(1);
+        }
+        threadValue(input) {
+            return input + 1000;
+        }
+    }
+    const task = new ThreadTask();
+    api.startTaskThread(task, 5);
+    equal(await api.waitTaskThread(), 1005);
+    task.dispose();
+});
+
+export async function run(api, module) {
+    const results = [];
+    for (const item of tests) {
+        globalThis.__agentAcceptanceProgress = item.name;
+        try {
+            await item.body(api, module);
+            results.push({ name: item.name, ok: true });
+        } catch (error) {
+            results.push({
+                name: item.name,
+                ok: false,
+                error: String(error && error.stack || error),
+            });
+        }
+        globalThis.__agentAcceptancePartial = JSON.stringify(results);
+    }
+    globalThis.__agentAcceptanceProgress = 'done';
+    return results;
+}
+
+globalThis.__agentAcceptanceRun = run;

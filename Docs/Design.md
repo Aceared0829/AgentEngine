@@ -60,7 +60,7 @@ void ImportAssetTo(AAsset* Asset, const std::string& To);
 
 在这个例子中，C++ 函数仍名为 `ImportAssetTo`，CLI 以分类 `asset` 和命令名 `import` 公开它。`@param` 之前的多行正文作为函数和命令说明进入查询表，供 Agent 查阅；`@param` 段落及其续行仅保留在源码注释中。参数名和类型从 C++ 签名取得，命令行使用 `<category> <name>` 加 `--<形参 kebab-case>` 命名选项。`CLIDefault` 只定义 CLI 默认值，与 C++ 原生默认实参独立；省略 `--to` 时使用示例中的默认路径。
 
-同一份已标记的函数元数据可供反射查询和 CLI 帮助使用。CLI 与 TypeScript 导出分别声明，让宿主选择每项能力的公开范围。TypeScript 绑定阶段一、二、三已实现。
+同一份已标记的函数元数据可供反射查询和 CLI 帮助使用。CLI 与 TypeScript 导出分别声明，让宿主选择每项能力的公开范围。TypeScript 绑定阶段一、二、三与 D1～D3 已实现。
 
 ## 构建期生成与运行时查询
 
@@ -79,15 +79,15 @@ void ImportAssetTo(AAsset* Asset, const std::string& To);
 
 ## 跨语言交互规划与当前范围
 
-TypeScript 绑定的阶段一、二、三已实现。阶段一覆盖 C++ 函数、public 构造、类实例与静态成员、枚举、结构体，以及标量、字符串和类句柄；阶段二增加容器、`std::optional` 和返回 `std::unique_ptr` 的所有权转移；阶段三支持 `TSSubclassable` 类、`TSOverride` 虚函数回派、`super` 基类调用、纯虚检查和 JS 异常映射。TypeScript 可以调用已导出的函数与方法、访问公开的变量与字段、使用枚举和结构体。生成 TypeScript 类型声明与生成可执行绑定是两个产物，详见 [Reflection 层设计中的 TypeScript 导出](SystemDesign/ReflectionTypeScript.md)。
+TypeScript 绑定的阶段一、二、三与 D1/D2/D3 已实现。阶段一覆盖 C++ 函数、public 构造、类实例与静态成员、枚举、结构体，以及标量、字符串和类句柄；阶段二增加容器、`std::optional` 和返回 `std::unique_ptr` 的所有权转移；阶段三支持 `TSSubclassable` 类、`TSOverride` 虚函数回派、`super` 基类调用、纯虚检查和 JS 异常映射；D1 增加委托/事件，D2 增加 `TSAsync`、`ScriptDispatcher` 和 `TSThreadSafe`，D3 增加可选的 QuickJS-NG 内嵌后端和双后端共享验收。TypeScript 可以调用已导出的函数与方法、访问公开的变量与字段、使用枚举和结构体。生成 TypeScript 类型声明与生成可执行绑定是两个产物，详见 [Reflection 层设计中的 TypeScript 导出](SystemDesign/ReflectionTypeScript.md)。
 
-设计以 Node.js 原生扩展（N-API）为宿主，与宿主 C++ 代码处于同一进程；产物包括 `.d.ts`、`.d.mts`、C++ 适配源码（编译为 `.node` 扩展）和轻量 ESM 入口。导出沿用现有基础宏上的标签：`TSExport`、`TSReadOnly`、`TSReadWrite`、`TSName`、`TSSubclassable`、`TSOverride`。具体用法见[五个宏的用法示例](SystemDesign/ReflectionTypeScript.md#五个宏的用法示例)。
+默认宿主是 Node.js 原生扩展（N-API），与宿主 C++ 代码处于同一进程；产物包括 `.d.ts`、`.d.mts`、C++ 适配源码（编译为 `.node` 扩展）和轻量 ESM 入口。D3 另提供可选的 QuickJS-NG 内嵌后端：同一份 C++ 适配代码通过 QuickJS 的 N-API 兼容层和缺失异步/TSFN shim 运行在进程内，由宿主 `Host` 驱动事件循环。导出沿用现有基础宏上的标签：`TSExport`、`TSReadOnly`、`TSReadWrite`、`TSName`、`TSSubclassable`、`TSOverride`。具体用法见[五个宏的用法示例](SystemDesign/ReflectionTypeScript.md#五个宏的用法示例)。
 
-TypeScript 与 CLI 共享反射元数据，并各自转换输入和输出。以 `AAsset*` 为例，CLI 接收宿主可解析的资源 ID 或路径；TypeScript 绑定使用进程内的对象包装，所有权随创建方。对象所有权、错误传递、同步调用与继承契约已在设计文档中定稿，实施分三个阶段。
+TypeScript 与 CLI 共享反射元数据，并各自转换输入和输出。以 `AAsset*` 为例，CLI 接收宿主可解析的资源 ID 或路径；TypeScript 绑定使用进程内的对象包装，所有权随创建方。对象所有权、错误传递、同步/异步调用、继承契约和后端边界已在设计文档中定稿。
 
 当前仍待后续讨论的事项：
 
-- 跨线程从 C++ 进入脚本的调度与错误传递。
-- 其他 JavaScript 宿主，以及接口或委托专用宏。
+- 浏览器/WASM、Node 特有 API（Buffer、Worker 等）和其他 JavaScript 宿主的完整兼容面。
+- 接口专用宏（`AGENT_INTERFACE`）。
 
-Stage 1（选项 E）已实现生成器流水线、统一诊断、C# 单测、并发扫描/`--timing`、警告门槛和 N-API 热路径优化；D1 委托/事件已实现 C++ `TDelegate`/`TMulticastDelegate`、`AGENT_DELEGATE`、TS `Delegate`/`MulticastDelegate`/`EventDelegate` 与 N-API 生命周期。D2 已实现 `ScriptDispatcher`、`TSAsync` Promise、跨线程多播委托与 `TSThreadSafe` 同步回派；D3 后端抽象与 QuickJS-NG 尚未实现。
+Stage 1（选项 E）已实现生成器流水线、统一诊断、C# 单测、并发扫描/`--timing`、警告门槛和 N-API 热路径优化；D1 委托/事件已实现 C++ `TDelegate`/`TMulticastDelegate`、`AGENT_DELEGATE`、TS `Delegate`/`MulticastDelegate`/`EventDelegate` 与 N-API 生命周期。D2 已实现 `ScriptDispatcher`、`TSAsync` Promise、跨线程多播委托与 `TSThreadSafe` 同步回派；D3 已拆分后端无关 `Interop` 核心/Node N-API/QuickJS 三目标，提供 QuickJS-NG 内嵌宿主、异步/TSFN shim 和双后端共享验收。
