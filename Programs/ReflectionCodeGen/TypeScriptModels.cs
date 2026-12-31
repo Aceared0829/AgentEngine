@@ -72,8 +72,7 @@ namespace AgentEngine.ReflectionCodeGen
         string Origin,
         bool Const = false,
         bool PureVirtual = false,
-        bool LValueQualified = false,
-        bool Noexcept = false);
+        bool LValueQualified = false);
 
     internal sealed record FSTSConstructor(
         string Signature,

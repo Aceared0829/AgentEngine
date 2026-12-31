@@ -6,6 +6,7 @@
 #include <atomic>
 #include <map>
 #include <limits>
+#include <unordered_map>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -34,7 +35,8 @@ namespace AgentEngine::Interop
      */
     struct ProxyCallbacks
     {
-        std::any (*Invoke)(void* Context, std::string_view Name, std::span<const std::any> Args) = nullptr;
+        std::any (*Invoke)(void* Context, std::string_view Name, std::span<const std::any> Args,
+                           bool* bInvoked) = nullptr;
         bool (*HasOverride)(void* Context, std::string_view Name) = nullptr;
         void (*Destroy)(void* Context) = nullptr;
     };
@@ -48,8 +50,9 @@ namespace AgentEngine::Interop
         ProxyState(const ProxyState&) = delete;
         ProxyState& operator=(const ProxyState&) = delete;
 
-        /** 调用 JS 覆盖实现；参数与返回值使用原生存储类型 any。 */
-        std::any Invoke(std::string_view Name, std::span<const std::any> Args) const;
+        /** 调用 JS 覆盖实现；参数与返回值使用原生存储类型 any。bInvoked 表示是否存在覆盖。 */
+        std::any Invoke(std::string_view Name, std::span<const std::any> Args,
+                        bool* bInvoked = nullptr) const;
         /** JS 派生对象是否提供了不同于基类原型的同名方法。 */
         bool HasOverride(std::string_view Name) const;
         /** 当前进行中的回派层数；回派期间 dispose 被拒绝，避免销毁代理造成 UAF。 */
@@ -117,6 +120,8 @@ namespace AgentEngine::Interop
         bool ReadOnly = true;
         /** 仅作为 unique_ptr 返回值的所有权传输载体；进入包装对象后由包装持有。 */
         std::shared_ptr<AgentEngine::DynamicObject> Owned{};
+        /** 调用/转换期间的保活引用，不作为所有权转移。 */
+        std::shared_ptr<AgentEngine::DynamicObject> Lifetime{};
     };
 
     template<class T>
@@ -152,6 +157,8 @@ namespace AgentEngine::Interop
         std::any (*Read)(const std::any&) = nullptr;
         std::any (*ReadObject)(const Registry&, const NativeObject&) = nullptr;
         void (*WriteObject)(const Registry&, const NativeObject&, const std::any&) = nullptr;
+        /** 安装期解析的原生字段描述；由 Registry::Resolve 填充。 */
+        const AgentEngine::PropertyInfo* NativeProperty = nullptr;
     };
 
     /** 实例方法描述。Signature 原样传给 TypeRegistry::InvokeExact 以区分重载。 */
@@ -226,6 +233,8 @@ namespace AgentEngine::Interop
         [[nodiscard]] RegistrationResult AddStaticValue(StaticValue Entry);
         /** 登记复合值描述；相同形状重复登记幂等，形状冲突返回错误且不覆盖。 */
         [[nodiscard]] RegistrationResult AddDescriptor(ValueDescriptor Entry);
+        /** 解析并缓存导出成员对应的原生描述；应在所有 AddType 完成后调用。 */
+        void Resolve();
 
         /** 按完整 C++ 限定名查找原生反射类型。 */
         const AgentEngine::TypeInfo* Find(std::string_view NativeName) const;
@@ -252,7 +261,7 @@ namespace AgentEngine::Interop
         std::vector<StaticValue> StaticEntries;
         std::map<std::string, std::string, std::less<>> ExportNames;
         std::map<std::string, std::string, std::less<>> ExportOwners;
-        std::map<std::type_index, std::string> NativeNames;
-        std::map<std::type_index, ValueDescriptor> Descriptors;
+        std::unordered_map<std::type_index, std::string> NativeNames;
+        std::unordered_map<std::type_index, ValueDescriptor> Descriptors;
     };
 }

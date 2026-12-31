@@ -834,6 +834,21 @@ namespace AgentEngine.ReflectionCodeGen
                 }
                 foreach (var Method in Type.Methods.Where(Method => Method.Override))
                     GenerateProxyOverride(Type, Method, Cpp);
+                for (int Index = 0; Index < Type.Methods.Count; ++Index)
+                {
+                    var Method = Type.Methods[Index];
+                    if (Method.PureVirtual || Method.Static)
+                        continue;
+                    string OwnerType = CppQualified(Type.NativeName);
+                    string SelfExpression = Method.Const
+                        ? $"static_cast<const {Proxy}*>(static_cast<const {OwnerType}*>(Handle.Pointer))"
+                        : $"static_cast<{Proxy}*>(static_cast<{OwnerType}*>(const_cast<void*>(Handle.Pointer)))";
+                    Cpp.AppendLine($"    static std::any InvokeBase{Index}(const TI::Registry& Registry, const TI::NativeObject& Handle, std::span<const std::any> Args)");
+                    Cpp.AppendLine("    {");
+                    Cpp.AppendLine("        (void)Registry;");
+                    Cpp.Append(GenerateBaseInvocationBody(Type, Method, "        ", Proxy, SelfExpression));
+                    Cpp.AppendLine("    }");
+                }
                 Cpp.AppendLine("};");
                 Cpp.AppendLine();
             }
@@ -845,27 +860,9 @@ namespace AgentEngine.ReflectionCodeGen
                 .Select((Parameter, Index) => $"{CppType(Parameter.Type.NativeType)} TSParam{Index}")
                 .ToList();
             string ReturnNative = CppType(Method.ReturnType.NativeType);
-            string Qualifiers = (Method.Const ? " const" : "") + (Method.LValueQualified ? " &" : "") +
-                (Method.Noexcept ? " noexcept" : "");
+            string Qualifiers = (Method.Const ? " const" : "") + (Method.LValueQualified ? " &" : "");
             Cpp.AppendLine($"    {ReturnNative} {Method.NativeName}({string.Join(", ", Parameters)}){Qualifiers} override");
             Cpp.AppendLine("    {");
-            Cpp.AppendLine($"        if (!this->State->HasOverride({Literal(Method.Name)}))");
-            Cpp.AppendLine("        {");
-            if (Method.PureVirtual)
-                Cpp.AppendLine($"            throw TI::Error(\"INVALID_VALUE\", {Literal("Pure virtual method '" + Method.Name + "' must be implemented by the TypeScript subclass")});");
-            else
-            {
-                string BaseCall = $"{CppQualified(Owner.NativeName)}::{Method.NativeName}(" +
-                    string.Join(", ", Enumerable.Range(0, Method.Parameters.Count).Select(Index => $"TSParam{Index}")) + ")";
-                if (Method.ReturnType.Kind == FTSTypeKind.Void)
-                {
-                    Cpp.AppendLine($"            {BaseCall};");
-                    Cpp.AppendLine("            return;");
-                }
-                else
-                    Cpp.AppendLine($"            return {BaseCall};");
-            }
-            Cpp.AppendLine("        }");
             int Count = Method.Parameters.Count;
             if (Count == 0)
                 Cpp.AppendLine("        std::array<std::any, 0> TSArgs{};");
@@ -886,16 +883,34 @@ namespace AgentEngine.ReflectionCodeGen
                 }
                 Cpp.AppendLine($"        std::array<std::any, {Count}> TSArgs{{{string.Join(", ", Values)}}};");
             }
+            Cpp.AppendLine("        bool TSCalled = false;");
+            Cpp.AppendLine($"        std::any TSResult = this->State->Invoke({Literal(Method.Name)}, TSArgs, &TSCalled);");
+            Cpp.AppendLine("        if (!TSCalled)");
+            Cpp.AppendLine("        {");
+            if (Method.PureVirtual)
+                Cpp.AppendLine($"            throw TI::Error(\"INVALID_VALUE\", {Literal("Pure virtual method '" + Method.Name + "' must be implemented by the TypeScript subclass")});");
+            else
+            {
+                string BaseCall = $"{CppQualified(Owner.NativeName)}::{Method.NativeName}(" +
+                    string.Join(", ", Enumerable.Range(0, Method.Parameters.Count).Select(Index => $"TSParam{Index}")) + ")";
+                if (Method.ReturnType.Kind == FTSTypeKind.Void)
+                {
+                    Cpp.AppendLine($"            {BaseCall};");
+                    Cpp.AppendLine("            return;");
+                }
+                else
+                    Cpp.AppendLine($"            return {BaseCall};");
+            }
+            Cpp.AppendLine("        }");
             var Return = Method.ReturnType;
             if (Return.Kind == FTSTypeKind.Void)
             {
-                Cpp.AppendLine($"        (void)this->State->Invoke({Literal(Method.Name)}, TSArgs);");
+                Cpp.AppendLine("        (void)TSResult;");
                 Cpp.AppendLine("        return;");
             }
             else if (Return.Kind == FTSTypeKind.Class && !Return.UniquePtr)
             {
                 string Pointee = CppNamed(Return.ValueType);
-                Cpp.AppendLine($"        std::any TSResult = this->State->Invoke({Literal(Method.Name)}, TSArgs);");
                 Cpp.AppendLine("        auto* TSHandle = std::any_cast<TI::NativeObject>(&TSResult);");
                 Cpp.AppendLine($"        if (!TSHandle) throw TI::Error(\"INVALID_VALUE\", {Literal("Override return type mismatch for '" + Method.Name + "'")});");
                 if (Return.IsPointer)
@@ -921,7 +936,6 @@ namespace AgentEngine.ReflectionCodeGen
             else
             {
                 string ValueType = CppNamed(Return.ValueType);
-                Cpp.AppendLine($"        std::any TSResult = this->State->Invoke({Literal(Method.Name)}, TSArgs);");
                 Cpp.AppendLine($"        auto* TSValue = std::any_cast<{ValueType}>(&TSResult);");
                 Cpp.AppendLine($"        if (!TSValue) throw TI::Error(\"INVALID_VALUE\", {Literal("Override return type mismatch for '" + Method.Name + "'")});");
                 Cpp.AppendLine("        return *TSValue;");
@@ -929,7 +943,53 @@ namespace AgentEngine.ReflectionCodeGen
             Cpp.AppendLine("    }");
         }
 
-        private static string GenerateBaseInvocationLambda(FSTSType Owner, FSTSMethod Method, string Indent)
+        private static string GenerateBaseInvocationBody(FSTSType Owner, FSTSMethod Method, string Indent,
+            string SelfType, string SelfExpression)
+        {
+            var Result = new StringBuilder();
+            Result.AppendLine($"{Indent}if (!Handle.Pointer) throw std::runtime_error(\"Null native object\");");
+            if (!Method.Const)
+                Result.AppendLine($"{Indent}if (Handle.ReadOnly) throw std::runtime_error(\"Native object is read-only\");");
+            string OwnerType = CppNamed(Owner.NativeName);
+            if (Method.Const)
+                Result.AppendLine($"{Indent}const {SelfType}* Self = {SelfExpression};");
+            else
+                Result.AppendLine($"{Indent}{SelfType}* Self = {SelfExpression};");
+            int Total = Method.Parameters.Count;
+            int Required = Total - Method.Defaults;
+            Result.AppendLine($"{Indent}std::size_t Supplied = 0;");
+            Result.AppendLine($"{Indent}while (Supplied < Args.size() && Args[Supplied].has_value()) ++Supplied;");
+            Result.AppendLine($"{Indent}if (Supplied < {Required} || Supplied > {Total}) throw std::runtime_error(\"TypeScript argument count mismatch\");");
+            for (int Count = Total; Count >= Required; --Count)
+            {
+                Result.AppendLine($"{Indent}if (Supplied == {Count})");
+                Result.AppendLine($"{Indent}{{");
+                var Arguments = new List<string>();
+                for (int Index = 0; Index < Count; ++Index)
+                {
+                    var Parameter = Method.Parameters[Index];
+                    if (Parameter.Type.Kind == FTSTypeKind.Class)
+                        Arguments.Add(GenerateFunctionObjectArgument(Parameter.Type, Index, Parameter.Name, Result, Indent + "    "));
+                    else
+                    {
+                        Result.AppendLine($"{Indent}    auto TSValue{Index} = TSArgument<{Parameter.Type.NativeType}>(Args, {Index});");
+                        Arguments.Add(Parameter.Type.IsReference && Parameter.Type.ReadOnly
+                            ? $"std::as_const(TSValue{Index})" : $"TSValue{Index}");
+                    }
+                }
+                if (Count < Total)
+                    Arguments.AddRange(Method.DefaultValues.TakeLast(Total - Count));
+                string Call = $"Self->{CppQualified(Owner.NativeName)}::{Method.NativeName}({string.Join(", ", Arguments)})";
+                bool bClassReference = Method.ReturnType.Kind == FTSTypeKind.Class && Method.ReturnType.IsReference;
+                Result.AppendLine($"{Indent}    return TSInvoke<{Bool(bClassReference)}>([&]() -> decltype(auto) {{ return {Call}; }});");
+                Result.AppendLine($"{Indent}}}");
+            }
+            Result.AppendLine($"{Indent}throw std::runtime_error(\"TypeScript argument count mismatch\");");
+            return Result.ToString();
+        }
+
+        private static string GenerateBaseInvocationLambda(FSTSType Owner, FSTSMethod Method, string Indent,
+            string? Proxy = null, int MethodIndex = -1)
         {
             var Result = new StringBuilder();
             if (Method.PureVirtual)
@@ -940,47 +1000,20 @@ namespace AgentEngine.ReflectionCodeGen
                 Result.AppendLine($"{Indent}}},");
                 return Result.ToString();
             }
-            Result.AppendLine($"{Indent}[](const TI::Registry&, const TI::NativeObject& Handle, std::span<const std::any> Args) -> std::any");
+            Result.AppendLine($"{Indent}[](const TI::Registry& Registry, const TI::NativeObject& Handle, std::span<const std::any> Args) -> std::any");
             Result.AppendLine($"{Indent}{{");
-            Result.AppendLine($"{Indent}    if (!Handle.Pointer) throw std::runtime_error(\"Null native object\");");
+            if (Proxy != null)
+            {
+                Result.AppendLine($"{Indent}    (void)Registry;");
+                Result.AppendLine($"{Indent}    return {Proxy}::InvokeBase{MethodIndex}(Registry, Handle, Args);");
+                Result.AppendLine($"{Indent}}},");
+                return Result.ToString();
+            }
             string OwnerType = CppNamed(Owner.NativeName);
-            if (Method.Const)
-                Result.AppendLine($"{Indent}    const auto* Self = static_cast<const {OwnerType}*>(Handle.Pointer);");
-            else
-            {
-                Result.AppendLine($"{Indent}    if (Handle.ReadOnly) throw std::runtime_error(\"Native object is read-only\");");
-                Result.AppendLine($"{Indent}    auto* Self = static_cast<{OwnerType}*>(const_cast<void*>(Handle.Pointer));");
-            }
-            int Total = Method.Parameters.Count;
-            int Required = Total - Method.Defaults;
-            Result.AppendLine($"{Indent}    std::size_t Supplied = 0;");
-            Result.AppendLine($"{Indent}    while (Supplied < Args.size() && Args[Supplied].has_value()) ++Supplied;");
-            Result.AppendLine($"{Indent}    if (Supplied < {Required} || Supplied > {Total}) throw std::runtime_error(\"TypeScript argument count mismatch\");");
-            for (int Count = Total; Count >= Required; --Count)
-            {
-                Result.AppendLine($"{Indent}    if (Supplied == {Count})");
-                Result.AppendLine($"{Indent}    {{");
-                var Arguments = new List<string>();
-                for (int Index = 0; Index < Count; ++Index)
-                {
-                    var Parameter = Method.Parameters[Index];
-                    if (Parameter.Type.Kind == FTSTypeKind.Class)
-                        Arguments.Add(GenerateFunctionObjectArgument(Parameter.Type, Index, Parameter.Name, Result, Indent + "        "));
-                    else
-                    {
-                        Result.AppendLine($"{Indent}        auto TSValue{Index} = TSArgument<{Parameter.Type.NativeType}>(Args, {Index});");
-                        Arguments.Add(Parameter.Type.IsReference && Parameter.Type.ReadOnly
-                            ? $"std::as_const(TSValue{Index})" : $"TSValue{Index}");
-                    }
-                }
-                if (Count < Total)
-                    Arguments.AddRange(Method.DefaultValues.TakeLast(Total - Count));
-                string Call = $"Self->{CppQualified(Owner.NativeName)}::{Method.NativeName}({string.Join(", ", Arguments)})";
-                bool bClassReference = Method.ReturnType.Kind == FTSTypeKind.Class && Method.ReturnType.IsReference;
-                Result.AppendLine($"{Indent}        return TSInvoke<{Bool(bClassReference)}>([&]() -> decltype(auto) {{ return {Call}; }});");
-                Result.AppendLine($"{Indent}    }}");
-            }
-            Result.AppendLine($"{Indent}    throw std::runtime_error(\"TypeScript argument count mismatch\");");
+            string SelfExpression = Method.Const
+                ? $"static_cast<const {OwnerType}*>(Handle.Pointer)"
+                : $"static_cast<{OwnerType}*>(const_cast<void*>(Handle.Pointer))";
+            Result.Append(GenerateBaseInvocationBody(Owner, Method, Indent + "    ", OwnerType, SelfExpression));
             Result.AppendLine($"{Indent}}},");
             return Result.ToString();
         }
@@ -1049,8 +1082,9 @@ namespace AgentEngine.ReflectionCodeGen
             Result.AppendLine($"        Entry.ConstructorPublic = {{{string.Join(", ", Type.Constructors.Select(Constructor => Bool(!Constructor.Protected)))}}};");
             foreach (var Property in Type.Properties.Where(Property => !Property.Static))
                 Result.AppendLine(GeneratePropertyRegistration(Type, Property, "        "));
-            foreach (var Method in Type.Methods)
-                Result.AppendLine(GenerateMethodRegistration(Type, Method, "        "));
+            for (int Index = 0; Index < Type.Methods.Count; ++Index)
+                Result.AppendLine(GenerateMethodRegistration(Type, Type.Methods[Index], "        ",
+                    Type.Subclassable ? ProxyName(Type, TypeIndex) : null, Index));
             if (Type.Kind == "Struct")
             {
                 Result.AppendLine("        Entry.Construct = [](std::span<const std::any> Args) -> std::any");
@@ -1159,7 +1193,8 @@ namespace AgentEngine.ReflectionCodeGen
             return Result.ToString();
         }
 
-        private static string GenerateMethodRegistration(FSTSType Owner, FSTSMethod Method, string Indent)
+        private static string GenerateMethodRegistration(FSTSType Owner, FSTSMethod Method, string Indent,
+            string? Proxy = null, int MethodIndex = -1)
         {
             var Result = new StringBuilder();
             string Native = CppNamed(Owner.NativeName);
@@ -1186,8 +1221,8 @@ namespace AgentEngine.ReflectionCodeGen
             Result.AppendLine($"{Indent}        if (!Result) throw std::runtime_error(std::string(\"Native method '{Method.NativeName}' invocation failed: \") + TSReflectionError(Result.error()));");
             Result.AppendLine($"{Indent}        return TSNormalizeAny<{ActualReturn(Method.ReturnType)}>(Result.value());");
             Result.AppendLine($"{Indent}    }}, {{{string.Join(", ", Method.Parameters.Select(Parameter => Literal(Parameter.Name)))}}}, {Bool(Method.PureVirtual)}, {TypeIndex(Method.ReturnType)},");
-            if (Owner.Subclassable)
-                Result.Append(GenerateBaseInvocationLambda(Owner, Method, Indent + "    "));
+            if (Owner.Subclassable && !Method.Static)
+                Result.Append(GenerateBaseInvocationLambda(Owner, Method, Indent + "    ", Proxy, MethodIndex));
             else
                 Result.AppendLine($"{Indent}    nullptr");
             Result.AppendLine($"{Indent}}});");

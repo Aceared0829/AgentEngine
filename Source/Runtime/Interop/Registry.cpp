@@ -1,6 +1,7 @@
 #include <AgentEngine/Interop/Registry.h>
 
 #include <algorithm>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -15,12 +16,13 @@ namespace AgentEngine::Interop
             Callbacks.Destroy(Context);
     }
 
-    std::any ProxyState::Invoke(std::string_view Name, std::span<const std::any> Args) const
+    std::any ProxyState::Invoke(std::string_view Name, std::span<const std::any> Args,
+                                bool* bInvoked) const
     {
         ActiveGuard Guard(*this);
         if (!Callbacks.Invoke)
             throw Error("INTERNAL_ERROR", "Proxy state has no invoke callback");
-        return Callbacks.Invoke(Context, Name, Args);
+        return Callbacks.Invoke(Context, Name, Args, bInvoked);
     }
 
     bool ProxyState::HasOverride(std::string_view Name) const
@@ -33,6 +35,23 @@ namespace AgentEngine::Interop
 
     namespace
     {
+        const AgentEngine::PropertyInfo* FindNativeProperty(const AgentEngine::TypeRegistry& Types,
+                                                            const AgentEngine::TypeInfo* Type,
+                                                            std::string_view Name,
+                                                            std::set<std::string, std::less<>>& Seen)
+        {
+            if (!Type || !Seen.insert(Type->Name).second)
+                return nullptr;
+            for (const auto& Property : Type->Properties)
+                if (Property.Name == Name)
+                    return &Property;
+            for (const auto& Base : Type->Bases)
+                if (const auto* BaseType = Types.Find(Base.Name))
+                    if (const auto* Result = FindNativeProperty(Types, BaseType, Name, Seen))
+                        return Result;
+            return nullptr;
+        }
+
         std::string DescribeName(std::string_view Name, std::string_view Kind)
         {
             return std::string(Kind) + " '" + std::string(Name) + "'";
@@ -298,6 +317,19 @@ namespace AgentEngine::Interop
     {
         auto It = NativeNames.find(Type);
         return It == NativeNames.end() ? nullptr : Reflection.Find(It->second);
+    }
+
+    void Registry::Resolve()
+    {
+        for (auto& Entry : TypeEntries)
+        {
+            const auto* Native = Reflection.Find(Entry.NativeName);
+            for (auto& Property : Entry.Properties)
+            {
+                std::set<std::string, std::less<>> Seen;
+                Property.NativeProperty = FindNativeProperty(Reflection, Native, Property.NativeName, Seen);
+            }
+        }
     }
 
     RegistrationResult Registry::AddDescriptor(ValueDescriptor Entry)

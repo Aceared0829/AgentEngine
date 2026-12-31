@@ -91,6 +91,9 @@ namespace TsFixture
         int AddTo(NativeCounter& Other, int Delta);
 
         AGENT_FUNCTION(TSExport)
+        int AddOptions(const NativeOptions& Input);
+
+        AGENT_FUNCTION(TSExport)
         int Bump(int Delta = 2);
 
         ~NativeCounter();
@@ -129,6 +132,30 @@ namespace TsFixture
         int Seed;
     };
 
+    AGENT_CLASS(TSExport, TSSubclassable, TSName = "MixedTask")
+    class NativeMixedTask
+    {
+        AGENT_GENERATED_BODY()
+    public:
+        AGENT_CONSTRUCTOR(TSExport)
+        explicit NativeMixedTask(double Seed);
+
+        AGENT_FUNCTION(TSExport)
+        int Read() const { return Value(); }
+
+        virtual ~NativeMixedTask() = default;
+
+    protected:
+        AGENT_CONSTRUCTOR(TSExport)
+        explicit NativeMixedTask(int Seed);
+
+        AGENT_FUNCTION(TSExport, TSOverride)
+        virtual int Value() const;
+
+    private:
+        int Seed;
+    };
+
     AGENT_CLASS(TSExport, TSSubclassable, TSName = "PureTask")
     class NativePureTask
     {
@@ -151,6 +178,9 @@ namespace TsFixture
     int CallTask(NativeTask& Task, int Input);
 
     AGENT_FUNCTION(TSExport)
+    int UseTask(NativeTask& Task, const NativeOptions& Input);
+
+    AGENT_FUNCTION(TSExport)
     int TaskDestroyedCount();
 
     AGENT_PROPERTY(TSExport, TSReadOnly, TSName = "answer")
@@ -161,6 +191,9 @@ namespace TsFixture
 
     AGENT_FUNCTION(TSExport, TSName = "sum")
     int Sum(int Left, const int& Right);
+
+    AGENT_FUNCTION(TSExport)
+    int SumNine(int A, int B, int C, int D, int E, int F, int G, int H, int I);
 
     AGENT_FUNCTION(TSExport)
     int Constant(int Value = 9);

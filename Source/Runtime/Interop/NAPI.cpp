@@ -1,6 +1,7 @@
 #include <AgentEngine/Interop/NAPI.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <compare>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -41,7 +43,26 @@ namespace AgentEngine::Interop
 
         struct Runtime : std::enable_shared_from_this<Runtime>
         {
-            explicit Runtime(Registry Source) : Types(std::move(Source)) {}
+            explicit Runtime(Registry Source) : Types(std::move(Source))
+            {
+                Types.Resolve();
+                for (const auto& Export : Types.TypeExports())
+                {
+                    if (const auto* Native = Types.Find(Export.NativeName))
+                        NativeTypes.emplace(Export.NativeType, Native);
+                    TypeExports.emplace(Export.NativeType, &Export);
+                }
+                auto Overridden = [&](std::type_index Type)
+                {
+                    return Types.FindDescriptor(Type) || Types.FindNative(Type);
+                };
+                FastScalars = !(Overridden(typeid(bool)) || Overridden(typeid(int)) ||
+                                Overridden(typeid(unsigned int)) || Overridden(typeid(long)) ||
+                                Overridden(typeid(unsigned long)) || Overridden(typeid(long long)) ||
+                                Overridden(typeid(unsigned long long)) || Overridden(typeid(float)) ||
+                                Overridden(typeid(double)) || Overridden(typeid(long double)) ||
+                                Overridden(typeid(std::string)));
+            }
             ~Runtime()
             {
                 for (auto& [Key, Reference] : Identity)
@@ -56,6 +77,9 @@ namespace AgentEngine::Interop
             napi_env Env = nullptr;
             std::map<IdentityKey, napi_ref> Identity;
             std::map<std::string, napi_ref, std::less<>> Constructors;
+            std::unordered_map<std::type_index, const TypeInfo*> NativeTypes;
+            std::unordered_map<std::type_index, const TypeExport*> TypeExports;
+            bool FastScalars = false;
         };
 
         struct ObjectRecord
@@ -80,6 +104,9 @@ namespace AgentEngine::Interop
             const Method* MethodEntry = nullptr;
             const Property* PropertyEntry = nullptr;
             const StaticValue* StaticEntry = nullptr;
+            const TypeInfo* NativeType = nullptr;
+            const MethodInfo* NativeMethod = nullptr;
+            const PropertyInfo* NativeProperty = nullptr;
         };
 
         void FinalizeExternal(napi_env, void* Data, void*)
@@ -105,6 +132,16 @@ namespace AgentEngine::Interop
             return new ExternalData{Runtime, Function, Type, Method, Property, StaticValue};
         }
 
+        struct CallbackArgs
+        {
+            ExternalData* Data = nullptr;
+            napi_value This = nullptr;
+            std::array<napi_value, 8> Inline{};
+            std::vector<napi_value> Extra;
+            std::size_t Count = 0;
+            napi_value* Values = nullptr;
+        };
+
         void OwnCallbackData(napi_env Env, napi_value Object, ExternalData* Data)
         {
             Check(napi_wrap(Env, Object, Data, FinalizeExternal, nullptr, nullptr),
@@ -118,6 +155,33 @@ namespace AgentEngine::Interop
             if (!Data)
                 throw std::runtime_error("Invalid N-API callback data");
             return *static_cast<ExternalData*>(Data);
+        }
+
+        void ReadCallbackArgs(napi_env Env, napi_callback_info Info, CallbackArgs& Args)
+        {
+            std::size_t Count = Args.Inline.size();
+            void* Data = nullptr;
+            napi_value This = nullptr;
+            Check(napi_get_cb_info(Env, Info, &Count, Args.Inline.data(), &This, &Data),
+                  "napi_get_cb_info");
+            if (!Data)
+                throw std::runtime_error("Invalid N-API callback data");
+            Args.Data = static_cast<ExternalData*>(Data);
+            Args.This = This;
+            if (Count > Args.Inline.size())
+            {
+                Args.Extra.resize(Count);
+                std::size_t Actual = Count;
+                Check(napi_get_cb_info(Env, Info, &Actual, Args.Extra.data(), &This, &Data),
+                      "napi_get_cb_info arguments");
+                Args.Values = Args.Extra.data();
+                Args.Count = Actual;
+            }
+            else
+            {
+                Args.Values = Args.Inline.data();
+                Args.Count = Count;
+            }
         }
 
         napi_value GetThis(napi_env Env, napi_callback_info Info)
@@ -248,6 +312,8 @@ namespace AgentEngine::Interop
 
         const TypeInfo* FindType(Runtime& Runtime, std::type_index Type)
         {
+            if (const auto It = Runtime.NativeTypes.find(Type); It != Runtime.NativeTypes.end())
+                return It->second;
             return Runtime.Types.FindNative(Type);
         }
 
@@ -300,6 +366,8 @@ namespace AgentEngine::Interop
 
         const TypeExport* FindExport(Runtime& Runtime, const TypeInfo* Native)
         {
+            if (const auto It = Runtime.TypeExports.find(Native->NativeType); It != Runtime.TypeExports.end())
+                return It->second;
             for (const auto& Entry : Runtime.Types.TypeExports())
                 if (Entry.NativeName == Native->Name)
                     return &Entry;
@@ -418,6 +486,36 @@ namespace AgentEngine::Interop
         {
             if (!Value.has_value())
                 return Undefined(Env);
+            if (Runtime.FastScalars)
+            {
+                const auto& Type = Value.type();
+                if (Type == typeid(bool))
+                {
+                    napi_value Result;
+                    Check(napi_get_boolean(Env, std::any_cast<bool>(Value), &Result), "napi_get_boolean");
+                    return Result;
+                }
+                if (Type == typeid(std::string))
+                    return String(Env, std::any_cast<const std::string&>(Value));
+                if (Type == typeid(int))
+                    return Integer<int>(Env, Value);
+                if (Type == typeid(unsigned int))
+                    return Integer<unsigned int>(Env, Value);
+                if (Type == typeid(long))
+                    return Integer<long>(Env, Value);
+                if (Type == typeid(unsigned long))
+                    return Integer<unsigned long>(Env, Value);
+                if (Type == typeid(long long))
+                    return Integer<long long>(Env, Value);
+                if (Type == typeid(unsigned long long))
+                    return Integer<unsigned long long>(Env, Value);
+                if (Type == typeid(float))
+                    return Floating<float>(Env, Value);
+                if (Type == typeid(double))
+                    return Floating<double>(Env, Value);
+                if (Type == typeid(long double))
+                    return Floating<long double>(Env, Value);
+            }
             if (const auto* Descriptor = Runtime.Types.FindDescriptor(Value.type()))
             {
                 switch (Descriptor->Kind)
@@ -611,6 +709,7 @@ namespace AgentEngine::Interop
                 throw Error("INVALID_VALUE", "Class object type mismatch");
             NativeObject Result = Record->Native;
             Result.Owned.reset();
+            Result.Lifetime = Record->Owned;
             return Result;
         }
 
@@ -625,6 +724,45 @@ namespace AgentEngine::Interop
         {
             if (Type == typeid(void))
                 throw std::runtime_error("Cannot convert a JS value to void");
+            if (Runtime.FastScalars)
+            {
+                if (Type == typeid(bool))
+                {
+                    bool Result = false;
+                    Check(napi_get_value_bool(Env, Value, &Result), "napi_get_value_bool");
+                    return Result;
+                }
+                if (Type == typeid(std::string))
+                    return GetString(Env, Value);
+                if (Type == typeid(int))
+                    return ToInteger<int>(Env, Value);
+                if (Type == typeid(unsigned int))
+                    return ToInteger<unsigned int>(Env, Value);
+                if (Type == typeid(long))
+                {
+                    if constexpr (sizeof(long) <= 4)
+                        return ToInteger<long>(Env, Value);
+                    else
+                        return ToBigInt<long>(Env, Value);
+                }
+                if (Type == typeid(unsigned long))
+                {
+                    if constexpr (sizeof(unsigned long) <= 4)
+                        return ToInteger<unsigned long>(Env, Value);
+                    else
+                        return ToBigInt<unsigned long>(Env, Value);
+                }
+                if (Type == typeid(long long))
+                    return ToBigInt<long long>(Env, Value);
+                if (Type == typeid(unsigned long long))
+                    return ToBigInt<unsigned long long>(Env, Value);
+                if (Type == typeid(float))
+                    return ToFloating<float>(Env, Value);
+                if (Type == typeid(double))
+                    return ToFloating<double>(Env, Value);
+                if (Type == typeid(long double))
+                    return ToFloating<long double>(Env, Value);
+            }
 
             if (const auto* Descriptor = Runtime.Types.FindDescriptor(Type))
             {
@@ -750,7 +888,7 @@ namespace AgentEngine::Interop
                 {
                     if (!HasOwn(Env, Value, Property.Name))
                         throw std::runtime_error("Missing field '" + Property.Name + "' for struct '" + Info->Name + "'");
-                    const auto* Native = FindProperty(Runtime, Info, Property.NativeName);
+                    const auto* Native = Property.NativeProperty;
                     if (!Native)
                         throw std::runtime_error("Missing native field description for '" + Property.Name + "'");
                     Fields.push_back(ToNativeWithContext(
@@ -791,6 +929,7 @@ namespace AgentEngine::Interop
                 {
                     NativeObject Result = Record->Native;
                     Result.Owned.reset();
+                    Result.Lifetime = Record->Owned;
                     return Result;
                 }
             }
@@ -1011,7 +1150,8 @@ namespace AgentEngine::Interop
             return !bSame;
         }
 
-        std::any ProxyInvoke(void* RawContext, std::string_view Name, std::span<const std::any> Args)
+        std::any ProxyInvoke(void* RawContext, std::string_view Name, std::span<const std::any> Args,
+                             bool* bInvoked)
         {
             auto& Context = *static_cast<ProxyContext*>(RawContext);
             CheckProxyThread(Context);
@@ -1019,6 +1159,8 @@ namespace AgentEngine::Interop
             napi_ref WeakObject = Context.WeakObject;
             std::shared_ptr<Runtime> Owner = Context.Owner;
             const TypeExport* Export = Context.Export;
+            if (bInvoked)
+                *bInvoked = false;
             napi_value Object = ProxyObject(Env, WeakObject);
             const std::string Key(Name);
             napi_value Function =
@@ -1027,7 +1169,18 @@ namespace AgentEngine::Interop
             if (napi_typeof(Env, Function, &Kind) != napi_ok)
                 throw Error("COMMAND_FAILED", "Failed to inspect TypeScript override '" + Key + "'");
             if (Kind != napi_function)
-                throw Error("COMMAND_FAILED", "TypeScript override '" + Key + "' is not a function");
+                return {};
+            napi_value Prototype = BasePrototype(Env, *Owner, *Export);
+            napi_value Base =
+                GetNamedPropertySafe(Env, Prototype, Name, "reading base method '" + Key + "'");
+            bool bSame = false;
+            napi_status CompareStatus = napi_strict_equals(Env, Function, Base, &bSame);
+            if (CompareStatus != napi_ok)
+                throw Error("COMMAND_FAILED", "Failed to compare TypeScript override '" + Key + "'");
+            if (bSame)
+                return {};
+            if (bInvoked)
+                *bInvoked = true;
             const Method* Entry = FindExportMethod(*Export, Name);
             if (!Entry)
                 throw Error("INTERNAL_ERROR", "Unknown TypeScript override method '" + Key + "'");
@@ -1155,6 +1308,7 @@ namespace AgentEngine::Interop
 
             NativeObject Stored = Native;
             Stored.Owned.reset();
+            Stored.Lifetime.reset();
             auto Owned = Native.Owned;
             napi_value Object;
             Check(napi_create_object(Env, &Object), "napi_create_object");
@@ -1190,18 +1344,46 @@ namespace AgentEngine::Interop
             return *Record;
         }
 
-        std::vector<std::any> ConvertArguments(napi_env Env, Runtime& Runtime,
-                                               std::span<const std::type_index> Types,
-                                               std::size_t Count, napi_value* Values,
-                                               std::span<const std::string> Names = {})
+        struct ConvertedArguments
         {
-            std::vector<std::any> Result;
-            Result.reserve(Count);
-            for (std::size_t I = 0; I < Count; ++I)
+            static constexpr std::size_t InlineCapacity = 8;
+            std::array<std::any, InlineCapacity> Inline;
+            std::vector<std::any> Extra;
+            std::size_t Count = 0;
+
+            std::span<const std::any> View() const
             {
-                const auto Name = I < Names.size() && !Names[I].empty() ? Names[I] : std::to_string(I);
-                Result.push_back(ToNativeWithContext(Env, Runtime, Values[I], Types[I],
-                                                     "argument " + Name));
+                return Count <= InlineCapacity
+                    ? std::span<const std::any>(Inline.data(), Count)
+                    : std::span<const std::any>(Extra.data(), Extra.size());
+            }
+        };
+
+        ConvertedArguments ConvertArguments(napi_env Env, Runtime& Runtime,
+                                            std::span<const std::type_index> Types,
+                                            std::size_t Count, napi_value* Values,
+                                            std::span<const std::string> Names = {})
+        {
+            ConvertedArguments Result;
+            Result.Count = Count;
+            if (Count <= ConvertedArguments::InlineCapacity)
+            {
+                for (std::size_t I = 0; I < Count; ++I)
+                {
+                    const auto Name = I < Names.size() && !Names[I].empty() ? Names[I] : std::to_string(I);
+                    Result.Inline[I] = ToNativeWithContext(Env, Runtime, Values[I], Types[I],
+                                                           "argument " + Name);
+                }
+            }
+            else
+            {
+                Result.Extra.reserve(Count);
+                for (std::size_t I = 0; I < Count; ++I)
+                {
+                    const auto Name = I < Names.size() && !Names[I].empty() ? Names[I] : std::to_string(I);
+                    Result.Extra.push_back(ToNativeWithContext(Env, Runtime, Values[I], Types[I],
+                                                               "argument " + Name));
+                }
             }
             return Result;
         }
@@ -1236,27 +1418,25 @@ namespace AgentEngine::Interop
         napi_value FunctionCallback(napi_env Env, napi_callback_info Info)
         {
             return CallbackResult(Env, Info, [&]() -> napi_value {
-                ExternalData& Data = GetCallbackData(Env, Info);
+                CallbackArgs CallArgs;
+                ReadCallbackArgs(Env, Info, CallArgs);
+                ExternalData& Data = *CallArgs.Data;
                 auto Runtime = Data.Owner;
                 if (!Data.FunctionEntry)
                     throw std::runtime_error("Missing function description");
-                std::size_t Count = 0;
-                Check(napi_get_cb_info(Env, Info, &Count, nullptr, nullptr, nullptr), "napi_get_cb_info");
+                std::size_t Count = CallArgs.Count;
+                napi_value* Values = CallArgs.Values;
                 const auto& Function = *Data.FunctionEntry;
                 const std::size_t Required = Function.RequiredArguments == Function::FullArguments ?
                                                                            Function.Parameters.size() :
                                                                            Function.RequiredArguments;
-                std::vector<napi_value> Values(Count);
-                if (Count)
-                    Check(napi_get_cb_info(Env, Info, &Count, Values.data(), nullptr, nullptr),
-                          "napi_get_cb_info arguments");
                 while (Count > Required && IsUndefined(Env, Values[Count - 1]))
                     --Count;
                 if (Count < Required || Count > Function.Parameters.size())
                     throw std::runtime_error("Argument count mismatch for function '" + Function.Name + "'");
-                auto Args = ConvertArguments(Env, *Runtime, Function.Parameters, Count, Values.data(),
+                auto Args = ConvertArguments(Env, *Runtime, Function.Parameters, Count, Values,
                                              Function.ParameterNames);
-                return ToJS(Env, *Runtime, Function.Invoke(Args));
+                return ToJS(Env, *Runtime, Function.Invoke(Args.View()));
             });
         }
 
@@ -1296,12 +1476,14 @@ namespace AgentEngine::Interop
                 Check(napi_get_new_target(Env, Info, &Target), "napi_get_new_target");
                 if (IsUndefined(Env, Target))
                     throw std::runtime_error("Class constructors must be called with new");
-                ExternalData& Data = GetCallbackData(Env, Info);
+                CallbackArgs CallArgs;
+                ReadCallbackArgs(Env, Info, CallArgs);
+                ExternalData& Data = *CallArgs.Data;
                 auto Runtime = Data.Owner;
                 if (!Data.TypeEntry)
                     throw std::runtime_error("Missing constructor type description");
                 const auto& Export = *Data.TypeEntry;
-                const auto* Native = RequireType(*Runtime, Export.NativeType);
+                const auto* Native = Data.NativeType ? Data.NativeType : RequireType(*Runtime, Export.NativeType);
                 const auto Constructor = Runtime->Constructors.find(Native->Name);
                 if (Constructor == Runtime->Constructors.end())
                     throw std::runtime_error("Missing registered class constructor");
@@ -1314,18 +1496,27 @@ namespace AgentEngine::Interop
                 if (bScriptProxy && !Export.Subclassable)
                     throw Error("INVALID_VALUE",
                                 "Type '" + Export.Name + "' is not subclassable from TypeScript");
-                std::size_t Count = 0;
-                Check(napi_get_cb_info(Env, Info, &Count, nullptr, nullptr, nullptr), "napi_get_cb_info");
-                std::vector<napi_value> Values(Count);
-                if (Count)
-                    Check(napi_get_cb_info(Env, Info, &Count, Values.data(), nullptr, nullptr),
-                          "napi_get_cb_info arguments");
+                std::size_t Count = CallArgs.Count;
+                napi_value* Values = CallArgs.Values;
                 const std::size_t OriginalCount = Count;
+                const auto IsConstructorPublic = [&](const AgentEngine::ConstructorInfo& Constructor)
+                {
+                    if (Export.ConstructorPublic.empty())
+                        return true;
+                    const auto It = std::ranges::find(Export.ConstructorSignatures, Constructor.Signature);
+                    return It != Export.ConstructorSignatures.end() &&
+                           Export.ConstructorPublic[static_cast<std::size_t>(
+                               It - Export.ConstructorSignatures.begin())];
+                };
                 std::size_t MinimumRequired = std::numeric_limits<std::size_t>::max();
                 for (const auto& Constructor : Native->Constructors)
+                {
+                    if (!bScriptProxy && !IsConstructorPublic(Constructor))
+                        continue;
                     if (OriginalCount >= Constructor.RequiredArguments &&
                         OriginalCount <= Constructor.ParameterTypes.size())
                         MinimumRequired = std::min(MinimumRequired, Constructor.RequiredArguments);
+                }
                 if (MinimumRequired != std::numeric_limits<std::size_t>::max())
                     while (Count > MinimumRequired && IsUndefined(Env, Values[Count - 1]))
                         --Count;
@@ -1333,19 +1524,21 @@ namespace AgentEngine::Interop
                 struct Candidate
                 {
                     const AgentEngine::ConstructorInfo* Info;
-                    std::vector<std::any> Args;
+                    ConvertedArguments Args;
                     std::size_t Score;
                 };
                 std::vector<Candidate> Candidates;
                 std::string LastError;
                 for (const auto& Constructor : Native->Constructors)
                 {
+                    if (!bScriptProxy && !IsConstructorPublic(Constructor))
+                        continue;
                     if (Count < Constructor.RequiredArguments || Count > Constructor.ParameterTypes.size())
                         continue;
                     try
                     {
                         auto Args = ConvertArguments(Env, *Runtime, Constructor.ParameterTypes, Count,
-                                                     Values.data());
+                                                     Values);
                         std::size_t Score = 0;
                         for (std::size_t I = 0; I < Count; ++I)
                             Score += ConversionScore(Env, Values[I], Constructor.ParameterTypes[I]);
@@ -1373,14 +1566,12 @@ namespace AgentEngine::Interop
                     throw Error("AMBIGUOUS_OVERLOAD", "Ambiguous native constructor for '" + Export.Name + "'");
                 const auto& Selected = *Best.front();
                 bool bListed = true;
-                bool bPublic = true;
+                const bool bPublic = IsConstructorPublic(*Selected.Info);
                 if (!Export.ConstructorPublic.empty())
                 {
                     const auto It =
                         std::ranges::find(Export.ConstructorSignatures, Selected.Info->Signature);
                     bListed = It != Export.ConstructorSignatures.end();
-                    bPublic = bListed && Export.ConstructorPublic[static_cast<std::size_t>(
-                                                    It - Export.ConstructorSignatures.begin())];
                 }
                 if (bScriptProxy)
                 {
@@ -1390,7 +1581,7 @@ namespace AgentEngine::Interop
                     if (!Export.CreateProxy)
                         throw std::runtime_error("Subclassable class '" + Export.Name +
                                                  "' has no proxy factory");
-                    napi_value This = GetThis(Env, Info);
+                    napi_value This = CallArgs.This;
                     auto State = MakeProxyState(Env, Runtime, &Export, This);
                     for (const auto& Method : Export.Methods)
                     {
@@ -1401,7 +1592,7 @@ namespace AgentEngine::Interop
                                         "TypeScript subclass of '" + Export.Name +
                                             "' does not implement pure virtual method '" + Method.Name + "'");
                     }
-                    CreationResult Created = Export.CreateProxy(Runtime->Types, Selected.Args,
+                    CreationResult Created = Export.CreateProxy(Runtime->Types, Selected.Args.View(),
                                                                 Selected.Info->Signature, State);
                     if (!Created)
                         throw Error("CONSTRUCTION_FAILED", ReflectionMessage(Created.error()));
@@ -1428,9 +1619,9 @@ namespace AgentEngine::Interop
                                     "' is protected or not accessible from TypeScript");
                 CreationResult Created = std::unexpected(ReflectionError::NotConstructible);
                 if (Export.CreateObject)
-                    Created = Export.CreateObject(Runtime->Types, Selected.Args, Selected.Info->Signature);
+                    Created = Export.CreateObject(Runtime->Types, Selected.Args.View(), Selected.Info->Signature);
                 else
-                    Created = Runtime->Types.Types().Create(Native->Name, Selected.Args,
+                    Created = Runtime->Types.Types().Create(Native->Name, Selected.Args.View(),
                                                            Selected.Info->Signature);
                 if (!Created)
                     throw Error("CONSTRUCTION_FAILED", ReflectionMessage(Created.error()));
@@ -1490,14 +1681,14 @@ namespace AgentEngine::Interop
         napi_value MethodCallback(napi_env Env, napi_callback_info Info)
         {
             return CallbackResult(Env, Info, [&]() -> napi_value {
-                ExternalData& Data = GetCallbackData(Env, Info);
+                CallbackArgs CallArgs;
+                ReadCallbackArgs(Env, Info, CallArgs);
+                ExternalData& Data = *CallArgs.Data;
                 auto Runtime = Data.Owner;
                 if (!Data.TypeEntry || !Data.MethodEntry)
                     throw std::runtime_error("Missing method description");
-                napi_value This = GetThis(Env, Info);
-                const auto* Native = RequireType(*Runtime, Data.TypeEntry->NativeType);
-                const auto* NativeMethod = FindMethod(*Runtime, Native, Data.MethodEntry->NativeName,
-                                                       Data.MethodEntry->Signature);
+                napi_value This = CallArgs.This;
+                const auto* NativeMethod = Data.NativeMethod;
                 if (!NativeMethod)
                     throw std::runtime_error("Missing native method description");
                 ObjectRecord* Instance = NativeMethod->bStatic ? nullptr : &GetObject(Env, This);
@@ -1505,42 +1696,49 @@ namespace AgentEngine::Interop
                     throw Error("INVALID_VALUE", "Class object type mismatch");
                 if (Instance && Instance->ScriptProxy && Data.MethodEntry->PureVirtual)
                     throw Error("INVALID_VALUE", "Pure virtual method cannot be called directly");
-                std::size_t Count = 0;
-                Check(napi_get_cb_info(Env, Info, &Count, nullptr, nullptr, nullptr), "napi_get_cb_info");
-                std::vector<napi_value> Values(Count);
-                if (Count)
-                    Check(napi_get_cb_info(Env, Info, &Count, Values.data(), nullptr, nullptr),
-                          "napi_get_cb_info arguments");
+                NativeObject Receiver{};
+                if (Instance)
+                {
+                    Receiver = Instance->Native;
+                    Receiver.Owned.reset();
+                    Receiver.Lifetime = Instance->Owned;
+                }
+                std::size_t Count = CallArgs.Count;
+                napi_value* Values = CallArgs.Values;
                 while (Count > NativeMethod->RequiredArguments && IsUndefined(Env, Values[Count - 1]))
                     --Count;
                 if (Count < NativeMethod->RequiredArguments || Count > NativeMethod->ParameterTypes.size())
                     throw std::runtime_error("Argument count mismatch for method '" + Data.MethodEntry->Name + "'");
-                auto Args = ConvertArguments(Env, *Runtime, NativeMethod->ParameterTypes, Count, Values.data(),
+                auto Args = ConvertArguments(Env, *Runtime, NativeMethod->ParameterTypes, Count, Values,
                                              Data.MethodEntry->ParameterNames);
                 if (NativeMethod->bStatic)
-                    return ToJS(Env, *Runtime, Data.MethodEntry->InvokeObject(Runtime->Types, NativeObject{}, Args));
+                    return ToJS(Env, *Runtime, Data.MethodEntry->InvokeObject(Runtime->Types, NativeObject{}, Args.View()));
+                if (Instance->Disposed || !Instance->Native.Pointer)
+                    DisposedError(Env);
+                if (Instance->Native.Type != Data.TypeEntry->NativeType)
+                    throw Error("INVALID_VALUE", "Class object type mismatch");
                 if (Instance->ScriptProxy && Data.MethodEntry->InvokeBaseObject)
                     return ToJS(Env, *Runtime,
-                                Data.MethodEntry->InvokeBaseObject(Runtime->Types, Instance->Native, Args));
-                return ToJS(Env, *Runtime, Data.MethodEntry->InvokeObject(Runtime->Types, Instance->Native, Args));
+                                Data.MethodEntry->InvokeBaseObject(Runtime->Types, Receiver, Args.View()));
+                return ToJS(Env, *Runtime, Data.MethodEntry->InvokeObject(Runtime->Types, Receiver, Args.View()));
             });
         }
 
         napi_value PropertyGetter(napi_env Env, napi_callback_info Info)
         {
             return CallbackResult(Env, Info, [&]() -> napi_value {
-                ExternalData& Data = GetCallbackData(Env, Info);
+                CallbackArgs CallArgs;
+                ReadCallbackArgs(Env, Info, CallArgs);
+                ExternalData& Data = *CallArgs.Data;
                 auto Runtime = Data.Owner;
                 if (!Data.TypeEntry || !Data.PropertyEntry)
                     throw std::runtime_error("Missing property description");
-                const auto* Native = RequireType(*Runtime, Data.TypeEntry->NativeType);
-                const auto* NativeProperty = FindProperty(*Runtime, Native, Data.PropertyEntry->NativeName);
+                const auto* NativeProperty = Data.NativeProperty;
                 if (!NativeProperty)
                     throw std::runtime_error("Missing native property description");
                 if (NativeProperty->bStatic)
                     return ToJS(Env, *Runtime, Data.PropertyEntry->ReadObject(Runtime->Types, NativeObject{}));
-                napi_value This = GetThis(Env, Info);
-                auto& Record = GetObject(Env, This);
+                auto& Record = GetObject(Env, CallArgs.This);
                 if (Record.Native.Type != Data.TypeEntry->NativeType)
                     throw Error("INVALID_VALUE", "Class object type mismatch");
                 return ToJS(Env, *Runtime, Data.PropertyEntry->ReadObject(Runtime->Types, Record.Native));
@@ -1550,34 +1748,45 @@ namespace AgentEngine::Interop
         napi_value PropertySetter(napi_env Env, napi_callback_info Info)
         {
             return CallbackResult(Env, Info, [&]() -> napi_value {
-                ExternalData& Data = GetCallbackData(Env, Info);
+                CallbackArgs CallArgs;
+                ReadCallbackArgs(Env, Info, CallArgs);
+                ExternalData& Data = *CallArgs.Data;
                 auto Runtime = Data.Owner;
                 if (!Data.TypeEntry || !Data.PropertyEntry)
                     throw std::runtime_error("Missing property description");
-                const auto* Native = RequireType(*Runtime, Data.TypeEntry->NativeType);
-                const auto* NativeProperty = FindProperty(*Runtime, Native, Data.PropertyEntry->NativeName);
+                const auto* NativeProperty = Data.NativeProperty;
                 if (!NativeProperty)
                     throw std::runtime_error("Missing native property description");
                 if (Data.PropertyEntry->ReadOnly)
                     throw std::runtime_error("Property '" + Data.PropertyEntry->Name + "' is read-only");
-                ObjectRecord* Instance = NativeProperty->bStatic ? nullptr : &GetObject(Env, GetThis(Env, Info));
+                ObjectRecord* Instance = NativeProperty->bStatic ? nullptr : &GetObject(Env, CallArgs.This);
                 if (Instance && Instance->Native.Type != Data.TypeEntry->NativeType)
                     throw Error("INVALID_VALUE", "Class object type mismatch");
                 if (Instance && Instance->Native.ReadOnly)
                     throw std::runtime_error("Property '" + Data.PropertyEntry->Name + "' is read-only");
-                std::size_t Count = 0;
-                Check(napi_get_cb_info(Env, Info, &Count, nullptr, nullptr, nullptr), "napi_get_cb_info");
-                if (Count != 1)
+                NativeObject Receiver{};
+                if (Instance)
+                {
+                    Receiver = Instance->Native;
+                    Receiver.Owned.reset();
+                    Receiver.Lifetime = Instance->Owned;
+                }
+                if (CallArgs.Count != 1)
                     throw std::runtime_error("Property setter requires one value");
-                std::vector<napi_value> Values(Count);
-                Check(napi_get_cb_info(Env, Info, &Count, Values.data(), nullptr, nullptr),
-                      "napi_get_cb_info arguments");
-                auto Converted = ToNativeWithContext(Env, *Runtime, Values[0], NativeProperty->ValueType,
+                auto Converted = ToNativeWithContext(Env, *Runtime, CallArgs.Values[0], NativeProperty->ValueType,
                                                      "property " + Data.PropertyEntry->Name);
                 if (NativeProperty->bStatic)
                     Data.PropertyEntry->WriteObject(Runtime->Types, NativeObject{}, Converted);
                 else
-                    Data.PropertyEntry->WriteObject(Runtime->Types, Instance->Native, Converted);
+                {
+                    if (Instance->Disposed || !Instance->Native.Pointer)
+                        DisposedError(Env);
+                    if (Instance->Native.Type != Data.TypeEntry->NativeType)
+                        throw Error("INVALID_VALUE", "Class object type mismatch");
+                    if (Instance->Native.ReadOnly)
+                        throw std::runtime_error("Property '" + Data.PropertyEntry->Name + "' is read-only");
+                    Data.PropertyEntry->WriteObject(Runtime->Types, Receiver, Converted);
+                }
                 return Undefined(Env);
             });
         }
@@ -1615,9 +1824,12 @@ namespace AgentEngine::Interop
         }
 
         void DefineMethod(napi_env Env, napi_value Object, const std::string& Name,
-                          const std::shared_ptr<Runtime>& Runtime, const TypeExport* Type, const Method* Method)
+                          const std::shared_ptr<Runtime>& Runtime, const TypeExport* Type, const Method* Method,
+                          const TypeInfo* NativeType, const MethodInfo* NativeMethod)
         {
             ExternalData* Data = MakeData(Runtime, nullptr, Type, Method);
+            Data->NativeType = NativeType;
+            Data->NativeMethod = NativeMethod;
             napi_value Callback;
             Check(napi_create_function(Env, Name.c_str(), Name.size(), MethodCallback, Data, &Callback),
                   "napi_create_function method");
@@ -1652,9 +1864,12 @@ namespace AgentEngine::Interop
 
         void DefineProperty(napi_env Env, napi_value Object, const std::string& Name,
                             const std::shared_ptr<Runtime>& Runtime, const TypeExport* Type,
-                            const Property* Property)
+                            const Property* Property, const TypeInfo* NativeType,
+                            const PropertyInfo* NativeProperty)
         {
             ExternalData* GetterData = MakeData(Runtime, nullptr, Type, nullptr, Property);
+            GetterData->NativeType = NativeType;
+            GetterData->NativeProperty = NativeProperty;
             napi_value Getter;
             Check(napi_create_function(Env, Name.c_str(), Name.size(), PropertyGetter, GetterData, &Getter),
                   "napi_create_function property getter");
@@ -1663,6 +1878,8 @@ namespace AgentEngine::Interop
             if (!Property->ReadOnly)
             {
                 ExternalData* SetterData = MakeData(Runtime, nullptr, Type, nullptr, Property);
+                SetterData->NativeType = NativeType;
+                SetterData->NativeProperty = NativeProperty;
                 Check(napi_create_function(Env, Name.c_str(), Name.size(), PropertySetter, SetterData, &Setter),
                       "napi_create_function property setter");
                 OwnCallbackData(Env, Setter, SetterData);
@@ -1719,7 +1936,7 @@ namespace AgentEngine::Interop
                     {
                         if (!Method.InvokeObject)
                             throw std::runtime_error("Static struct method has no object invoke adapter");
-                        DefineMethod(Env, Object, Method.Name, Runtime, &Export, &Method);
+                        DefineMethod(Env, Object, Method.Name, Runtime, &Export, &Method, Native, NativeMethod);
                     }
                 }
                 for (const auto& Property : Export.Properties)
@@ -1729,13 +1946,14 @@ namespace AgentEngine::Interop
                     {
                         if (!Property.ReadObject)
                             throw std::runtime_error("Static struct property has no object accessor");
-                        DefineProperty(Env, Object, Property.Name, Runtime, &Export, &Property);
+                        DefineProperty(Env, Object, Property.Name, Runtime, &Export, &Property, Native, NativeProperty);
                     }
                 }
                 return Object;
             }
 
             ExternalData* Data = MakeData(Runtime, nullptr, &Export);
+            Data->NativeType = Native;
             napi_value Constructor;
             Check(napi_create_function(Env, Export.Name.c_str(), Export.Name.size(), ConstructCallback,
                                        Data, &Constructor), "napi_create_function constructor");
@@ -1762,17 +1980,17 @@ namespace AgentEngine::Interop
             {
                 const auto* NativeMethod = FindMethod(*Runtime, Native, Method.NativeName, Method.Signature);
                 if (NativeMethod && NativeMethod->bStatic)
-                    DefineMethod(Env, Constructor, Method.Name, Runtime, &Export, &Method);
+                    DefineMethod(Env, Constructor, Method.Name, Runtime, &Export, &Method, Native, NativeMethod);
                 else
-                    DefineMethod(Env, Prototype, Method.Name, Runtime, &Export, &Method);
+                    DefineMethod(Env, Prototype, Method.Name, Runtime, &Export, &Method, Native, NativeMethod);
             }
             for (const auto& Property : Export.Properties)
             {
                 const auto* NativeProperty = FindProperty(*Runtime, Native, Property.NativeName);
                 if (NativeProperty && NativeProperty->bStatic)
-                    DefineProperty(Env, Constructor, Property.Name, Runtime, &Export, &Property);
+                    DefineProperty(Env, Constructor, Property.Name, Runtime, &Export, &Property, Native, NativeProperty);
                 else
-                    DefineProperty(Env, Prototype, Property.Name, Runtime, &Export, &Property);
+                    DefineProperty(Env, Prototype, Property.Name, Runtime, &Export, &Property, Native, NativeProperty);
             }
             SetProperty(Env, Constructor, "prototype", Prototype);
             Check(napi_create_reference(Env, Constructor, 0, &Runtime->Constructors[Native->Name]),

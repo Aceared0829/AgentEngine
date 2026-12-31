@@ -690,7 +690,6 @@ namespace AgentEngine.ReflectionCodeGen
                         bool bVirtual = clang.CXXMethod_isVirtual(Target) != 0;
                         bool bPureVirtual = clang.CXXMethod_isPureVirtual(Target) != 0;
                         bool bFinal = HasFinalAttribute(Target);
-                        bool bNoexceptOverride = false;
                         if (Type.Kind == "Struct")
                             return Error<FSTypeScriptModule>($"{Origin}: struct methods are not supported in TypeScript stage 2");
                         if (Options.TSOverride)
@@ -703,7 +702,8 @@ namespace AgentEngine.ReflectionCodeGen
                                 return Error<FSTypeScriptModule>($"{Origin}: TSOverride cannot be used on a final method");
                             var Spec = ExceptionSpecification(Target);
                             if (Spec is CXCursor_ExceptionSpecificationKind.CXCursor_ExceptionSpecificationKind_BasicNoexcept or
-                                CXCursor_ExceptionSpecificationKind.CXCursor_ExceptionSpecificationKind_NoThrow)
+                                CXCursor_ExceptionSpecificationKind.CXCursor_ExceptionSpecificationKind_NoThrow or
+                                CXCursor_ExceptionSpecificationKind.CXCursor_ExceptionSpecificationKind_DynamicNone)
                                 return Error<FSTypeScriptModule>($"{Origin}: TSOverride methods with non-throwing exception specifications are not supported in TypeScript stage 3");
                             if (Spec == CXCursor_ExceptionSpecificationKind.CXCursor_ExceptionSpecificationKind_ComputedNoexcept)
                             {
@@ -713,8 +713,6 @@ namespace AgentEngine.ReflectionCodeGen
                                 if (Expression is not ("false" or "0"))
                                     return Error<FSTypeScriptModule>($"{Origin}: TSOverride methods with computed noexcept specifications other than noexcept(false) are not supported in TypeScript stage 3");
                             }
-                            else if (Spec == CXCursor_ExceptionSpecificationKind.CXCursor_ExceptionSpecificationKind_DynamicNone)
-                                bNoexceptOverride = true;
                             else if (Spec != CXCursor_ExceptionSpecificationKind.CXCursor_ExceptionSpecificationKind_None)
                                 return Error<FSTypeScriptModule>($"{Origin}: TSOverride methods with exception specifications are not supported in TypeScript stage 3");
                             if (!Type.Subclassable)
@@ -763,8 +761,7 @@ namespace AgentEngine.ReflectionCodeGen
                             Defaults, DefaultValues, bStatic, Options.TSOverride, Description, Origin,
                             Const: clang.CXXMethod_isConst(Target) != 0,
                             PureVirtual: bPureVirtual && Options.TSOverride,
-                            LValueQualified: RefQualifier == CXRefQualifierKind.CXRefQualifier_LValue,
-                            Noexcept: bNoexceptOverride));
+                            LValueQualified: RefQualifier == CXRefQualifierKind.CXRefQualifier_LValue));
                     }
                     else if (Annotation == "AGENT_CONSTRUCTOR" && Target.Kind == CXCursor_Constructor)
                     {
@@ -810,6 +807,11 @@ namespace AgentEngine.ReflectionCodeGen
             {
                 if (Type.Constructors.Count == 0)
                     return Error<FSTypeScriptModule>($"{Type.Origin}: TSSubclassable class '{Type.NativeName}' requires an exported AGENT_CONSTRUCTOR(TSExport)");
+                // TypeScript 不允许同一构造器重载组混用 public/protected；存在 protected 时保守地整组按 protected 开放给 super()。
+                if (Type.Constructors.Any(Constructor => Constructor.Protected) &&
+                    Type.Constructors.Any(Constructor => !Constructor.Protected))
+                    for (int Index = 0; Index < Type.Constructors.Count; ++Index)
+                        Type.Constructors[Index] = Type.Constructors[Index] with { Protected = true };
                 var Pending = new List<(string Key, string Name)>();
                 CollectPureVirtuals(TypeCursors[Type.NativeName], new HashSet<string>(StringComparer.Ordinal), Pending);
                 foreach (var (Key, Name) in Pending)

@@ -20,7 +20,7 @@ Scripts/ci.sh
 
 脚本要求 `cmake`、`ninja`、`dotnet` 和 `clang` 已位于 `PATH`。
 
-Clang 23.1.7 的干净构建已验证。启用 Node 头文件时 Debug/Release 共 15 项基础测试通过，其中包含 3 项 TypeScript 验收；提供 TypeScript 编译器入口时另运行 1 项 NodeNext 声明检查。未启用 Node 头文件时运行原有 12 项。构建仍有 [Numeric.cpp](Source/Runtime/Reflection/Numeric.cpp) 的既有 `-Wunused-value` 警告，不影响测试通过；这不是无警告构建声明。
+Clang 23.1.7 的干净构建已验证。启用 Node 头文件时 Debug/Release 共 16 项测试通过，其中包含 4 项 TypeScript 验收（扫描、Node、GC 和 NodeNext 声明）；提供 TypeScript 编译器入口时运行 NodeNext 声明检查。未启用 Node 头文件时运行原有 12 项。构建仍有 [Numeric.cpp](Source/Runtime/Reflection/Numeric.cpp) 的既有 `-Wunused-value` 警告，不影响测试通过；这不是无警告构建声明。
 
 ## 集成
 
@@ -65,7 +65,7 @@ build/debug/Source/Programs/AgentCLI/AgentCLI asset name --asset textures/brick 
 
 阶段一、二、三支持通过 Node.js N-API 从 TypeScript 调用已导出的函数、public 构造、类实例/静态成员、枚举、结构体，以及标量、字符串、类句柄、STL 容器、`std::optional` 和返回 `std::unique_ptr` 的所有权转移；阶段三支持 `TSSubclassable` 类、`TSOverride` 虚函数回派、`super` 基类调用、纯虚检查与 JS 异常映射。`TSOverride` 方法暂不支持 non-throwing 异常规范、`std::expected`、`std::unique_ptr` 签名，跨线程回派仍不支持。完整契约见 [TypeScript 绑定设计](Docs/SystemDesign/ReflectionTypeScript.md)。
 
-在反射目标上开启 `TS`，再用 `agent_add_typescript_module` 构建 addon：
+在反射目标上开启 `TS`，再用 `agent_add_typescript_module` 构建 addon。Release 构建后可用 `taskset -c 13 node --expose-gc Source/Tests/TypeScript/benchmark.mjs <ts目录>` 复测标量、成员调用、构造、容器和虚回派路径；基准不参与 CTest。
 
 ```cmake
 add_library(AssetTools STATIC Assets.cpp)

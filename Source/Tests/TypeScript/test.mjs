@@ -11,6 +11,7 @@ const api = bindings.TsFixture ?? bindings;
 
 test('TSName and scalar/default/expected calls', () => {
     assert.equal(api.sum(4, 5), 9);
+    assert.equal(api.SumNine(1, 2, 3, 4, 5, 6, 7, 8, 9), 45);
     assert.equal(api.Constant(), 9);
     assert.equal(api.greet('ab'), 'abab');
     assert.equal(api.greet('x', undefined), 'xx');
@@ -211,6 +212,21 @@ test('TypeScript subclass virtual override, super and exceptions', () => {
     const throwingTask = new ThrowingTask();
     assert.throws(() => throwingTask.Execute(3), error => /boom/.test(error.message));
     assert.throws(() => api.CallTask(throwingTask, 3), error => /boom/.test(error.message));
+
+    let getterReads = 0;
+    class GetterTask extends api.Task {
+        constructor() {
+            super(1);
+        }
+        get Compute() {
+            ++getterReads;
+            return input => input + 5;
+        }
+    }
+    const getterTask = new GetterTask();
+    assert.equal(getterTask.Execute(3), 108);
+    assert.equal(getterReads, 1, 'one virtual dispatch must read the JS override once');
+    getterTask.dispose();
 });
 
 test('TypeScript subclass pure virtual and protected construction', () => {
@@ -233,6 +249,47 @@ test('TypeScript subclass pure virtual and protected construction', () => {
         }
     }
     assert.throws(() => new MissingPure(), error => /pure|implement|Value/i.test(error.message));
+});
+
+test('mixed constructor visibility is conservatively protected', () => {
+    assert.throws(() => new api.MixedTask(1), /protected|constructor/i);
+    assert.throws(() => new api.MixedTask(1.5), /protected|constructor/i);
+    class JsMixed extends api.MixedTask {
+        constructor() {
+            super(1);
+        }
+        Value() {
+            return 42;
+        }
+    }
+    const mixed = new JsMixed();
+    assert.equal(mixed.Read(), 42);
+    mixed.dispose();
+});
+
+test('reentrant disposal during conversion keeps the receiver alive and rejects the call', () => {
+    const counter = new api.Counter(1);
+    const options = {
+        get Count() {
+            counter.dispose();
+            return 2;
+        },
+        Mode: 'Fast',
+        Counter: null,
+    };
+    assert.throws(() => counter.AddOptions(options), error => error.code === 'DISPOSED_OBJECT');
+
+    const task = new api.Task(1);
+    const argumentOptions = {
+        get Count() {
+            task.dispose();
+            return 3;
+        },
+        Mode: 'Fast',
+        Counter: null,
+    };
+    assert.equal(api.UseTask(task, argumentOptions), 7);
+    assert.throws(() => task.Execute(1), error => error.code === 'DISPOSED_OBJECT');
 });
 
 test('TypeScript subclass dispose and override-time disposal', () => {

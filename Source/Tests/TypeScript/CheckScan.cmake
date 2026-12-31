@@ -45,6 +45,10 @@ if(NOT ContainerDeclaration MATCHES "number\\[\\]")
     message(FATAL_ERROR "Container declaration was not generated: ${ContainerDeclaration}")
 endif()
 
+set(NoexceptFalse "${TEST_ROOT}/NoexceptFalse.h")
+file(WRITE "${NoexceptFalse}" "#include <AgentEngine/Reflection/Annotations.h>\nAGENT_CLASS(TSExport, TSSubclassable) class Good { public: AGENT_CONSTRUCTOR(TSExport) Good() = default; AGENT_FUNCTION(TSExport, TSOverride) virtual int Method() noexcept(false); };\n")
+run_scan("${NoexceptFalse}" 0)
+
 set(Cases
     "Duplicate^AGENT_FUNCTION(TSExport, TSName=\"same\") int One()@SEMI@ AGENT_FUNCTION(TSExport, TSName=\"same\") int Two()@SEMI@^duplicate"
     "Access^AGENT_FUNCTION(TSExport, TSReadOnly, TSReadWrite) int Bad()@SEMI@^TSRead"
@@ -53,6 +57,7 @@ set(Cases
     "ScalarPointer^AGENT_FUNCTION(TSExport) int Bad(int* Value)@SEMI@^unsupported|pointer|TypeScript"
     "Override^AGENT_FUNCTION(TSExport, TSOverride) int Bad()@SEMI@^only valid on member methods"
     "NoexceptOverride^AGENT_CLASS(TSExport, TSSubclassable) class Bad { public: AGENT_CONSTRUCTOR(TSExport) Bad() = default@SEMI@ AGENT_FUNCTION(TSExport, TSOverride) virtual int Method() noexcept@SEMI@ }@SEMI@^noexcept|non-throwing"
+    "ThrowOverride^AGENT_CLASS(TSExport, TSSubclassable) class Bad { public: AGENT_CONSTRUCTOR(TSExport) Bad() = default@SEMI@ AGENT_FUNCTION(TSExport, TSOverride) virtual int Method() throw()@SEMI@ }@SEMI@^non-throwing|exception"
     "ExpectedOverride^#include <expected>\n#include <string>\nAGENT_CLASS(TSExport, TSSubclassable) class Bad { public: AGENT_CONSTRUCTOR(TSExport) Bad() = default@SEMI@ AGENT_FUNCTION(TSExport, TSOverride) virtual std::expected<int, std::string> Method()@SEMI@ }@SEMI@^expected"
     "FinalSubclass^AGENT_CLASS(TSExport, TSSubclassable) class Bad final { public: AGENT_CONSTRUCTOR(TSExport) Bad() = default@SEMI@ }@SEMI@^final class"
     "NonVirtualOverride^AGENT_CLASS(TSExport, TSSubclassable) class Bad { public: AGENT_CONSTRUCTOR(TSExport) Bad() = default@SEMI@ AGENT_FUNCTION(TSExport, TSOverride) int Method()@SEMI@ }@SEMI@^virtual method"

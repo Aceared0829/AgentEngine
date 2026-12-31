@@ -32,7 +32,7 @@ TypeScript 绑定以 Node.js 原生扩展（N-API）运行，与宿主 C++ 代�
 
 `TSExport` 表达对 TypeScript 可见，`TSReadOnly` 和 `TSReadWrite` 表达属性访问范围，`TSSubclassable` 单独开放继承，`TSOverride` 单独开放重写，`TSName` 与其他标签一样是宏标签，可覆盖枚举、结构体、类、属性、函数和方法的 TS 侧名称。例如 `AGENT_FUNCTION(TSExport, TSName="importAsset")` 把 C++ 函数以 `importAsset` 导出到 TS。类型和成员各自标注导出范围。
 
-`AGENT_CONSTRUCTOR(TSExport)` 按重载开放构造。public 构造允许 TS 直接 `new`，也允许 TS 派生类 `super(...)`；protected 构造仅允许 TS 派生类 `super(...)`，且仅对 `TSSubclassable` 类开放；private 构造在生成期拒绝。析构路径由绑定按类型生成。
+`AGENT_CONSTRUCTOR(TSExport)` 按重载开放构造。public 构造允许 TS 直接 `new`，也允许 TS 派生类 `super(...)`；protected 构造仅允许 TS 派生类 `super(...)`，且仅对 `TSSubclassable` 类开放；private 构造在生成期拒绝。同一 `TSSubclassable` 类同时导出 public 与 protected 构造时，TypeScript 无法表达混合构造访问性，绑定保守地将整组构造按 protected 发布；直接 `new` 被拒绝，派生类 `super(...)` 仍可使用。析构路径由绑定按类型生成。
 
 生成期诊断以下冲突并给出来源位置：`TSReadWrite` 用于原生只读或 `const` 字段、`TSOverride` 用于非虚或 `final` 方法或非 `TSSubclassable` 类、`TSSubclassable` 用于 `final` 类、同一作用域内重名导出、无法映射的签名，以及缺少 `TSName` 的同名重载。
 
@@ -196,6 +196,13 @@ TS 创建的实例可以作为指针或引用参数传回 C++，与 C++ 实例�
 - v1 不支持从其他线程进入 JS。C++ 其他线程触发 TS 重写虚函数时报告错误，不排队、不阻塞等待；后续如需跨线程回派，由宿主提供调度或在 JS 线程排队。
 - 借用对象与宿主服务在调用期间必须有效；绑定不做跨线程同步。
 
+## 运行时热路径
+
+- 注册表在模块安装时解析原生类型、属性、方法和值描述符；N-API 回调直接持有解析结果，方法/属性调用不再重复递归查找反射表或构造临时查找集合。
+- 常见标量在确认没有自定义描述符或原生类型覆盖时走快速转换路径；短参数列表使用栈上缓冲，超过内联容量才分配堆内存。
+- 脚本代理的一次虚调用只读取一次 JS 方法属性，并与基类原型比较后决定回派或基类实现；纯虚构造检查仍使用同一解析规则。
+- 容器、optional、结构体和对象句柄的转换仍保持递归语义；基准入口见 `Source/Tests/TypeScript/benchmark.mjs`，不作为 CTest 门槛。
+
 ## 错误传递
 
 - `std::expected<T, std::string>` 失败时抛出 `AgentError`，携带 `code` 与 `message`；`std::expected<void, std::string>` 同样抛错。成功时返回 `T` 或 `void`。
@@ -219,9 +226,9 @@ TS 创建的实例可以作为指针或引用参数传回 C++，与 C++ 实例�
 - TS 派生对象关联一个原生 C++ 代理实例。C++ 对 `TSOverride` 虚函数的调用（在 JS 线程上）分派到 JS 实现；`super.Method(...)` 直接调用基类原生实现，不再次分派。
 - 开放继承的类须提供 TS 可用的构造与销毁路径：TS 派生类的 `super(...)` 调用 `AGENT_CONSTRUCTOR(TSExport)` 开放的构造（public 或 protected）；`final` 类不能 `TSSubclassable`，`final` 或非虚方法不能 `TSOverride`。
 - 纯虚函数：开放继承的类若含纯虚的 `TSOverride` 方法，TS 派生类必须实现；绑定在创建原生代理前检查，缺失抛错。纯虚方法没有默认的 `super` 调用路径；脚本代理上的纯虚直接调用被拒绝，普通 C++ 具体派生对象经抽象基类包装时仍按虚分派。
-- 析构与释放：代理随 TS 包装释放而销毁；回派期间调用当前代理的 `dispose()` 被拒绝，避免销毁活动代理；释放后访问抛 `DISPOSED_OBJECT`。
+- 析构与释放：代理随 TS 包装释放而销毁；回派期间调用当前代理的 `dispose()` 被拒绝，避免销毁活动代理；释放后访问抛 `DISPOSED_OBJECT`。参数转换可能重入脚本；转换期间已转换的对象和接收方保持存活，接收方在调用前重新校验，已释放则抛 `DISPOSED_OBJECT`。
 - 脚本侧即使出现同名方法，也只有生成绑定明确开放的虚函数能接收原生分派。
-- 抽象 `TSSubclassable` 类的导出构造按 protected 开放给派生类 `super()`；非 class 引用返回、non-throwing 异常规范、`std::expected` 和 `std::unique_ptr` 的 `TSOverride` 签名在生成期诊断；`noexcept(false)` 与 `throw()` 按可抛出处理。
+- 抽象 `TSSubclassable` 类的导出构造按 protected 开放给派生类 `super()`；非 class 引用返回、non-throwing 异常规范、`std::expected` 和 `std::unique_ptr` 的 `TSOverride` 签名在生成期诊断；`noexcept(false)` 允许，`throw()` 与 `noexcept(true)` 同义，按 non-throwing 规范拒绝。
 
 ## 生成产物与构建接入
 
@@ -239,6 +246,6 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 
 1. **阶段一：值导出与类句柄（已实现）。** 扫描器接受 TS 选项并诊断；生成 `.d.ts`、C++ 适配源码和 ESM 入口；`AgentEngine::Interop` 提供注册表、转换、错误映射与 N-API 适配；支持函数、成员方法、静态成员、属性、public 构造函数、枚举、结构体、标量/字符串/类句柄参数与返回，以及 `std::expected<T, std::string>` 抛错。验收 fixture 覆盖 `TSName`、默认参数、错误码、枚举、结构体、类构造、引用写回、只读视图、宽整数与释放行为。
 2. **阶段二：容器与所有权转移（已实现）。** 容器按值映射为数组、`Map`、`Set`，支持嵌套容器、类指针元素、聚合结构体字段、类属性和静态值；`std::optional<T>` 映射为 `T | undefined`；返回 `std::unique_ptr<T>` 的自由函数/静态成员把所有权转给 TS，空指针映射为 `null`。生成器注册递归 `ValueDescriptor`，N-API 按描述递归转换；实例方法 `unique_ptr` 返回、`unique_ptr` 参数/字段和容器/optional 中的 `unique_ptr` 在生成期诊断。验收覆盖 Node 运行与 NodeNext 声明编译。
-3. **阶段三：继承与重写（已实现）。** `TSSubclassable` 类生成 C++ 代理；`TSOverride` 虚函数通过 `ProxyState` 回派到 JS，`super.Method(...)` 通过生成的非虚基类调用执行原生实现，纯虚方法在创建代理前检查 JS 派生类是否实现；JS 异常在回派边界清空 pending exception 并转为 `Interop::Error`/`std::runtime_error`，再由 N-API 边界转为 JS Error。代理由 JS 包装持有，`dispose()`/GC 释放；回派期间 dispose 被拒绝。non-throwing 异常规范、非 class 引用返回、`std::expected`、`std::unique_ptr` 的 `TSOverride` 签名在生成期诊断；`noexcept(false)`/`throw()` 允许；跨线程回派仍不支持。
+3. **阶段三：继承与重写（已实现）。** `TSSubclassable` 类生成 C++ 代理；`TSOverride` 虚函数通过 `ProxyState` 回派到 JS，`super.Method(...)` 通过生成的非虚基类调用执行原生实现，纯虚方法在创建代理前检查 JS 派生类是否实现；JS 异常在回派边界清空 pending exception 并转为 `Interop::Error`/`std::runtime_error`，再由 N-API 边界转为 JS Error。代理由 JS 包装持有，`dispose()`/GC 释放；回派期间 dispose 被拒绝。non-throwing 异常规范、非 class 引用返回、`std::expected`、`std::unique_ptr` 的 `TSOverride` 签名在生成期诊断；`noexcept(false)` 允许，`throw()`/`noexcept(true)` 拒绝；跨线程回派仍不支持。
 
 暂缓：跨线程回派、其他 JS 宿主、接口/委托专用宏。

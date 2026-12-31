@@ -53,7 +53,19 @@ class MyPure extends TsFixture.PureTask {
 }
 const myPure = new MyPure();
 const pureValue: number = myPure.Read();
-void [maybeName, echoedBag, words, values, nested, computed, described, pureValue];
+class MyMixed extends TsFixture.MixedTask {
+    constructor() {
+        super(1);
+    }
+    override Value(): number {
+        return 7;
+    }
+}
+const myMixed = new MyMixed();
+const mixedValue: number = myMixed.Read();
+// @ts-expect-error mixed constructor visibility is conservatively protected
+new TsFixture.MixedTask(1);
+void [maybeName, echoedBag, words, values, nested, computed, described, pureValue, mixedValue];
 let current = 0;
 const readonly = TsFixture.ReadOnlyCounter();
 if (readonly) {

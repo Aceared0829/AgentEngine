@@ -24,6 +24,11 @@ namespace TsFixture
         return Other.Value;
     }
 
+    int NativeCounter::AddOptions(const NativeOptions& Input)
+    {
+        return Value + Input.Count;
+    }
+
     int NativeCounter::Bump(int Delta)
     {
         Value += Delta;
@@ -36,7 +41,12 @@ namespace TsFixture
     int NativeTask::Execute(int Input) { return Compute(Input) + 100; }
     std::string NativeTask::Describe() const { return "native"; }
     int CallTask(NativeTask& Task, int Input) { return Task.Compute(Input); }
+    int UseTask(NativeTask& Task, const NativeOptions& Input) { return Task.Compute(Input.Count); }
     int TaskDestroyedCount() { return NativeTask::Destroyed; }
+
+    NativeMixedTask::NativeMixedTask(double Start) : Seed(static_cast<int>(Start)) {}
+    NativeMixedTask::NativeMixedTask(int Start) : Seed(Start) {}
+    int NativeMixedTask::Value() const { return Seed; }
 
     namespace
     {
@@ -44,6 +54,10 @@ namespace TsFixture
     }
 
     int Sum(int Left, const int& Right) { return Left + Right; }
+    int SumNine(int A, int B, int C, int D, int E, int F, int G, int H, int I)
+    {
+        return A + B + C + D + E + F + G + H + I;
+    }
     int Constant(int Value) { return Value; }
 
     std::expected<std::string, std::string> Greet(const std::string& Name, int Times)

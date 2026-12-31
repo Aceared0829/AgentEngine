@@ -129,6 +129,12 @@ function(agent_add_typescript_module target)
     if(NOT TARGET AgentEngineInterop)
         message(FATAL_ERROR "agent_add_typescript_module requires AgentEngineInterop")
     endif()
+    if(TS_NODE_INCLUDE_DIR)
+        # 模块的 NODE_INCLUDE_DIR 也必须用于编译共享的 N-API 适配库。
+        target_include_directories(AgentEngineInterop PRIVATE "${TS_NODE_INCLUDE_DIR}")
+    elseif(NOT AGENT_NODE_INCLUDE_DIR)
+        message(FATAL_ERROR "agent_add_typescript_module requires NODE_INCLUDE_DIR or AGENT_NODE_INCLUDE_DIR")
+    endif()
     add_library(${target} MODULE ${TS_SOURCES})
     target_link_libraries(${target} PRIVATE AgentEngine::Interop ${TS_LIBRARIES})
     # 静态宿主库及其传递依赖都必须有 PIC，否则无法链入 .node。
@@ -142,11 +148,15 @@ function(agent_add_typescript_module target)
         "$<TARGET_PROPERTY:AgentEngineInterop,INCLUDE_DIRECTORIES>")
     set_target_properties(${target} PROPERTIES PREFIX "" OUTPUT_NAME "${TS_MODULE}" SUFFIX ".node")
     if(TS_EXPORT_DIR)
-        add_custom_command(TARGET ${target} POST_BUILD
+        set(exported_binary "${TS_EXPORT_DIR}/${TS_MODULE}.node")
+        add_custom_command(OUTPUT "${exported_binary}"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${TS_EXPORT_DIR}"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:${target}>"
-                "${TS_EXPORT_DIR}/${TS_MODULE}.node"
+                "${exported_binary}"
+            DEPENDS ${target}
             VERBATIM)
+        add_custom_target(${target}TypeScriptExport ALL DEPENDS "${exported_binary}")
+        add_dependencies(${target}TypeScriptExport ${target})
         if(TS_GENERATED_DIR)
             set(exported_declarations
                 "${TS_EXPORT_DIR}/${TS_MODULE}.mjs"
