@@ -187,6 +187,10 @@ namespace AgentEngine::Interop
             Entry.ConstructorPublic.size() != Entry.ConstructorSignatures.size())
             return std::unexpected("Type '" + Entry.Name +
                                    "' has mismatched constructor visibility entries");
+        if (!Entry.ConstructorParameterNames.empty() &&
+            Entry.ConstructorParameterNames.size() != Entry.ConstructorSignatures.size())
+            return std::unexpected("Type '" + Entry.Name +
+                                   "' has mismatched constructor parameter names");
         if (Entry.Subclassable)
         {
             if (!Entry.CreateProxy)
@@ -249,6 +253,15 @@ namespace AgentEngine::Interop
                                    "' disagrees with its native TypeInfo kind");
         if (Entry.Subclassable && Native.Constructors.empty())
             return std::unexpected("Subclassable class '" + Entry.Name + "' has no native constructor");
+        for (std::size_t Index = 0; Index < Entry.ConstructorParameterNames.size(); ++Index)
+        {
+            const auto& Names = Entry.ConstructorParameterNames[Index];
+            const auto It = std::ranges::find(Native.Constructors, Entry.ConstructorSignatures[Index],
+                                               &AgentEngine::ConstructorInfo::Signature);
+            if (It != Native.Constructors.end() && Names.size() != It->ParameterTypes.size())
+                return std::unexpected("Type '" + Entry.Name +
+                                       "' has mismatched constructor parameter names");
+        }
         for (const auto& Method : Entry.Methods)
         {
             if (Method.ParameterNames.empty())

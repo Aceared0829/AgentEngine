@@ -1080,6 +1080,7 @@ namespace AgentEngine.ReflectionCodeGen
             Result.AppendLine($"        Entry.Describe = &{Generator.TypeScriptDescribeName(Module, TypeIndex)};");
             Result.AppendLine($"        Entry.ConstructorSignatures = {{{string.Join(", ", Type.Constructors.Select(Constructor => Literal(Constructor.Signature)))}}};");
             Result.AppendLine($"        Entry.ConstructorPublic = {{{string.Join(", ", Type.Constructors.Select(Constructor => Bool(!Constructor.Protected)))}}};");
+            Result.AppendLine($"        Entry.ConstructorParameterNames = {{{string.Join(", ", Type.Constructors.Select(Constructor => "{" + string.Join(", ", Constructor.Parameters.Select(Parameter => Literal(Parameter.Name))) + "}"))}}};");
             foreach (var Property in Type.Properties.Where(Property => !Property.Static))
                 Result.AppendLine(GeneratePropertyRegistration(Type, Property, "        "));
             for (int Index = 0; Index < Type.Methods.Count; ++Index)

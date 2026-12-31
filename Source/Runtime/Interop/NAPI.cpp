@@ -720,6 +720,56 @@ namespace AgentEngine::Interop
             return ToNative(Env, Runtime, Value, Ref.Type);
         }
 
+        std::string QualifyPath(std::string_view Path, const std::exception& ConversionError)
+        {
+            const std::string Message = ConversionError.what();
+            if (!Message.empty() && Message.front() == '[')
+                return std::string(Path) + Message;
+            return std::string(Path) + ": " + Message;
+        }
+
+        std::any ToNativeNested(napi_env Env, Runtime& Runtime, napi_value Value, const ValueRef& Ref,
+                                std::string_view Path)
+        {
+            try
+            {
+                return ToNativeRef(Env, Runtime, Value, Ref);
+            }
+            catch (const JsErrorPending&)
+            {
+                throw;
+            }
+            catch (const Error& ConversionError)
+            {
+                if (ConversionError.Code != "INVALID_VALUE")
+                    throw;
+                throw Error("INVALID_VALUE", QualifyPath(Path, ConversionError));
+            }
+            catch (const std::exception& ConversionError)
+            {
+                throw Error("INVALID_VALUE", QualifyPath(Path, ConversionError));
+            }
+        }
+
+        std::string DescribeKey(const std::any& Key, std::uint32_t Index)
+        {
+            if (const auto* Text = std::any_cast<std::string>(&Key))
+                return *Text;
+            if (const auto* Value = std::any_cast<int>(&Key))
+                return std::to_string(*Value);
+            if (const auto* Value = std::any_cast<unsigned>(&Key))
+                return std::to_string(*Value);
+            if (const auto* Value = std::any_cast<long>(&Key))
+                return std::to_string(*Value);
+            if (const auto* Value = std::any_cast<unsigned long>(&Key))
+                return std::to_string(*Value);
+            if (const auto* Value = std::any_cast<long long>(&Key))
+                return std::to_string(*Value);
+            if (const auto* Value = std::any_cast<unsigned long long>(&Key))
+                return std::to_string(*Value);
+            return std::to_string(Index);
+        }
+
         std::any ToNativeImpl(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type)
         {
             if (Type == typeid(void))
@@ -792,7 +842,8 @@ namespace AgentEngine::Interop
                         {
                             napi_value Element;
                             Check(napi_get_element(Env, Value, Index, &Element), "napi_get_element");
-                            Elements.push_back(ToNativeRef(Env, Runtime, Element, Descriptor->Element));
+                            Elements.push_back(ToNativeNested(Env, Runtime, Element, Descriptor->Element,
+                                                              "[" + std::to_string(Index) + "]"));
                         }
                         return Descriptor->MakeSequence(Elements);
                     }
@@ -813,8 +864,11 @@ namespace AgentEngine::Interop
                             napi_value MapValue;
                             Check(napi_get_element(Env, Entry, 0, &Key), "napi_get_element");
                             Check(napi_get_element(Env, Entry, 1, &MapValue), "napi_get_element");
-                            std::any ConvertedKey = ToNativeRef(Env, Runtime, Key, Descriptor->Key);
-                            std::any ConvertedValue = ToNativeRef(Env, Runtime, MapValue, Descriptor->Value);
+                            std::any ConvertedKey = ToNativeNested(Env, Runtime, Key, Descriptor->Key,
+                                                                   "[" + std::to_string(Index) + "].key");
+                            std::any ConvertedValue = ToNativeNested(
+                                Env, Runtime, MapValue, Descriptor->Value,
+                                "[" + DescribeKey(ConvertedKey, Index) + "]");
                             Pairs.emplace_back(std::move(ConvertedKey), std::move(ConvertedValue));
                         }
                         return Descriptor->MakeMap(Pairs);
@@ -832,7 +886,8 @@ namespace AgentEngine::Interop
                         {
                             napi_value Element;
                             Check(napi_get_element(Env, Values, Index, &Element), "napi_get_element");
-                            Elements.push_back(ToNativeRef(Env, Runtime, Element, Descriptor->Element));
+                            Elements.push_back(ToNativeNested(Env, Runtime, Element, Descriptor->Element,
+                                                              "[" + std::to_string(Index) + "]"));
                         }
                         return Descriptor->MakeSet(Elements);
                     }
@@ -1537,8 +1592,16 @@ namespace AgentEngine::Interop
                         continue;
                     try
                     {
+                        std::span<const std::string> Names;
+                        if (Export.ConstructorParameterNames.size() == Export.ConstructorSignatures.size())
+                        {
+                            const auto It = std::ranges::find(Export.ConstructorSignatures, Constructor.Signature);
+                            if (It != Export.ConstructorSignatures.end())
+                                Names = Export.ConstructorParameterNames[static_cast<std::size_t>(
+                                    It - Export.ConstructorSignatures.begin())];
+                        }
                         auto Args = ConvertArguments(Env, *Runtime, Constructor.ParameterTypes, Count,
-                                                     Values);
+                                                     Values, Names);
                         std::size_t Score = 0;
                         for (std::size_t I = 0; I < Count; ++I)
                             Score += ConversionScore(Env, Values[I], Constructor.ParameterTypes[I]);

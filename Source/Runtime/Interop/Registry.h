@@ -191,6 +191,8 @@ namespace AgentEngine::Interop
         std::vector<std::string> ConstructorSignatures;
         /** 与 ConstructorSignatures 平行；空表示全部 public（兼容旧模块）。 */
         std::vector<bool> ConstructorPublic;
+        /** 与 ConstructorSignatures 平行；每项与该构造参数等长。空表示错误上下文退回序号。 */
+        std::vector<std::vector<std::string>> ConstructorParameterNames;
         AgentEngine::TypeInfo (*Describe)() = nullptr;
         /** 结构体按 Properties 顺序接收已转换字段并返回原生值 any。 */
         std::any (*Construct)(std::span<const std::any>) = nullptr;
