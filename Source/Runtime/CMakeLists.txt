@@ -2,6 +2,8 @@ add_library(AgentEngine STATIC
     Core/Version/Version.cpp
     Core/Version/Version.h
     Reflection/Annotations.h
+    Reflection/Delegate.h
+    Reflection/Delegate.cpp
     Reflection/Value.h
     Reflection/Containers.h
     Reflection/Bindings.h
@@ -35,6 +37,7 @@ add_library(AgentEngineInterop STATIC EXCLUDE_FROM_ALL
     Interop/NAPI.cpp
     Interop/NAPI/Common.cpp
     Interop/NAPI/Convert.cpp
+    Interop/NAPI/Delegate.cpp
     Interop/NAPI/Objects.cpp
     Interop/NAPI/Proxy.cpp
 )
@@ -46,6 +49,7 @@ if(NOT MSVC)
         Interop/NAPI.cpp
         Interop/NAPI/Common.cpp
         Interop/NAPI/Convert.cpp
+        Interop/NAPI/Delegate.cpp
         Interop/NAPI/Objects.cpp
         Interop/NAPI/Proxy.cpp
         PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
@@ -56,7 +60,7 @@ endif()
 
 # 用转发头保留 AgentEngine/... 包含路径，让 IDE 和编译器读取同一份源码声明。
 set(include_root "${CMAKE_CURRENT_BINARY_DIR}/include")
-foreach(header IN ITEMS Core/Version/Version.h Reflection/Annotations.h Reflection/Value.h Reflection/Containers.h Reflection/Bindings.h Reflection/DynamicObject.h Reflection/Types.h CLI/Registry.h Interop/Registry.h Interop/NAPI.h)
+foreach(header IN ITEMS Core/Version/Version.h Reflection/Annotations.h Reflection/Delegate.h Reflection/Value.h Reflection/Containers.h Reflection/Bindings.h Reflection/DynamicObject.h Reflection/Types.h CLI/Registry.h Interop/Registry.h Interop/NAPI.h)
     string(REPLACE "Core/Version/" "" relative "${header}")
     file(CONFIGURE OUTPUT "${include_root}/AgentEngine/${relative}"
         CONTENT "#pragma once\n#include \"@CMAKE_CURRENT_SOURCE_DIR@/@header@\"\n" @ONLY)

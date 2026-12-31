@@ -25,6 +25,8 @@ namespace AgentEngine::Interop::Detail
                 NativeTypes.emplace(Export.NativeType, Native);
             TypeExports.emplace(Export.NativeType, &Export);
         }
+        for (const auto& Delegate : Types.Delegates())
+            Delegates.emplace(Delegate.NativeType, &Delegate);
         auto Overridden = [&](std::type_index Type)
         {
             return Types.FindDescriptor(Type) || Types.FindNative(Type);
@@ -44,6 +46,13 @@ namespace AgentEngine::Interop::Detail
         for (auto& [Name, Reference] : Constructors)
             if (Reference)
                 napi_delete_reference(Env, Reference);
+        for (napi_ref* Reference : {&DelegateHandleConstructor, &DelegateConstructor,
+                                   &MulticastDelegateConstructor, &EventDelegateConstructor})
+        {
+            if (*Reference)
+                napi_delete_reference(Env, *Reference);
+            *Reference = nullptr;
+        }
     }
 
     void FinalizeExternal(napi_env, void* Data, void*)

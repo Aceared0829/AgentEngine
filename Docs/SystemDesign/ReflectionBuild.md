@@ -55,10 +55,11 @@ public:
 `Programs/ReflectionCodeGen` 按所有权拆分：
 
 - `Diagnostics/`：`DiagnosticBag`、严重级别、稳定码和源码位置；扫描、校验、发射只记录诊断，不直接写 `Console`。
-- `Frontend/`：`DocCommentParser`、`MacroAttributeParser` 与 `CppHeaderScanner`（libclang 声明、类型事实和源码位置）；不承担 TS/CLI 业务校验。
+- `Frontend/`：`DocCommentParser`、`MacroAttributeParser` 与 `CppHeaderScanner`（libclang 声明、类型事实和源码位置）；`AGENT_DELEGATE` 标记后的 `using` 别名会解析 `TDelegate`/`TMulticastDelegate` 的函数类型并写入委托 IR；不承担 TS/CLI 业务校验。
 - `Model/`：反射、CLI、TS 的只读 IR，`FModule` 根模型，`TypeScriptModuleResolver` 纯变换，以及为后续 Delegate/Async 预留的节点。
 - `Validation/`：不依赖 libclang 的 `ReflectionValidator`、`CliValidator`、`TypeScriptValidator`，遍历全部节点并收集错误。
-- `Emission/`：`CppBodyEmitter`、`CppReflectionEmitter`、`CliEmitter`、`TsDeclarationEmitter`、`TsBootstrapEmitter`、`TsAdapterEmitter`；只读模型，不修改输入。
+- `Emission/`：`CppBodyEmitter`、`CppReflectionEmitter`、`CliEmitter`、`TsDeclarationEmitter`、`TsBootstrapEmitter`、`TsAdapterEmitter`；只读模型，不修改输入。委托别名会生成 `DelegateDescriptor`、`DelegateOps_*` 适配和 TS `export type`；四个委托运行时类声明始终生成。
+- 委托运行时：`Source/Runtime/Reflection/Delegate.h` 提供 `FDelegateHandle`/`TDelegate`/`TMulticastDelegate`，`Delegate.cpp` 提供全局错误处理器；`Interop/Registry.h` 用 `DelegateCallback`/`DelegateDescriptor`/`NativeDelegate` 类型擦除，N-API 适配位于 `Source/Runtime/Interop/NAPI/Delegate.cpp`。
 - `Pipeline/`：`GenerationPipeline` 并行扫描入口头（每个请求独立 `CXIndex`/翻译单元），按输入下标归并命令、类型、TS 模型、依赖和诊断，再校验和发射；归并顺序固定，因此输出不依赖调度。
 
 `AgentHeaderTool` 的 `--timing` 把扫描、归并、校验、发射、发布和总耗时写到 stderr，并可按输入顺序输出每个入口头的扫描耗时；不写 stdout，也不改变生成产物。`Programs/ReflectionCodeGen.Tests` 使用 MSTest 覆盖宏解析、注释提取、诊断码、多错误收集、语义校验、发射和流水线归并，不加载 libclang。`Scripts/ci.sh` 与 `debug`/`release`/`asan` 预设默认开启 `AGENT_ENABLE_WARNINGS=ON`。
@@ -184,7 +185,8 @@ ctest --preset debug -R '^AgentEngine\.TypeScript' --output-on-failure
 - 修改间接头文件会触发重新生成，并移除不再有效的声明。
 - 作为子目录嵌入时，`AGENT_ENABLE_SANITIZERS=ON` 和 `AGENT_ENABLE_WARNINGS=ON` 不会给宿主目标添加选项，宿主可以正常链接运行。
 - 生成器集成场景重复运行多入口头，六类产物逐字节一致；同一头文件中的 3 个独立坏标记一次运行报告全部 `AHTxxxx` 诊断；`--timing` 写 stderr 且不破坏 scan-only 的 stdout JSON。
-- `Programs/ReflectionCodeGen.Tests` 覆盖宏解析、注释提取、诊断码/排序、三个 validator、六类发射器、TS 模型解析和流水线归并，不依赖 libclang。
+- `Programs/ReflectionCodeGen.Tests` 覆盖宏解析、注释提取、诊断码/排序、三个 validator、六类发射器、TS 模型解析和流水线归并，不依赖 libclang；D1 另覆盖委托选项、签名冲突、委托使用位置和发射。
+- 原生 `AgentEngine.Delegate` 测试覆盖单播/多播、重入、异常隔离、复制/移动和句柄失效；Node `AgentEngine.TypeScriptDelegates`、GC/Worker 与 NodeNext 声明检查覆盖委托/事件生命周期。
 
 可单独运行新增场景：
 

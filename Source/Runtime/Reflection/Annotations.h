@@ -14,6 +14,7 @@ namespace AgentEngine::Detail
 #define AGENT_CLASS(...)
 #define AGENT_STRUCT(...)
 #define AGENT_PROPERTY(...)
+#define AGENT_DELEGATE(...)
 
 // 先展开文件标识与行号，再拼接成对应类型的生成宏。生成头必须是最后一个 include。
 #define AGENT_BODY_IMPL(File, Line) File##_##Line

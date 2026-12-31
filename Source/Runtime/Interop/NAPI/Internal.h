@@ -14,6 +14,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <typeindex>
 #include <typeinfo>
 #include <unordered_map>
@@ -43,7 +44,29 @@ namespace AgentEngine::Interop::Detail
         std::map<std::string, napi_ref, std::less<>> Constructors;
         std::unordered_map<std::type_index, const TypeInfo*> NativeTypes;
         std::unordered_map<std::type_index, const TypeExport*> TypeExports;
+        std::unordered_map<std::type_index, const DelegateDescriptor*> Delegates;
         bool FastScalars = false;
+        std::thread::id Thread{};
+        napi_ref DelegateHandleConstructor = nullptr;
+        napi_ref DelegateConstructor = nullptr;
+        napi_ref MulticastDelegateConstructor = nullptr;
+        napi_ref EventDelegateConstructor = nullptr;
+    };
+
+    struct DelegateRecord
+    {
+        std::shared_ptr<Runtime> Owner;
+        std::shared_ptr<void> State;
+        const DelegateDescriptor* Descriptor = nullptr;
+    };
+
+    struct DelegateHandleRecord
+    {
+        std::shared_ptr<Runtime> Owner;
+        std::shared_ptr<void> State;
+        const DelegateDescriptor* Descriptor = nullptr;
+        FDelegateHandle Handle;
+        bool Disposed = false;
     };
 
     struct ObjectRecord
@@ -167,6 +190,14 @@ namespace AgentEngine::Interop::Detail
     [[noreturn]] void DisposedError(napi_env Env);
     ObjectRecord& GetObject(napi_env Env, napi_value Object);
     napi_value ConstructCallback(napi_env Env, napi_callback_info Info);
+    napi_value WrapDelegate(napi_env Env, Runtime& Runtime, const NativeDelegate& Native);
+    napi_value WrapDelegateHandle(napi_env Env, Runtime& Runtime, const std::shared_ptr<void>& State,
+                                  const DelegateDescriptor& Descriptor, FDelegateHandle Handle);
+    std::any ToNativeDelegate(napi_env Env, Runtime& Runtime, napi_value Value, const DelegateDescriptor& Descriptor);
+    void ExportDelegateClasses(napi_env Env, napi_value* Exports, const std::shared_ptr<Runtime>& Runtime);
+    void ClearPendingException(napi_env Env);
+    [[noreturn]] void ThrowPendingException(napi_env Env, std::string_view Context);
+    void SetExport(napi_env Env, napi_value Exports, const std::string& Name, napi_value Value);
     napi_value DisposeCallback(napi_env Env, napi_callback_info Info);
     std::shared_ptr<ProxyState> MakeProxyState(napi_env Env, const std::shared_ptr<Runtime>& Owner,
                                                const TypeExport* Export, napi_value Object);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Containers.h"
+#include "Delegate.h"
 
 namespace AgentEngine
 {
@@ -58,7 +59,13 @@ namespace AgentEngine
             {
                 auto BorrowOrCopy = [](const Value& Stored) -> std::any
                 {
-                    if constexpr (std::is_copy_constructible_v<Value>)
+                    if constexpr (IsDelegate<std::remove_cvref_t<Value>>::value)
+                    {
+                        auto State = Stored.GetState();
+                        return std::any(FDelegateStateRef{
+                            std::static_pointer_cast<void>(State), typeid(std::remove_cvref_t<Value>)});
+                    }
+                    else if constexpr (std::is_copy_constructible_v<Value>)
                         return std::any(Stored);
                     else
                         return std::any(std::cref(Stored));

@@ -19,6 +19,16 @@ if (!isMainThread) {
     if (task.Execute(3) !== 113)
         throw new Error('override did not run in the worker isolate');
     task.dispose();
+    const source = new api.EventSource();
+    let seen = 0;
+    const handle = source.onPing.add(value => { seen += value; });
+    source.firePing(3);
+    if (seen !== 3)
+        throw new Error('delegate broadcast did not run in the worker isolate');
+    handle.dispose();
+    if (handle.isValid)
+        throw new Error('delegate handle stayed valid after dispose in worker');
+    source.dispose();
     let disposed = false;
     try {
         task.Execute(1);

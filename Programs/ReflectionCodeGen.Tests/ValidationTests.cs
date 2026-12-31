@@ -29,6 +29,25 @@ namespace ReflectionCodeGen.Tests
         private static FSTypeScriptModule Module(params FSTSType[] Types) =>
             new(Types.ToImmutableArray(), ImmutableArray<FSTSFunction>.Empty, ImmutableArray<FSTSStaticValue>.Empty);
 
+        private static FSType VoidType => new(FTSTypeKind.Void, "void", "void", "void", false, false, false, 0);
+
+        private static FSType IntType => new(FTSTypeKind.Integer, "int", "int", "number", false, false, false, 32);
+
+        private static FDelegateModel Delegate(string Name, bool Multicast, bool EventOnly, FSType? Return = null) =>
+            new("Test::" + Name, Name, Name, "AgentEngine::TMulticastDelegate<void(int)>", "Test::" + Name,
+                Multicast, EventOnly, Return ?? VoidType,
+                ImmutableArray.Create(new FSTSParameter("arg0", IntType, false)), "", "Test.h:1");
+
+        private static FSTypeScriptModule DelegateModule(params FDelegateModel[] Delegates) =>
+            new(ImmutableArray<FSTSType>.Empty, ImmutableArray<FSTSFunction>.Empty,
+                ImmutableArray<FSTSStaticValue>.Empty)
+            {
+                Delegates = Delegates.ToImmutableArray()
+            };
+
+        private static FSType DelegateType(string Name) =>
+            new(FTSTypeKind.Delegate, "Test::" + Name, "Test::" + Name, Name, false, false, false, 0, "Test::" + Name);
+
         [TestMethod]
         public void ReflectionValidatorReportsDuplicateTypes()
         {
@@ -88,6 +107,63 @@ namespace ReflectionCodeGen.Tests
 
             var Codes = Diagnostics.Items.Select(Item => Item.Code).ToArray();
             CollectionAssert.Contains(Codes, DiagnosticCodes.InvalidTypeScriptOverride);
+            CollectionAssert.Contains(Codes, DiagnosticCodes.UnsupportedTypeScriptType);
+        }
+
+        [TestMethod]
+        public void TypeScriptValidatorReportsDelegateConflicts()
+        {
+            var Diagnostics = new DiagnosticBag();
+            TypeScriptValidator.Validate(DelegateModule(
+                Delegate("FOnA", true, false),
+                Delegate("FOnB", true, false)), Diagnostics);
+
+            CollectionAssert.Contains(Diagnostics.Items.Select(Item => Item.Code).ToArray(),
+                DiagnosticCodes.DuplicateTypeScriptType);
+        }
+
+        [TestMethod]
+        public void TypeScriptValidatorReportsEventOnlyOnSingleCast()
+        {
+            var Diagnostics = new DiagnosticBag();
+            TypeScriptValidator.Validate(DelegateModule(Delegate("FOnA", false, true)), Diagnostics);
+
+            CollectionAssert.Contains(Diagnostics.Items.Select(Item => Item.Code).ToArray(),
+                DiagnosticCodes.InvalidTypeScriptOption);
+        }
+
+        [TestMethod]
+        public void TypeScriptValidatorReportsNonVoidMulticast()
+        {
+            var Diagnostics = new DiagnosticBag();
+            TypeScriptValidator.Validate(DelegateModule(Delegate("FOnA", true, false, IntType)), Diagnostics);
+
+            CollectionAssert.Contains(Diagnostics.Items.Select(Item => Item.Code).ToArray(),
+                DiagnosticCodes.UnsupportedTypeScriptType);
+        }
+
+        [TestMethod]
+        public void TypeScriptValidatorRejectsDelegateReturnAndStructField()
+        {
+            var Diagnostics = new DiagnosticBag();
+            var Model = Delegate("FOnA", true, false);
+            var Function = new FSTSFunction("Test::Get", "Get", "Get", "FOnA ()", DelegateType("FOnA"),
+                ImmutableArray<FSTSParameter>.Empty, 0, ImmutableArray<string>.Empty, false, null, "", "Test.h:2");
+            var Property = new FSTSProperty("OnA", "OnA", "Test::Box.OnA", "Test::Box::OnA",
+                DelegateType("FOnA"), true, false, "", "Test.h:3");
+            var Struct = new FSTSType("Test::Box", "Box", "Test::Box", "Struct", false, "", "Test.h:3",
+                ImmutableArray.Create(Property), ImmutableArray<FSTSMethod>.Empty,
+                ImmutableArray<FSTSConstructor>.Empty, ImmutableArray<FSTSStaticValue>.Empty,
+                ImmutableArray<(string Name, string Value)>.Empty);
+            var Module = new FSTypeScriptModule(ImmutableArray.Create(Struct), ImmutableArray.Create(Function),
+                ImmutableArray<FSTSStaticValue>.Empty)
+            {
+                Delegates = ImmutableArray.Create(Model)
+            };
+
+            TypeScriptValidator.Validate(Module, Diagnostics);
+
+            var Codes = Diagnostics.Items.Select(Item => Item.Code).ToArray();
             CollectionAssert.Contains(Codes, DiagnosticCodes.UnsupportedTypeScriptType);
         }
 

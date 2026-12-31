@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 namespace AgentEngine.ReflectionCodeGen
 {
-    internal enum FTSTypeKind { Void, Boolean, Integer, Number, String, Enum, Struct, Class, Optional, Sequence, FixedArray, Map, Set }
+    internal enum FTSTypeKind { Void, Boolean, Integer, Number, String, Enum, Struct, Class, Optional, Sequence, FixedArray, Map, Set, Delegate }
 
     internal enum AccessKind { Public, Protected, Private }
 
@@ -27,7 +27,8 @@ namespace AgentEngine.ReflectionCodeGen
         FSType? Key = null,
         FSType? Value = null,
         int FixedSize = 0,
-        bool UniquePtr = false);
+        bool UniquePtr = false,
+        bool FunctionLiteral = false);
 
     internal sealed record FSTSParameter(string Name, FSType Type, bool Optional);
 
@@ -182,5 +183,8 @@ namespace AgentEngine.ReflectionCodeGen
     internal sealed record FSTypeScriptModule(
         ImmutableArray<FSTSType> Types,
         ImmutableArray<FSTSFunction> Functions,
-        ImmutableArray<FSTSStaticValue> StaticValues);
+        ImmutableArray<FSTSStaticValue> StaticValues)
+    {
+        public ImmutableArray<FDelegateModel> Delegates { get; init; } = [];
+    }
 }

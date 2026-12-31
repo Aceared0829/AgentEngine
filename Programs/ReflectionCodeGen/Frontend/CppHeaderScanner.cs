@@ -366,7 +366,8 @@ namespace AgentEngine.ReflectionCodeGen
                 Name = Scope + "::" + Name;
                 Parent = clang.getCursorSemanticParent(Parent);
             }
-            if (Parent.Kind != CXCursor_TranslationUnit || Function.Linkage != CXLinkageKind.CXLinkage_External)
+            if (Parent.Kind != CXCursor_TranslationUnit ||
+                (Function.Kind != CXCursor_TypeAliasDecl && Function.Linkage != CXLinkageKind.CXLinkage_External))
             {
                 return ErrorReflection<string>(Diagnostics, Origin, $"expected a declaration with external linkage");
             }
@@ -379,11 +380,12 @@ namespace AgentEngine.ReflectionCodeGen
             string Header, string[] Flags, CXUnsavedFile[] Overlay,
             DiagnosticBag Diagnostics, HashSet<string> Dependencies, List<FReflectedType> Types, string? Body,
             out List<FSTSType> TypeScriptTypes, out List<FSTSFunction> TypeScriptFunctions,
-            out List<FSTSStaticValue> TypeScriptStaticValues)
+            out List<FSTSStaticValue> TypeScriptStaticValues, out List<FDelegateModel> TypeScriptDelegates)
         {
             TypeScriptTypes = [];
             TypeScriptFunctions = [];
             TypeScriptStaticValues = [];
+            TypeScriptDelegates = [];
             using var ClangIndex = CXIndex.Create(false, false);
             using var Unit = CXTranslationUnit.Parse(ClangIndex, Header, Flags, Overlay,
                 CXTranslationUnit_DetailedPreprocessingRecord | CXTranslationUnit_SkipFunctionBodies);
@@ -436,12 +438,12 @@ namespace AgentEngine.ReflectionCodeGen
                 }
                 if (Cursor.Kind == CXCursor_MacroExpansion && GetSpelling(Cursor.Spelling) is
                     "AGENT_CONSTRUCTOR" or "AGENT_FUNCTION" or "AGENT_CLASS" or "AGENT_STRUCT" or "AGENT_ENUM" or
-                    "AGENT_PROPERTY" or "AGENT_GENERATED_BODY")
+                    "AGENT_PROPERTY" or "AGENT_DELEGATE" or "AGENT_GENERATED_BODY")
                 {
                     Markers.Add(Cursor);
                 }
 
-                if (Cursor.Kind is CXCursor_FunctionDecl or CXCursor_ClassDecl or CXCursor_EnumDecl or CXCursor_StructDecl)
+                if (Cursor.Kind is CXCursor_FunctionDecl or CXCursor_ClassDecl or CXCursor_EnumDecl or CXCursor_StructDecl or CXCursor_TypeAliasDecl)
                 {
                     Declarations[GetOffset(Cursor.Extent.Start)] = Cursor;
                 }
@@ -716,6 +718,7 @@ namespace AgentEngine.ReflectionCodeGen
             TypeScriptTypes.AddRange(TypeScript.Types);
             TypeScriptFunctions.AddRange(TypeScript.Functions);
             TypeScriptStaticValues.AddRange(TypeScript.StaticValues);
+            TypeScriptDelegates.AddRange(TypeScript.Delegates);
             return Commands;
         }
     }

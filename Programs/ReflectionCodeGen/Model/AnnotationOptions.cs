@@ -11,10 +11,11 @@ namespace AgentEngine.ReflectionCodeGen
         bool TSOverride,
         string? TSName,
         bool CLIImport,
-        ImmutableArray<string> CliOptions)
+        ImmutableArray<string> CliOptions,
+        bool TSEvent = false)
     {
         internal bool HasTypeScript => TSExport || TSReadOnly || TSReadWrite ||
-            TSLegacyReadOnly || TSSubclassable || TSOverride || TSName != null;
+            TSLegacyReadOnly || TSSubclassable || TSOverride || TSName != null || TSEvent;
     }
 
 }

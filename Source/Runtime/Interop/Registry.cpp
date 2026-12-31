@@ -406,6 +406,43 @@ namespace AgentEngine::Interop
         return {};
     }
 
+    RegistrationResult Registry::AddDelegate(DelegateDescriptor Entry)
+    {
+        if (Entry.Name.empty() || Entry.NativeName.empty())
+            return std::unexpected("Delegate descriptor has an empty name");
+        if (Entry.NativeType == typeid(void))
+            return std::unexpected("Delegate descriptor has no native type");
+        if (Entry.EventOnly && !Entry.Multicast)
+            return std::unexpected("Event-only delegate must be multicast");
+        if (!Entry.CreateState || !Entry.MakeNative || !Entry.IsAlive || !Entry.IsBound)
+            return std::unexpected("Delegate '" + Entry.Name + "' has incomplete callbacks");
+        if (Entry.Multicast)
+        {
+            if (!Entry.Add || !Entry.Remove || !Entry.Clear || !Entry.Broadcast)
+                return std::unexpected("Multicast delegate '" + Entry.Name + "' has incomplete callbacks");
+        }
+        else if (!Entry.Bind || !Entry.Unbind || !Entry.Invoke)
+        {
+            return std::unexpected("Single-cast delegate '" + Entry.Name + "' has incomplete callbacks");
+        }
+        if (!Entry.ParameterNames.empty() && Entry.ParameterNames.size() != Entry.ParameterTypes.size())
+            return std::unexpected("Delegate '" + Entry.Name + "' has mismatched parameter names");
+        if (DelegateIndex.find(Entry.NativeType) != DelegateIndex.end())
+            return std::unexpected("Duplicate delegate native type '" + Entry.NativeName + "'");
+        if (auto Result = ReserveName(Entry.Name, "delegate"); !Result)
+            return Result;
+        DelegateIndex.emplace(Entry.NativeType, DelegateEntries.size());
+        DelegateEntries.push_back(std::move(Entry));
+        ExportNames.emplace(DelegateEntries.back().Name, "delegate");
+        return {};
+    }
+
+    const DelegateDescriptor* Registry::FindDelegate(std::type_index Type) const
+    {
+        auto It = DelegateIndex.find(Type);
+        return It == DelegateIndex.end() ? nullptr : &DelegateEntries[It->second];
+    }
+
     const ValueDescriptor* Registry::FindDescriptor(std::type_index Type) const
     {
         auto It = Descriptors.find(Type);

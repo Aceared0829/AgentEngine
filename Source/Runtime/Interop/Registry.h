@@ -1,5 +1,6 @@
 #pragma once
 
+#include <AgentEngine/Reflection/Delegate.h>
 #include <AgentEngine/Reflection/Types.h>
 
 #include <any>
@@ -130,6 +131,50 @@ namespace AgentEngine::Interop
         return {Pointer, typeid(T), bReadOnly};
     }
 
+    /** 引擎无关的脚本回调；生成的委托操作把类型化参数装箱后调用它。 */
+    class DelegateCallback
+    {
+    public:
+        virtual ~DelegateCallback() = default;
+        virtual std::any Invoke(std::span<const std::any> Args) = 0;
+    };
+
+    using DelegateCallbackPtr = std::shared_ptr<DelegateCallback>;
+
+    /** ToJS 识别委托值的载体；State 持有委托状态，Type 是 C++ 委托类型。 */
+    struct NativeDelegate
+    {
+        std::shared_ptr<void> State;
+        std::type_index Type{typeid(void)};
+    };
+
+    /**
+     * 委托的类型擦除描述。回调只使用 std::any 和 DelegateCallback，不接触具体 JS 引擎；
+     * 生成的适配代码提供类型化的 Add/Bind/Invoke/Broadcast 包装。
+     */
+    struct DelegateDescriptor
+    {
+        std::string Name;
+        std::string NativeName;
+        std::type_index NativeType{typeid(void)};
+        bool Multicast = false;
+        bool EventOnly = false;
+        std::shared_ptr<void> (*CreateState)() = nullptr;
+        std::any (*MakeNative)(std::shared_ptr<void> State) = nullptr;
+        bool (*IsAlive)(const void* State) = nullptr;
+        FDelegateHandle (*Add)(void* State, DelegateCallbackPtr Callback) = nullptr;
+        bool (*Remove)(void* State, FDelegateHandle Handle) = nullptr;
+        void (*Clear)(void* State) = nullptr;
+        bool (*IsBound)(const void* State) = nullptr;
+        bool (*Bind)(void* State, DelegateCallbackPtr Callback) = nullptr;
+        void (*Unbind)(void* State) = nullptr;
+        std::any (*Invoke)(void* State, std::span<const std::any> Args) = nullptr;
+        void (*Broadcast)(void* State, std::span<const std::any> Args) = nullptr;
+        std::vector<std::type_index> ParameterTypes;
+        std::vector<std::string> ParameterNames;
+        std::type_index ReturnType{typeid(void)};
+    };
+
     /** 自由函数描述。Parameters 是原生存储类型；类指针/引用参数在 any 中携带 NativeObject。 */
     struct Function
     {
@@ -235,6 +280,8 @@ namespace AgentEngine::Interop
         [[nodiscard]] RegistrationResult AddStaticValue(StaticValue Entry);
         /** 登记复合值描述；相同形状重复登记幂等，形状冲突返回错误且不覆盖。 */
         [[nodiscard]] RegistrationResult AddDescriptor(ValueDescriptor Entry);
+        /** 登记委托类型；名称和原生类型都必须唯一。 */
+        [[nodiscard]] RegistrationResult AddDelegate(DelegateDescriptor Entry);
         /** 解析并缓存导出成员对应的原生描述；应在所有 AddType 完成后调用。 */
         void Resolve();
 
@@ -244,6 +291,8 @@ namespace AgentEngine::Interop
         const AgentEngine::TypeInfo* FindNative(std::type_index Type) const;
         /** 按复合原生 type_index 查找值描述；未登记返回 nullptr。 */
         const ValueDescriptor* FindDescriptor(std::type_index Type) const;
+        /** 按 C++ 委托类型查找描述；未登记返回 nullptr。 */
+        const DelegateDescriptor* FindDelegate(std::type_index Type) const;
 
         AgentEngine::TypeRegistry& Types() { return Reflection; }
         const AgentEngine::TypeRegistry& Types() const { return Reflection; }
@@ -251,6 +300,7 @@ namespace AgentEngine::Interop
         std::span<const Function> Functions() const { return FunctionEntries; }
         std::span<const TypeExport> TypeExports() const { return TypeEntries; }
         std::span<const StaticValue> StaticValues() const { return StaticEntries; }
+        std::span<const DelegateDescriptor> Delegates() const { return DelegateEntries; }
 
     private:
         [[nodiscard]] RegistrationResult ReserveName(std::string_view Name, std::string_view Kind,
@@ -265,5 +315,7 @@ namespace AgentEngine::Interop
         std::map<std::string, std::string, std::less<>> ExportOwners;
         std::unordered_map<std::type_index, std::string> NativeNames;
         std::unordered_map<std::type_index, ValueDescriptor> Descriptors;
+        std::vector<DelegateDescriptor> DelegateEntries;
+        std::unordered_map<std::type_index, std::size_t> DelegateIndex;
     };
 }

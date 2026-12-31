@@ -16,6 +16,7 @@ namespace AgentEngine.ReflectionCodeGen
         IReadOnlyList<FSTSType> TypeScriptTypes,
         IReadOnlyList<FSTSFunction> TypeScriptFunctions,
         IReadOnlyList<FSTSStaticValue> TypeScriptStaticValues,
+        IReadOnlyList<FDelegateModel> TypeScriptDelegates,
         IReadOnlyList<string> Dependencies,
         IReadOnlyList<Diagnostic> Diagnostics);
 
@@ -42,10 +43,11 @@ namespace AgentEngine.ReflectionCodeGen
             var Dependencies = new HashSet<string>(StringComparer.Ordinal);
             var Types = new List<FReflectedType>();
             var Commands = CppHeaderScanner.Scan(Request.Header, Flags, Overlay, Diagnostics, Dependencies, Types,
-                Request.Body, out var TypeScriptTypes, out var TypeScriptFunctions, out var TypeScriptStaticValues);
+                Request.Body, out var TypeScriptTypes, out var TypeScriptFunctions, out var TypeScriptStaticValues,
+                out var TypeScriptDelegates);
             return new HeaderScanResult(Request.Header, Commands ?? [], Types, TypeScriptTypes, TypeScriptFunctions,
-                TypeScriptStaticValues, Dependencies.OrderBy(Item => Item, StringComparer.Ordinal).ToArray(),
-                Diagnostics.Items);
+                TypeScriptStaticValues, TypeScriptDelegates,
+                Dependencies.OrderBy(Item => Item, StringComparer.Ordinal).ToArray(), Diagnostics.Items);
         }
     }
 
@@ -120,6 +122,7 @@ namespace AgentEngine.ReflectionCodeGen
             var TypeScriptTypes = new List<FSTSType>();
             var TypeScriptFunctions = new List<FSTSFunction>();
             var TypeScriptStaticValues = new List<FSTSStaticValue>();
+            var TypeScriptDelegates = new List<FDelegateModel>();
             var Dependencies = new HashSet<string>(StringComparer.Ordinal);
             var GeneratedHeaders = new List<string>();
             var Outputs = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -133,6 +136,7 @@ namespace AgentEngine.ReflectionCodeGen
                 TypeScriptTypes.AddRange(Result.TypeScriptTypes);
                 TypeScriptFunctions.AddRange(Result.TypeScriptFunctions);
                 TypeScriptStaticValues.AddRange(Result.TypeScriptStaticValues);
+                TypeScriptDelegates.AddRange(Result.TypeScriptDelegates);
                 Dependencies.Add(Result.Header);
                 foreach (string Dependency in Result.Dependencies)
                     Dependencies.Add(Dependency);
@@ -150,7 +154,10 @@ namespace AgentEngine.ReflectionCodeGen
                     }
                 }
             }
-            var TypeScript = new FSTypeScriptModule([.. TypeScriptTypes], [.. TypeScriptFunctions], [.. TypeScriptStaticValues]);
+            var TypeScript = new FSTypeScriptModule([.. TypeScriptTypes], [.. TypeScriptFunctions], [.. TypeScriptStaticValues])
+            {
+                Delegates = [.. TypeScriptDelegates]
+            };
             Merge.Stop();
 
             var Validate = Stopwatch.StartNew();

@@ -23,6 +23,7 @@ file(GLOB_RECURSE codegen_sources CONFIGURE_DEPENDS
 add_custom_command(OUTPUT "${tool}"
     COMMAND "${DOTNET_EXECUTABLE}" build "${CMAKE_CURRENT_SOURCE_DIR}/AgentHeaderTool.csproj"
             --artifacts-path "${tool_dir}/artifacts" --output "${tool_dir}/out" --configuration Release
+    COMMAND "${CMAKE_COMMAND}" -E touch "${tool}"
     DEPENDS AgentHeaderTool.csproj Program.cs
             ../ReflectionCodeGen/ReflectionCodeGen.csproj ${codegen_sources}
     VERBATIM)

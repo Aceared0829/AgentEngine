@@ -60,3 +60,4 @@ Entries are workspace records, not authoritative runtime decisions.
 | 2026-12-31 | artifact | docs/aegis/work/2026-12-31-existing-surface-hardening/evidence-bundle-draft-verification.json | 2026-12-31-existing-surface-hardening evidence verification |
 | 2026-12-31 | artifact | docs/aegis/work/2026-12-31-existing-surface-hardening/gate-input-pack.json | 2026-12-31-existing-surface-hardening gate input pack |
 | 2026-12-31 | work | docs/aegis/work/2026-12-31-existing-surface-hardening/proof-bundle.md | 2026-12-31-existing-surface-hardening proof bundle |
+| 2026-12-31 | plan | docs/aegis/plans/2026-12-31-kernel-evolution-stage2.md | AgentEngine 内核深化演进 Stage 2（D1） |

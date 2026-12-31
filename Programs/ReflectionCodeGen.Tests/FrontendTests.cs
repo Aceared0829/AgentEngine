@@ -104,6 +104,41 @@ namespace ReflectionCodeGen.Tests
         }
 
         [TestMethod]
+        public void ParsesDelegateEventOption()
+        {
+            var Diagnostics = new DiagnosticBag();
+            var Options = MacroAttributeParser.Parse("AGENT_DELEGATE", "TSExport, TSEvent",
+                Diagnostics, new SourceLocation("Test.h", 1, 1));
+
+            Assert.IsNotNull(Options);
+            Assert.IsTrue(Options.TSExport);
+            Assert.IsTrue(Options.TSEvent);
+            Assert.IsFalse(Diagnostics.HasErrors);
+        }
+
+        [TestMethod]
+        public void RejectsEventOptionWithoutExport()
+        {
+            var Diagnostics = new DiagnosticBag();
+            var Options = MacroAttributeParser.Parse("AGENT_DELEGATE", "TSEvent",
+                Diagnostics, new SourceLocation("Test.h", 1, 1));
+
+            Assert.IsNull(Options);
+            Assert.AreEqual(DiagnosticCodes.InvalidTypeScriptOption, Diagnostics.Items[0].Code);
+        }
+
+        [TestMethod]
+        public void RejectsEventOptionOnNonDelegateMacro()
+        {
+            var Diagnostics = new DiagnosticBag();
+            var Options = MacroAttributeParser.Parse("AGENT_FUNCTION", "TSExport, TSEvent",
+                Diagnostics, new SourceLocation("Test.h", 1, 1));
+
+            Assert.IsNull(Options);
+            Assert.AreEqual(DiagnosticCodes.InvalidTypeScriptOption, Diagnostics.Items[0].Code);
+        }
+
+        [TestMethod]
         public void ReportsMalformedOptionsCode()
         {
             var Diagnostics = new DiagnosticBag();

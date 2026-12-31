@@ -89,7 +89,8 @@ namespace AgentEngine.ReflectionCodeGen
         }
 
         private static unsafe FSType? ClassifyTSType(CXType Native, bool bParameter, string Origin,
-            List<FSTSType> Types, DiagnosticBag Diagnostics, bool bAllowUniquePtr = false)
+            List<FSTSType> Types, IReadOnlyList<FDelegateModel> Delegates, DiagnosticBag Diagnostics,
+            bool bAllowUniquePtr = false)
         {
             var CanonicalType = clang.getCanonicalType(Native);
             if (Canonical(CanonicalType).Contains("volatile", StringComparison.Ordinal))
@@ -105,6 +106,36 @@ namespace AgentEngine.ReflectionCodeGen
             bool bReadOnly = clang.isConstQualifiedType(ValueCursor) != 0;
             string ValueType = StripValueQualifications(Canonical(ValueCursor));
             string NativeType = Canonical(CanonicalType);
+            string SourceSpelling = StripValueQualifications(GetSpelling(Native.Spelling));
+
+            var DelegateModel = Delegates.FirstOrDefault(Item =>
+                Item.AliasType == SourceSpelling || Item.AliasType.EndsWith("::" + SourceSpelling, StringComparison.Ordinal));
+            if (DelegateModel == null)
+            {
+                var ByCanonical = Delegates.Where(Item => Item.NativeType == ValueType || Item.NativeType == NativeType).ToArray();
+                if (ByCanonical.Length > 1)
+                    return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                        $"ambiguous delegate type '{NativeType}'; use the AGENT_DELEGATE alias name");
+                DelegateModel = ByCanonical.FirstOrDefault();
+            }
+            if (DelegateModel != null)
+            {
+                if (bPointer)
+                    return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                        $"pointer to delegate '{NativeType}' is not supported in TypeScript");
+                if (bParameter && bReference && !bReadOnly)
+                    return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                        $"writable delegate reference '{NativeType}' is not supported; pass by value or const reference");
+                return new FSType(FTSTypeKind.Delegate, DelegateModel.AliasType, DelegateModel.AliasType,
+                    DelegateModel.TSPath, bReference, false, bReadOnly, 0, DelegateModel.NativeName)
+                {
+                    FunctionLiteral = bParameter
+                };
+            }
+            if (ValueType.StartsWith("AgentEngine::TDelegate<", StringComparison.Ordinal) ||
+                ValueType.StartsWith("AgentEngine::TMulticastDelegate<", StringComparison.Ordinal))
+                return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                    $"delegate type '{NativeType}' must be declared with AGENT_DELEGATE");
 
             if (ValueType.StartsWith("std::unique_ptr<", StringComparison.Ordinal))
             {
@@ -145,7 +176,7 @@ namespace AgentEngine.ReflectionCodeGen
                 string ContainerKind = ContainerMatch.Success ? ContainerMatch.Groups[1].Value : "";
                 if (ContainerKind.Length == 0)
                 {
-                    var Element = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, 0), false, Origin, Types, Diagnostics);
+                    var Element = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, 0), false, Origin, Types, Delegates, Diagnostics);
                     if (Element == null)
                         return null;
                     return new FSType(FTSTypeKind.Optional, NativeType, ValueType, Element.TSType + " | undefined",
@@ -153,16 +184,16 @@ namespace AgentEngine.ReflectionCodeGen
                 }
                 if (ContainerKind is "map" or "unordered_map")
                 {
-                    var Key = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, 0), false, Origin, Types, Diagnostics);
+                    var Key = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, 0), false, Origin, Types, Delegates, Diagnostics);
                     if (Key == null)
                         return null;
-                    var Value = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, 1), false, Origin, Types, Diagnostics);
+                    var Value = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, 1), false, Origin, Types, Delegates, Diagnostics);
                     if (Value == null)
                         return null;
                     return new FSType(FTSTypeKind.Map, NativeType, ValueType,
                         $"Map<{Key.TSType}, {Value.TSType}>", bReference, false, bReadOnly, 0, Key: Key, Value: Value);
                 }
-                var ElementType = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, 0), false, Origin, Types, Diagnostics);
+                var ElementType = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, 0), false, Origin, Types, Delegates, Diagnostics);
                 if (ElementType == null)
                     return null;
                 if (ContainerKind == "array")
@@ -266,7 +297,8 @@ namespace AgentEngine.ReflectionCodeGen
             return new(Kind, NativeType, ValueType, TSType, bReference, bPointer, bReadOnly, Bits, NativeName, EnumValues);
         }
 
-        private static List<FSTSParameter>? ReadTSParameters(CXCursor Function, string Origin, List<FSTSType> Types, DiagnosticBag Diagnostics)
+        private static List<FSTSParameter>? ReadTSParameters(CXCursor Function, string Origin, List<FSTSType> Types,
+            IReadOnlyList<FDelegateModel> Delegates, DiagnosticBag Diagnostics)
         {
             var Parameters = new List<FSTSParameter>();
             for (uint Index = 0; Index < clang.Cursor_getNumArguments(Function); ++Index)
@@ -277,7 +309,7 @@ namespace AgentEngine.ReflectionCodeGen
                     Name = "arg" + Index;
                 if (!MacroAttributeParser.IsTSIdentifier(Name))
                     return ErrorTypeScript<List<FSTSParameter>>(Diagnostics, Origin, $"invalid TypeScript parameter name '{Name}'");
-                var Type = ClassifyTSType(clang.getCursorType(Argument), true, Origin, Types, Diagnostics);
+                var Type = ClassifyTSType(clang.getCursorType(Argument), true, Origin, Types, Delegates, Diagnostics);
                 if (Type == null)
                     return null;
                 Parameters.Add(new(Name, Type, false));
@@ -286,7 +318,7 @@ namespace AgentEngine.ReflectionCodeGen
         }
 
         private static FSType? ReadTSReturn(CXCursor Function, string Origin, List<FSTSType> Types,
-            DiagnosticBag Diagnostics, bool bAllowUniquePtr = true)
+            IReadOnlyList<FDelegateModel> Delegates, DiagnosticBag Diagnostics, bool bAllowUniquePtr = true)
         {
             var Result = clang.getCursorResultType(Function);
             string ResultName = Canonical(Result);
@@ -297,7 +329,7 @@ namespace AgentEngine.ReflectionCodeGen
                     return ErrorTypeScript<FSType>(Diagnostics, Origin, $"only std::expected<T, std::string> is supported");
                 Result = clang.Type_getTemplateArgumentAsType(Result, 0);
             }
-            var Type = ClassifyTSType(Result, false, Origin, Types, Diagnostics, bAllowUniquePtr);
+            var Type = ClassifyTSType(Result, false, Origin, Types, Delegates, Diagnostics, bAllowUniquePtr);
             return Expected.Success && Type != null ? Type with { Expected = true } : Type;
         }
 
@@ -470,6 +502,61 @@ namespace AgentEngine.ReflectionCodeGen
             }, default);
         }
 
+        private static unsafe FDelegateModel? ReadDelegate(CXCursor Alias, FAnnotationOptions Options,
+            string Description, string Origin, List<FSTSType> Types, List<FDelegateModel> Delegates,
+            DiagnosticBag Diagnostics)
+        {
+            string AliasName = GetQualifiedName(Alias, Origin, Diagnostics) ?? "";
+            if (AliasName.Length == 0)
+                return null;
+            var CanonicalType = clang.getCanonicalType(clang.getCursorType(Alias));
+            string NativeType = Canonical(CanonicalType);
+            bool bMulticast = NativeType.Contains("TMulticastDelegate<", StringComparison.Ordinal);
+            bool bSingle = NativeType.Contains("TDelegate<", StringComparison.Ordinal);
+            if (!bMulticast && !bSingle)
+                return ErrorTypeScript<FDelegateModel>(Diagnostics, Origin,
+                    $"AGENT_DELEGATE requires TDelegate or TMulticastDelegate, found {NativeType}");
+            if (clang.Type_getNumTemplateArguments(CanonicalType) < 1)
+                return ErrorTypeScript<FDelegateModel>(Diagnostics, Origin,
+                    $"AGENT_DELEGATE alias '{AliasName}' has no function signature");
+            var FunctionType = clang.getCanonicalType(clang.Type_getTemplateArgumentAsType(CanonicalType, 0));
+            if (FunctionType.kind is not (CXTypeKind.CXType_FunctionProto or CXTypeKind.CXType_FunctionNoProto))
+                return ErrorTypeScript<FDelegateModel>(Diagnostics, Origin,
+                    $"AGENT_DELEGATE alias '{AliasName}' must use a function type");
+            var ReturnType = ClassifyTSType(clang.getResultType(FunctionType), false, Origin, Types, Delegates, Diagnostics);
+            if (ReturnType == null)
+                return null;
+            if (ReturnType.Kind == FTSTypeKind.Delegate)
+                return ErrorTypeScript<FDelegateModel>(Diagnostics, Origin,
+                    $"delegate return type is not supported for '{AliasName}'");
+            if (ReturnType.IsReference)
+                return ErrorTypeScript<FDelegateModel>(Diagnostics, Origin,
+                    $"delegate return references are not supported for '{AliasName}'");
+            if (bMulticast && ReturnType.Kind != FTSTypeKind.Void)
+                return ErrorTypeScript<FDelegateModel>(Diagnostics, Origin,
+                    $"TMulticastDelegate '{AliasName}' must return void");
+            if (Options.TSEvent && !bMulticast)
+                return ErrorTypeScript<FDelegateModel>(Diagnostics, Origin,
+                    $"TSEvent requires TMulticastDelegate on '{AliasName}'");
+            var Parameters = new List<FSTSParameter>();
+            int Count = clang.getNumArgTypes(FunctionType);
+            for (int Index = 0; Index < Count; ++Index)
+            {
+                var ParameterType = ClassifyTSType(clang.getArgType(FunctionType, (uint)Index), true, Origin, Types,
+                    Delegates, Diagnostics);
+                if (ParameterType == null)
+                    return null;
+                if (ParameterType.Kind == FTSTypeKind.Delegate)
+                    return ErrorTypeScript<FDelegateModel>(Diagnostics, Origin,
+                        $"nested delegate parameter is not supported for '{AliasName}'");
+                Parameters.Add(new("arg" + Index, ParameterType, false));
+            }
+            string Name = Options.TSName ?? AliasName.Split("::")[^1];
+            string Path = CombinePath(NativeNamespacePath(AliasName), Name);
+            return new FDelegateModel(AliasName, Name, Path, NativeType, AliasName, bMulticast, Options.TSEvent,
+                ReturnType, [.. Parameters], Description, Origin);
+        }
+
         private static unsafe FSTypeScriptModule? ScanTypeScript(
             List<CXCursor> Markers, Dictionary<uint, CXCursor> Declarations,
             Dictionary<uint, CXCursor> Variables, Dictionary<uint, CXCursor> FunctionTargets,
@@ -482,6 +569,7 @@ namespace AgentEngine.ReflectionCodeGen
             var StaticValues = new List<FSTSStaticValue>();
             var TypeCursors = new Dictionary<string, CXCursor>(StringComparer.Ordinal);
             var Builders = new Dictionary<string, FSTSTypeBuilder>(StringComparer.Ordinal);
+            var Delegates = new List<FDelegateModel>();
 
             foreach (var Marker in Markers)
             {
@@ -529,6 +617,37 @@ namespace AgentEngine.ReflectionCodeGen
                 }
             }
 
+            // 委托别名在类型之后扫描，允许签名引用当前头已经入表的类/结构体/枚举。
+            foreach (var Marker in Markers)
+            {
+                try
+                {
+                    string Annotation = GetSpelling(Marker.Spelling);
+                    if (Annotation != "AGENT_DELEGATE")
+                        continue;
+                    uint Start = GetOffset(Marker.Extent.Start);
+                    if (!ParsedOptions.TryGetValue(Start, out var Options) || !Options.TSExport)
+                        continue;
+                    string Origin = HeaderPath(Marker);
+                    uint Offset = GetDeclarationOffset(Marker, Source, Expansions, Declarations.Keys);
+                    if (!Declarations.TryGetValue(Offset, out var Alias) || Alias.Kind != CXCursor_TypeAliasDecl)
+                    {
+                        Diagnostics.Error(DiagnosticCodes.MissingDeclaration, SourceLocation.FromOrigin(Origin),
+                            "expected a using alias after AGENT_DELEGATE");
+                        continue;
+                    }
+                    string Description = DocCommentParser.Parse(
+                        Encoding.UTF8.GetString(Source, 0, (int)GetOffset(Marker.Location)));
+                    var Model = ReadDelegate(Alias, Options, Description, Origin, Types, Delegates, Diagnostics);
+                    if (Model != null)
+                        Delegates.Add(Model);
+                }
+                catch (DiagnosticAbort)
+                {
+                    continue;
+                }
+            }
+
             // 类型先全部入表，允许签名引用当前头后面的类型。
             var HandledMembers = new HashSet<uint>();
             foreach (var Type in Types)
@@ -568,7 +687,7 @@ namespace AgentEngine.ReflectionCodeGen
                     string NativePath = Type.NativeName + "::" + NativeMember;
                     if (Annotation == "AGENT_PROPERTY" && Target.Kind is CXCursor_FieldDecl or CXCursor_VarDecl)
                     {
-                        var PropertyType = ClassifyTSType(clang.getCursorType(Target), false, Origin, Types, Diagnostics);
+                        var PropertyType = ClassifyTSType(clang.getCursorType(Target), false, Origin, Types, Delegates, Diagnostics);
                         if (PropertyType == null)
                             return null;
                         bool bConstant = Regex.IsMatch(Encoding.UTF8.GetString(Source,
@@ -598,10 +717,10 @@ namespace AgentEngine.ReflectionCodeGen
                         string? Computed = Spec == CXCursor_ExceptionSpecificationKind.CXCursor_ExceptionSpecificationKind_ComputedNoexcept
                             ? ComputedNoexceptExpression(Target, Unit) : null;
                         var RefQualifier = clang.Type_getCXXRefQualifier(clang.getCursorType(Target));
-                        var Parameters = ReadTSParameters(Target, Origin, Types, Diagnostics);
+                        var Parameters = ReadTSParameters(Target, Origin, Types, Delegates, Diagnostics);
                         if (Parameters == null)
                             return null;
-                        var ReturnType = ReadTSReturn(Target, Origin, Types, Diagnostics);
+                        var ReturnType = ReadTSReturn(Target, Origin, Types, Delegates, Diagnostics);
                         if (ReturnType == null)
                             return null;
                         int Defaults = CountDefaults(Target, Source);
@@ -635,7 +754,7 @@ namespace AgentEngine.ReflectionCodeGen
                         var Access = clang.getCXXAccessSpecifier(Target);
                         bool bProtected = Access == CX_CXXAccessSpecifier.CX_CXXProtected ||
                             (Type.Subclassable && bAbstract);
-                        var Parameters = ReadTSParameters(Target, Origin, Types, Diagnostics);
+                        var Parameters = ReadTSParameters(Target, Origin, Types, Delegates, Diagnostics);
                         if (Parameters == null)
                             return null;
                         int Defaults = CountDefaults(Target, Source);
@@ -691,10 +810,10 @@ namespace AgentEngine.ReflectionCodeGen
                         return null;
                     string Name = Options.TSName ?? GetSpelling(Function.Spelling);
                     string Path = CombinePath(NamespacePath(Function), Name);
-                    var Parameters = ReadTSParameters(Function, Origin, Types, Diagnostics);
+                    var Parameters = ReadTSParameters(Function, Origin, Types, Delegates, Diagnostics);
                     if (Parameters == null)
                         return null;
-                    var ReturnType = ReadTSReturn(Function, Origin, Types, Diagnostics);
+                    var ReturnType = ReadTSReturn(Function, Origin, Types, Delegates, Diagnostics);
                     if (ReturnType == null)
                         return null;
                     int Defaults = CountDefaults(Function, Source);
@@ -729,7 +848,7 @@ namespace AgentEngine.ReflectionCodeGen
                 string NativePath = GetQualifiedName(Variable, Origin, Diagnostics) ?? "";
                 if (NativePath.Length == 0)
                     return null;
-                var VariableType = ClassifyTSType(clang.getCursorType(Variable), false, Origin, Types, Diagnostics);
+                var VariableType = ClassifyTSType(clang.getCursorType(Variable), false, Origin, Types, Delegates, Diagnostics);
                 if (VariableType == null)
                     return null;
                 string NativeVariable = GetSpelling(Variable.Spelling);
@@ -785,7 +904,7 @@ namespace AgentEngine.ReflectionCodeGen
                 StaticValues.AddRange(Type.AllStaticValues);
             }
 
-            return new FSTypeScriptModule([.. Types], [.. Functions], [.. StaticValues]);
+            return new FSTypeScriptModule([.. Types], [.. Functions], [.. StaticValues]) { Delegates = [.. Delegates] };
         }
 
         private static AccessKind ToAccessKind(CX_CXXAccessSpecifier Access) => Access switch

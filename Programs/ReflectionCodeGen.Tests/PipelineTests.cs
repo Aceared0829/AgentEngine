@@ -36,7 +36,7 @@ namespace ReflectionCodeGen.Tests
                     Request.Header + ":1", false, ImmutableArray<string?>.Empty, ImmutableArray<string>.Empty,
                     "int", ImmutableArray<FParameter>.Empty,
                     new FResult("int", FValueKind.Integer, ImmutableArray<string>.Empty, false));
-                return new HeaderScanResult(Request.Header, [Command], [], [], [], [], [], Diagnostics);
+                return new HeaderScanResult(Request.Header, [Command], [], [], [], [], [], [], Diagnostics);
             }
         }
 

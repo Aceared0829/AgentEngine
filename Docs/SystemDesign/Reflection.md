@@ -34,6 +34,7 @@ UE 由 Unreal Build Tool 调用 Unreal Header Tool，先解析标记过的头文
 | `AGENT_PROPERTY` | 类或结构体的数据成员、静态成员变量或命名空间变量前 | 所属作用域、类型，以及可读或可写的访问方式；当前接受 `ReadOnly` |
 | `AGENT_CONSTRUCTOR` | 构造函数声明前 | 逐个选择允许动态创建的构造重载，登记签名、参数类型、最少参数数量和工厂 |
 | `AGENT_FUNCTION` | 自由函数或成员函数声明前 | 签名、函数说明与调用入口；带 `CLIImport` 时另生成命令条目 |
+| `AGENT_DELEGATE` | `using` 委托别名前 | 委托签名、多播/单播、`TSEvent` 和 TS 导出；生成期校验签名与冲突 |
 
 标记类或结构体时，字段和方法由各自的 `AGENT_PROPERTY` 和 `AGENT_FUNCTION` 选入反射。枚举标记收集该枚举声明中的枚举项。参数仍从函数签名提取，参数注释按下文的规则保留在源码中。
 
@@ -48,7 +49,12 @@ UE 由 Unreal Build Tool 调用 Unreal Header Tool，先解析标记过的头文
 以下宏只是设计草案，当前扫描器不接受，也未生成对应代码：
 
 - **`AGENT_INTERFACE`。** 用于区分普通类与专供脚本实现的接口。
-- **`AGENT_DELEGATE`。** 用于描述 TypeScript 回调签名、订阅和生命周期。
+
+### 委托与事件
+
+`AGENT_DELEGATE` 标记一个 `using` 别名，别名必须是 `AgentEngine::TDelegate<...>` 或 `AgentEngine::TMulticastDelegate<void(...)>`。`TSExport` 允许别名导出到 TypeScript；`TSEvent` 只允许多播委托且必须与 `TSExport` 同时使用，TS 侧只开放 `add`/`remove`/`isBound`。`TSName` 可重命名。委托签名的参数/返回类型复用现有 TS 类型映射；多播返回类型必须为 void，委托不能嵌套在容器/optional、struct 字段、`TSOverride` 参数或函数返回中，生成期给出 `AHT3xxx` 诊断。
+
+C++ 运行时在 [Delegate.h](../../Source/Runtime/Reflection/Delegate.h)：`FDelegateHandle` 提供 `IsValid`/`Reset`/比较；`TDelegate<R(Args...)>` 提供 `Bind`/`Unbind`/`IsBound`/`Execute`/`ExecuteIfBound`；`TMulticastDelegate<void(Args...)>` 提供 `Add`/`Remove`/`Clear`/`IsBound`/`Broadcast`。委托可复制（独立状态）和移动；`Broadcast` 先快照再调用，允许回调内重入 `Add`/`Remove`/`Clear`，并按槽位隔离异常。`SetDelegateErrorHandler` 设置全局错误处理器，实例也可 `SetErrorHandler`；默认输出包含委托类型、槽位和异常消息的 stderr 诊断。
 
 枚举项、函数参数和 CLI 导出继续由既有声明或 `AGENT_FUNCTION` 选项表达，无需给每项另设基础宏。
 

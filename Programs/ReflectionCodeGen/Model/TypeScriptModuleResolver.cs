@@ -38,6 +38,23 @@ namespace AgentEngine.ReflectionCodeGen
                 }
                 if (Type.NativeName == null)
                     return Resolved;
+                if (Type.Kind == FTSTypeKind.Delegate)
+                {
+                    var Delegate = Data.Delegates.FirstOrDefault(Candidate => Candidate.NativeName == Type.NativeName);
+                    if (Delegate == null)
+                        return Resolved;
+                    string DelegatePath = Delegate.TSPath;
+                    if (CurrentNamespace.Length > 0 && DelegatePath.StartsWith(CurrentNamespace + ".", StringComparison.Ordinal))
+                        DelegatePath = DelegatePath[(CurrentNamespace.Length + 1)..];
+                    if (Type.FunctionLiteral)
+                    {
+                        string ParametersTS = string.Join(", ", Delegate.Parameters.Select(Parameter =>
+                            $"{Parameter.Name}: {Resolve(Parameter.Type, CurrentNamespace).TSType}"));
+                        string ReturnTS = Resolve(Delegate.ReturnType, CurrentNamespace).TSType;
+                        DelegatePath += " | ((" + ParametersTS + ") => " + ReturnTS + ")";
+                    }
+                    return Resolved with { TSType = DelegatePath };
+                }
                 var Export = Data.Types.FirstOrDefault(Candidate => Candidate.NativeName == Type.NativeName);
                 if (Export == null)
                     return Resolved;
@@ -81,7 +98,16 @@ namespace AgentEngine.ReflectionCodeGen
             }).ToImmutableArray();
             var StaticValues = Data.StaticValues.Select(Value =>
                 Value with { Type = Resolve(Value.Type, NamespaceOf(Value.TSPath)) }).ToImmutableArray();
-            return Data with { Types = Types, Functions = Functions, StaticValues = StaticValues };
+            var Delegates = Data.Delegates.Select(Delegate =>
+            {
+                string CurrentNamespace = NamespaceOf(Delegate.TSPath);
+                return Delegate with
+                {
+                    ReturnType = Resolve(Delegate.ReturnType, CurrentNamespace),
+                    Parameters = Parameters(Delegate.Parameters, CurrentNamespace)
+                };
+            }).ToImmutableArray();
+            return Data with { Types = Types, Functions = Functions, StaticValues = StaticValues, Delegates = Delegates };
         }
 
     }

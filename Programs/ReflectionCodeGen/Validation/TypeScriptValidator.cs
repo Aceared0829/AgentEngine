@@ -12,6 +12,7 @@ namespace AgentEngine.ReflectionCodeGen
             Exports.AddRange(Module.Types.Select(Type => (Type.TSPath, Type.Origin, "type")));
             Exports.AddRange(Module.Functions.Select(Function => (Function.TSPath, Function.Origin, "function")));
             Exports.AddRange(Module.StaticValues.Select(Value => (Value.TSPath, Value.Origin, "static value")));
+            Exports.AddRange(Module.Delegates.Select(Delegate => (Delegate.TSPath, Delegate.Origin, "delegate")));
 
             // 可写全局静态值会派生 Get/Set 访问器函数；先在这里占用名字，避免发射期才发现冲突。
             var ExportNames = Exports.Select(Export => Export.Path).ToHashSet(StringComparer.Ordinal);
@@ -62,6 +63,8 @@ namespace AgentEngine.ReflectionCodeGen
                 foreach (var Method in Type.Methods)
                     CheckPath(Method.TSPath, Method.Origin);
             }
+            foreach (var Delegate in Module.Delegates)
+                CheckPath(Delegate.TSPath, Delegate.Origin);
 
             foreach (var Group in Exports.GroupBy(Export => Export.Path, StringComparer.Ordinal))
             {
@@ -143,6 +146,35 @@ namespace AgentEngine.ReflectionCodeGen
                         $"duplicate native TypeScript type '{Type.NativeName}'");
                 }
             }
+            var RegisteredDelegates = new Dictionary<string, FDelegateModel>(StringComparer.Ordinal);
+            var DelegateNativeTypes = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var Delegate in Module.Delegates)
+            {
+                if (!RegisteredDelegates.TryAdd(Delegate.NativeName, Delegate))
+                {
+                    Diagnostics.Error(DiagnosticCodes.DuplicateTypeScriptType,
+                        SourceLocation.FromOrigin(Delegate.Origin),
+                        $"duplicate delegate type '{Delegate.NativeName}'");
+                }
+                if (!DelegateNativeTypes.Add(Delegate.NativeType))
+                {
+                    Diagnostics.Error(DiagnosticCodes.DuplicateTypeScriptType,
+                        SourceLocation.FromOrigin(Delegate.Origin),
+                        $"duplicate delegate native type '{Delegate.NativeType}'");
+                }
+                if (Delegate.EventOnly && !Delegate.Multicast)
+                {
+                    Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptOption,
+                        SourceLocation.FromOrigin(Delegate.Origin),
+                        $"TSEvent requires TMulticastDelegate on '{Delegate.NativeName}'");
+                }
+                if (Delegate.Multicast && Delegate.ReturnType.Kind != FTSTypeKind.Void)
+                {
+                    Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptType,
+                        SourceLocation.FromOrigin(Delegate.Origin),
+                        $"TMulticastDelegate '{Delegate.NativeName}' must return void");
+                }
+            }
 
             void CheckType(FSType Type, string Origin)
             {
@@ -154,6 +186,13 @@ namespace AgentEngine.ReflectionCodeGen
                             SourceLocation.FromOrigin(Origin),
                             $"referenced type '{Type.NativeName}' is not registered for TypeScript");
                     }
+                }
+                else if (Type.Kind == FTSTypeKind.Delegate &&
+                         (Type.NativeName == null || !RegisteredDelegates.ContainsKey(Type.NativeName)))
+                {
+                    Diagnostics.Error(DiagnosticCodes.MissingTypeScriptType,
+                        SourceLocation.FromOrigin(Origin),
+                        $"referenced delegate type '{Type.NativeName}' is not registered for TypeScript");
                 }
                 foreach (var Child in new[] { Type.Element, Type.Key, Type.Value })
                 {
@@ -203,6 +242,15 @@ namespace AgentEngine.ReflectionCodeGen
             }
 
             ValidateDeclarations(Module, Diagnostics);
+        }
+
+        private static bool ContainsDelegate(FSType Type)
+        {
+            if (Type.Kind == FTSTypeKind.Delegate)
+                return true;
+            return (Type.Element != null && ContainsDelegate(Type.Element)) ||
+                   (Type.Key != null && ContainsDelegate(Type.Key)) ||
+                   (Type.Value != null && ContainsDelegate(Type.Value));
         }
 
         private static void ValidateDeclarations(FSTypeScriptModule Module, DiagnosticBag Diagnostics)
@@ -369,6 +417,29 @@ namespace AgentEngine.ReflectionCodeGen
                             SourceLocation.FromOrigin(Origin),
                             "TypeScript method defaults must be literals");
                     }
+                    if (ContainsDelegate(Method.ReturnType))
+                    {
+                        Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptType,
+                            SourceLocation.FromOrigin(Origin),
+                            $"delegate return type is not supported for method '{Method.NativePath}'");
+                    }
+                    foreach (var Parameter in Method.Parameters)
+                    {
+                        if (!ContainsDelegate(Parameter.Type))
+                            continue;
+                        if (Parameter.Type.Kind != FTSTypeKind.Delegate)
+                        {
+                            Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptType,
+                                SourceLocation.FromOrigin(Origin),
+                                $"delegate inside container/optional is not supported: {Method.NativePath}.{Parameter.Name}");
+                        }
+                        if (Method.Override)
+                        {
+                            Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptOverride,
+                                SourceLocation.FromOrigin(Origin),
+                                "delegate parameters are not supported for TSOverride methods");
+                        }
+                    }
                 }
 
                 foreach (var Constructor in Type.Constructors)
@@ -416,6 +487,15 @@ namespace AgentEngine.ReflectionCodeGen
                             SourceLocation.FromOrigin(Origin),
                             "TypeScript subclassable constructor defaults must be literals");
                     }
+                    foreach (var Parameter in Constructor.Parameters)
+                    {
+                        if (ContainsDelegate(Parameter.Type) && Parameter.Type.Kind != FTSTypeKind.Delegate)
+                        {
+                            Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptType,
+                                SourceLocation.FromOrigin(Origin),
+                                $"delegate inside container/optional is not supported: constructor.{Parameter.Name}");
+                        }
+                    }
                 }
 
                 foreach (var Property in Type.Properties)
@@ -451,6 +531,21 @@ namespace AgentEngine.ReflectionCodeGen
                             SourceLocation.FromOrigin(Origin),
                             $"struct reference property '{Property.NativePath}' is not supported in TypeScript stage 2");
                     }
+                    if (ContainsDelegate(Property.Type))
+                    {
+                        if (Type.Kind == "Struct")
+                        {
+                            Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptType,
+                                SourceLocation.FromOrigin(Origin),
+                                $"delegate fields in TypeScript structs are not supported: {Property.NativePath}");
+                        }
+                        else if (Property.Type.Kind != FTSTypeKind.Delegate)
+                        {
+                            Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptType,
+                                SourceLocation.FromOrigin(Origin),
+                                $"delegate inside container/optional is not supported: {Property.NativePath}");
+                        }
+                    }
                 }
             }
 
@@ -474,6 +569,21 @@ namespace AgentEngine.ReflectionCodeGen
                         SourceLocation.FromOrigin(Function.Origin),
                         "TypeScript function defaults must be literals");
                 }
+                if (ContainsDelegate(Function.ReturnType))
+                {
+                    Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptType,
+                        SourceLocation.FromOrigin(Function.Origin),
+                        $"delegate return type is not supported for function '{Function.NativeName}'");
+                }
+                foreach (var Parameter in Function.Parameters)
+                {
+                    if (ContainsDelegate(Parameter.Type) && Parameter.Type.Kind != FTSTypeKind.Delegate)
+                    {
+                        Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptType,
+                            SourceLocation.FromOrigin(Function.Origin),
+                            $"delegate inside container/optional is not supported: {Function.NativeName}.{Parameter.Name}");
+                    }
+                }
             }
 
             foreach (var Value in Module.StaticValues)
@@ -495,6 +605,12 @@ namespace AgentEngine.ReflectionCodeGen
                     Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptType,
                         SourceLocation.FromOrigin(Value.Origin),
                         $"static reference value '{Value.NativePath}' is not supported in TypeScript stage 2");
+                }
+                if (ContainsDelegate(Value.Type) && Value.Type.Kind != FTSTypeKind.Delegate)
+                {
+                    Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptType,
+                        SourceLocation.FromOrigin(Value.Origin),
+                        $"delegate inside container/optional is not supported: {Value.NativePath}");
                 }
             }
         }

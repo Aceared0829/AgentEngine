@@ -1,4 +1,4 @@
-import { GlobalMode, TsFixture } from "./ts/AgentTsFixture.mjs";
+import { Delegate, DelegateHandle, EventDelegate, GlobalMode, MulticastDelegate, TsFixture } from "./ts/AgentTsFixture.mjs";
 
 const counter = new TsFixture.Counter(1);
 using scoped = new TsFixture.Counter(2);
@@ -77,3 +77,23 @@ if (readonly) {
     readonly.dispose();
 }
 void [scoped, globalMode, echoed, current];
+
+const source = new TsFixture.EventSource();
+const event: EventDelegate<(arg0: number) => void> = source.onPing;
+const handle: DelegateHandle = event.add((value: number) => { void value; });
+const valid: boolean = handle.isValid;
+handle.dispose();
+// @ts-expect-error event delegates do not expose broadcast
+source.onPing.broadcast(1);
+const multicast: MulticastDelegate<(arg0: number, arg1: number) => void> = source.onNotify;
+const notifyHandle: DelegateHandle = multicast.add((left: number, right: number) => { void [left, right]; });
+multicast.broadcast(1, 2);
+notifyHandle.dispose();
+const transform: Delegate<(arg0: number) => number> = source.transform;
+transform.bind((value: number) => value + 1);
+const executed: number = transform.execute(1);
+const optional: number | undefined = transform.executeIfBound(1);
+transform.unbind();
+const invoked: number = TsFixture.invokeTransform((value: number) => value * 2, 3);
+source.dispose();
+void [valid, executed, optional, invoked];

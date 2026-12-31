@@ -1,6 +1,7 @@
 #pragma once
 
 #include <AgentEngine/Reflection/Annotations.h>
+#include <AgentEngine/Reflection/Delegate.h>
 #include <array>
 #include <cstdint>
 #include <expected>
@@ -183,6 +184,45 @@ namespace TsFixture
 
     AGENT_FUNCTION(TSExport)
     int TaskDestroyedCount();
+
+    AGENT_DELEGATE(TSExport, TSEvent)
+    using FOnPing = AgentEngine::TMulticastDelegate<void(int)>;
+
+    AGENT_DELEGATE(TSExport)
+    using FOnNotify = AgentEngine::TMulticastDelegate<void(int, int)>;
+
+    AGENT_DELEGATE(TSExport)
+    using FTransform = AgentEngine::TDelegate<int(int)>;
+
+    AGENT_CLASS(TSExport, TSName = "EventSource")
+    class NativeEventSource
+    {
+        AGENT_GENERATED_BODY()
+    public:
+        AGENT_CONSTRUCTOR(TSExport)
+        NativeEventSource() = default;
+
+        AGENT_PROPERTY(TSExport, TSReadOnly, TSName = "onPing")
+        FOnPing OnPing;
+
+        AGENT_PROPERTY(TSExport, TSReadOnly, TSName = "onNotify")
+        FOnNotify OnNotify;
+
+        AGENT_PROPERTY(TSExport, TSReadWrite, TSName = "transform")
+        FTransform Transform;
+
+        AGENT_FUNCTION(TSExport, TSName = "firePing")
+        void FirePing(int Value) { OnPing.Broadcast(Value); }
+
+        AGENT_FUNCTION(TSExport, TSName = "fireNotify")
+        void FireNotify(int Value) { OnNotify.Broadcast(Value, Value + 1); }
+
+        AGENT_FUNCTION(TSExport, TSName = "runTransform")
+        int RunTransform(int Value) { return Transform.ExecuteIfBound(Value).value_or(-1); }
+    };
+
+    AGENT_FUNCTION(TSExport, TSName = "invokeTransform")
+    int InvokeTransform(FTransform Filter, int Value);
 
     AGENT_PROPERTY(TSExport, TSReadOnly, TSName = "answer")
     inline constexpr int GlobalAnswer = 42;

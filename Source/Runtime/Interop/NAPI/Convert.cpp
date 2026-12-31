@@ -145,6 +145,10 @@ namespace AgentEngine::Interop::Detail
                     throw std::runtime_error("Unknown value descriptor kind in Interop conversion");
             }
         }
+        if (const auto* Native = std::any_cast<NativeDelegate>(&Value))
+            return WrapDelegate(Env, Runtime, *Native);
+        if (const auto* State = std::any_cast<FDelegateStateRef>(&Value))
+            return WrapDelegate(Env, Runtime, NativeDelegate{State->State, State->Type});
         if (const auto* Object = std::any_cast<NativeObject>(&Value))
             return Object->Pointer ? WrapObject(Env, Runtime, *Object) : Null(Env);
         if (const auto* Info = FindType(Runtime, Value.type()); Info)
@@ -500,6 +504,8 @@ namespace AgentEngine::Interop::Detail
                 return ToFloating<long double>(Env, Value);
         }
 
+        if (const auto* Delegate = Runtime.Types.FindDelegate(Type))
+            return ToNativeDelegate(Env, Runtime, Value, *Delegate);
         if (const auto* Descriptor = Runtime.Types.FindDescriptor(Type))
         {
             switch (Descriptor->Kind)

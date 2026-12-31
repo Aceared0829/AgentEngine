@@ -36,7 +36,7 @@ ctest --preset asan --output-on-failure
 dotnet test Programs/ReflectionCodeGen.Tests/ReflectionCodeGen.Tests.csproj -c Release --nologo
 ```
 
-Clang 23.1.7 的干净构建已验证。启用 Node 头文件时 Debug/Release 共 19 项 CTest 通过：原有 17 项（含 5 项 TypeScript 验收）加上生成器 C# 单测和生成器集成场景；提供 TypeScript 编译器入口时运行 NodeNext 声明检查。未启用 Node 头文件时运行原有 12 项。干净警告构建（`AGENT_ENABLE_WARNINGS=ON`）无 `warning:`，Stage 1 起作为常态门槛。
+Clang 23.1.7 的干净构建已验证。启用 Node 头文件时 Debug/Release 共 21 项 CTest 通过：Stage 1 的 19 项加上原生委托测试和 Node 委托/事件测试；提供 TypeScript 编译器入口时运行 NodeNext 声明检查。未启用 Node 头文件时运行原有 12 项。干净警告构建（`AGENT_ENABLE_WARNINGS=ON`）无 `warning:`，Stage 1 起作为常态门槛。
 
 ## 集成
 
@@ -79,7 +79,7 @@ build/debug/Source/Programs/AgentCLI/AgentCLI asset name --asset textures/brick 
 
 ## TypeScript 导出（阶段一、二、三）
 
-阶段一、二、三支持通过 Node.js N-API 从 TypeScript 调用已导出的函数、public 构造、类实例/静态成员、枚举、结构体，以及标量、字符串、类句柄、STL 容器、`std::optional` 和返回 `std::unique_ptr` 的所有权转移；阶段三支持 `TSSubclassable` 类、`TSOverride` 虚函数回派、`super` 基类调用、纯虚检查与 JS 异常映射。`TSOverride` 方法暂不支持 non-throwing 异常规范、`std::expected`、`std::unique_ptr` 签名，跨线程回派仍不支持。完整契约见 [TypeScript 绑定设计](Docs/SystemDesign/ReflectionTypeScript.md)。
+阶段一、二、三支持通过 Node.js N-API 从 TypeScript 调用已导出的函数、public 构造、类实例/静态成员、枚举、结构体，以及标量、字符串、类句柄、STL 容器、`std::optional` 和返回 `std::unique_ptr` 的所有权转移；阶段三支持 `TSSubclassable` 类、`TSOverride` 虚函数回派、`super` 基类调用、纯虚检查与 JS 异常映射；D1 增加 UE 风格委托/事件、TS 订阅和函数字面量隐式委托参数。`TSOverride` 方法暂不支持 non-throwing 异常规范、`std::expected`、`std::unique_ptr` 签名，跨线程回派仍不支持。完整契约见 [TypeScript 绑定设计](Docs/SystemDesign/ReflectionTypeScript.md)。
 
 在反射目标上开启 `TS`，再用 `agent_add_typescript_module` 构建 addon。Release 构建后可用 `taskset -c 13 node --expose-gc Source/Tests/TypeScript/benchmark.mjs <ts目录>` 复测标量、成员调用、构造、容器和虚回派路径；基准不参与 CTest。Stage 1 在 Node v24.22.3、Release、三次运行中位数上的实测：scalar 104.9→86.6ns、method 202.9→188.7ns、constructDispose 818.5→808.1ns、callNative 205.7→198.4ns、callProxyFallback 534.0→322.8ns、callProxyOverride 677.1→467.8ns、vector16 2429.0→2167.7ns、vector256 33463.8→29168.8ns、map16 8908.2→7810.1ns；property 98.5→99.2ns 处于噪声范围。数据来自本机 `build/bench/stage1-before-*.json` 与 `stage1-after-*.json`。
 
@@ -106,6 +106,41 @@ ctest --preset debug -R '^AgentEngine\.TypeScript' --output-on-failure
 ```
 
 也可设置 `AGENT_NODE_INCLUDE_DIR` 后运行 `Scripts/ci.sh`，同时验证 Debug 和 Release。没有 Node 头文件时 TS 测试会明确跳过。
+
+## 委托与事件（D1）
+
+C++ 委托运行时位于 `Source/Runtime/Reflection/Delegate.h`，使用前同时包含 `Annotations.h` 与 `Delegate.h`。`AGENT_DELEGATE` 只负责让扫描器识别 `using` 别名，不把运行时头文件引入普通反射头。
+
+```cpp
+#include <AgentEngine/Reflection/Annotations.h>
+#include <AgentEngine/Reflection/Delegate.h>
+
+AGENT_DELEGATE(TSExport, TSEvent)
+using FOnPing = AgentEngine::TMulticastDelegate<void(int)>;
+
+AGENT_DELEGATE(TSExport)
+using FTransform = AgentEngine::TDelegate<int(int)>;
+
+AGENT_CLASS(TSExport)
+class EventSource
+{
+    AGENT_GENERATED_BODY()
+public:
+    AGENT_PROPERTY(TSExport, TSReadOnly)
+    FOnPing OnPing;
+
+    AGENT_PROPERTY(TSExport, TSReadWrite)
+    FTransform Transform;
+
+    AGENT_FUNCTION(TSExport)
+    void FirePing(int Value) { OnPing.Broadcast(Value); }
+};
+```
+
+- C++：`FDelegateHandle`（`IsValid`/`Reset`/比较）、`TDelegate<R(Args...)>`（`Bind`/`Unbind`/`IsBound`/`Execute`/`ExecuteIfBound`）、`TMulticastDelegate<void(Args...)>`（`Add`/`Remove`/`Clear`/`IsBound`/`Broadcast`）。广播先快照、释放锁后调用，回调内可重入 `Add`/`Remove`/`Clear`；单个监听者异常不会中断其余监听者。`SetDelegateErrorHandler` 设置全局错误处理器，委托实例也可 `SetErrorHandler`；默认把委托类型、槽位和异常消息写到 stderr。
+- TS：生成的 `.d.ts`/`.d.mts` 始终导出 `DelegateHandle`、`Delegate<F>`、`MulticastDelegate<F>`、`EventDelegate<F>`；`AGENT_DELEGATE(TSExport)` 生成对应 `export type` 别名，`TSEvent` 只允许多播委托，TS 侧只暴露 `add`/`remove`/`isBound`，不暴露 `broadcast`。C++ 函数参数为单播委托类型时，TS 可直接传函数字面量，也可传已有的 `Delegate` 包装对象；多播参数同理接受函数字面量或 `MulticastDelegate` 包装对象。
+- 生命周期：`add`/`bind` 期间强引用 JS 回调；`remove`/`unbind`/`clear` 或 C++ 委托析构立即释放；`DelegateHandle.dispose()` 等价于从原委托 `remove`，可重复调用，`isValid` 在 remove/clear/宿主对象销毁后为 false。`DelegateHandle` 实现 `Symbol.dispose`，可用于 `using`。
+- 线程：当前回调必须在加载扩展的 JS 线程执行；错误线程调用会抛 `INTERNAL_ERROR`，跨线程调度在 Stage 3 引入。同步单播中的 JS 异常转为 `AgentError`/`Interop::Error`；多播异常清理 pending exception、上报错误处理器后继续通知。
 
 ## C++ 动态属性与方法
 

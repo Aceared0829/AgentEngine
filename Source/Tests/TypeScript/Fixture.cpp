@@ -191,6 +191,11 @@ namespace TsFixture
         return std::make_unique<NativeCounter>(Start);
     }
 
+    int InvokeTransform(FTransform Filter, int Value)
+    {
+        return Filter.ExecuteIfBound(Value).value_or(-1);
+    }
+
     int DestroyedCount()
     {
         return NativeCounter::Destroyed.load(std::memory_order_relaxed);

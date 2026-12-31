@@ -5,6 +5,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -404,8 +405,10 @@ namespace AgentEngine::Interop
                 return std::unexpected("Invalid N-API export arguments");
             auto RuntimeState = std::make_shared<Runtime>(Source);
             RuntimeState->Env = Env;
+            RuntimeState->Thread = std::this_thread::get_id();
             Check(napi_wrap(Env, *Exports, new ModuleData{RuntimeState}, FinalizeModule, nullptr, nullptr),
                   "napi_wrap exports");
+            ExportDelegateClasses(Env, Exports, RuntimeState);
             for (const auto& Type : RuntimeState->Types.TypeExports())
                 SetExport(Env, *Exports, Type.Name, InstallType(Env, RuntimeState, Type));
             for (const auto& Function : RuntimeState->Types.Functions())

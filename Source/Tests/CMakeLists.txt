@@ -6,6 +6,11 @@ function(agent_set_test_sanitizer_env test)
     endif()
 endfunction()
 
+add_executable(AgentDelegateTests Reflection/DelegateTest.cpp)
+target_link_libraries(AgentDelegateTests PRIVATE AgentEngine::AgentEngine)
+add_test(NAME AgentEngine.Delegate COMMAND AgentDelegateTests)
+agent_set_test_sanitizer_env(AgentEngine.Delegate)
+
 add_executable(AgentEngineTests VersionTest.cpp)
 target_link_libraries(AgentEngineTests PRIVATE AgentEngine::AgentEngine)
 target_compile_definitions(AgentEngineTests PRIVATE EXPECTED_VERSION="${PROJECT_VERSION}")

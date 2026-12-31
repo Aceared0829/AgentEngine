@@ -2,7 +2,7 @@
 
 [返回 Reflection 设计索引](Reflection.md)
 
-> **状态：阶段一、二、三已实现。** 当前扫描器接受 `TSExport`、`TSReadOnly`、`TSReadWrite`、`TSName`、`TSSubclassable`、`TSOverride`，并生成 TypeScript 声明、ESM 入口和 N-API 适配代码；容器、`std::optional<T>`、返回 `std::unique_ptr<T>` 的所有权转移以及 TypeScript 继承/虚函数重写已实现。已实现范围与阶段边界见[实施阶段](#实施阶段)，CLI 能力见 [Reflection CLI 导出设计](ReflectionCLI.md)，构建流程见 [Reflection 构建与代码生成](ReflectionBuild.md)。
+> **状态：阶段一、二、三与 D1 委托/事件已实现。** 当前扫描器接受 `TSExport`、`TSReadOnly`、`TSReadWrite`、`TSName`、`TSSubclassable`、`TSOverride`，以及 `AGENT_DELEGATE` 上的 `TSEvent`，并生成 TypeScript 声明、ESM 入口和 N-API 适配代码；容器、`std::optional<T>`、返回 `std::unique_ptr<T>` 的所有权转移、TypeScript 继承/虚函数重写以及委托/事件已实现。已实现范围与阶段边界见[实施阶段](#实施阶段)，CLI 能力见 [Reflection CLI 导出设计](ReflectionCLI.md)，构建流程见 [Reflection 构建与代码生成](ReflectionBuild.md)。
 
 ## 目标与范围
 
@@ -14,7 +14,7 @@ TypeScript 绑定以 Node.js 原生扩展（N-API）运行，与宿主 C++ 代�
 
 - 其他 JavaScript 宿主（浏览器、内嵌 JS 引擎）与 WASM。
 - 跨进程传输；进程间会话由宿主接入方式另行设计。
-- 接口与委托专用宏（`AGENT_INTERFACE`、`AGENT_DELEGATE` 保持草案状态）。
+- 接口专用宏（`AGENT_INTERFACE` 保持草案状态）；委托/事件宏 `AGENT_DELEGATE` 已在 D1 实现。
 - 异步调用与 Promise；绑定调用全部同步。
 
 ## 导出声明
@@ -39,6 +39,24 @@ TypeScript 绑定以 Node.js 原生扩展（N-API）运行，与宿主 C++ 代�
 C++ 名称保留。C++ 命名空间映射为嵌套的 JS 对象（例如 `Demo.Mode`），全局作用域的声明直接作为模块导出。同一作用域内的同名重载必须用 `TSName` 给出不同名称。
 
 命名空间变量按访问能力导出：`constexpr` 变量导出为模块常量（示例中的 `DefaultTimeoutMs`）；其余变量导出为 `Get<Name>()` / `Set<Name>(value)` 访问函数（`<Name>` 为 TS 侧名称首字母大写，例如 `counter` 对应 `GetCounter`；`TSName` 可覆盖），只读变量仅提供 getter。这样 ESM 静态绑定不会与实际原生值脱节。静态字段和静态方法挂在类构造函数对象上。
+
+## 委托与事件（D1）
+
+`AGENT_DELEGATE` 标记一个 `using` 别名，支持 `TDelegate<R(Args...)>` 和 `TMulticastDelegate<void(Args...)>`；`TSExport` 允许导出到 TS，`TSEvent` 只允许多播委托且必须同时有 `TSExport`，TS 侧只暴露 `add`/`remove`/`isBound`。委托别名在 `.d.ts`/`.d.mts` 中生成 `export type`，例如：
+
+```ts
+export type FOnPing = EventDelegate<(arg0: number) => void>;
+export type FTransform = Delegate<(arg0: number) => number>;
+```
+
+每个生成模块还始终导出以下运行时类：
+
+- `DelegateHandle implements Disposable`：`readonly isValid`、`dispose()`、`[Symbol.dispose]()`；`dispose()` 等价于从原委托 `remove`，可重复调用，宿主对象销毁或 `clear()` 后 `isValid` 为 false。
+- `Delegate<F>`：`bind(fn)`、`unbind()`、`isBound`、`execute(...)`、`executeIfBound(...)`；未绑定执行抛出 `AgentError`，`executeIfBound` 返回 `undefined`（void 委托返回是否执行）。
+- `MulticastDelegate<F>`：`add(fn)`、`remove(handle)`、`clear()`、`isBound`、`broadcast(...)`。
+- `EventDelegate<F>`：`add(fn)`、`remove(handle)`、`isBound`，不暴露 `broadcast`。
+
+C++ 函数参数为单播/多播委托类型时，TS 可以直接传函数字面量，也可以传已有的 `Delegate`/`MulticastDelegate` 包装对象；绑定在调用前创建临时 delegate state，参数按值/const 引用传递。`bind`/`add` 期间 N-API 强引用 JS 回调；`remove`/`unbind`/`clear` 或 C++ 委托析构立即释放。同步单播中的 JS 异常转为 `Interop::Error`/`AgentError`；多播广播清理 pending exception、调用错误处理器并继续通知剩余监听者。当前回调必须在加载扩展的 JS 线程执行，错误线程调用抛 `INTERNAL_ERROR`，跨线程调度留到 D2。
 
 ## 五个宏的用法示例
 
@@ -250,4 +268,6 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 2. **阶段二：容器与所有权转移（已实现）。** 容器按值映射为数组、`Map`、`Set`，支持嵌套容器、类指针元素、聚合结构体字段、类属性和静态值；`std::optional<T>` 映射为 `T | undefined`；返回 `std::unique_ptr<T>` 的自由函数/静态成员把所有权转给 TS，空指针映射为 `null`。生成器注册递归 `ValueDescriptor`，N-API 按描述递归转换；实例方法 `unique_ptr` 返回、`unique_ptr` 参数/字段和容器/optional 中的 `unique_ptr` 在生成期诊断。验收覆盖 Node 运行与 NodeNext 声明编译。
 3. **阶段三：继承与重写（已实现）。** `TSSubclassable` 类生成 C++ 代理；`TSOverride` 虚函数通过 `ProxyState` 回派到 JS，`super.Method(...)` 通过生成的非虚基类调用执行原生实现，纯虚方法在创建代理前检查 JS 派生类是否实现；JS 异常在回派边界清空 pending exception 并转为 `Interop::Error`/`std::runtime_error`，再由 N-API 边界转为 JS Error。代理由 JS 包装持有，`dispose()`/GC 释放；回派期间 dispose 被拒绝。non-throwing 异常规范、非 class 引用返回、`std::expected`、`std::unique_ptr` 的 `TSOverride` 签名在生成期诊断；`noexcept(false)` 允许，`throw()`/`noexcept(true)` 拒绝；跨线程回派仍不支持。
 
-暂缓：跨线程回派、其他 JS 宿主、接口/委托专用宏。
+4. **D1：委托与事件（已实现）。** `FDelegateHandle`/`TDelegate`/`TMulticastDelegate`、`AGENT_DELEGATE`/`TSEvent`、`Delegate`/`MulticastDelegate`/`EventDelegate` 运行时类、函数字面量隐式委托参数、句柄与宿主生命周期、异常隔离和 N-API 强引用释放；原生 C++ 测试、Node 委托测试、GC/Worker 与 NodeNext 声明检查通过。
+
+暂缓：跨线程回派、其他 JS 宿主、接口专用宏；D2 调度/异步与 D3 后端抽象按后续阶段推进。
