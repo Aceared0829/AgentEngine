@@ -81,7 +81,8 @@ namespace AgentEngine.ReflectionCodeGen
                         if (End < 0)
                             End = Prefix.Length;
                         string Text = Prefix[Index..End];
-                        if (Text.StartsWith("///", StringComparison.Ordinal))
+                        if (Text.StartsWith("///", StringComparison.Ordinal) &&
+                            IsAtLineStart(Prefix, Index))
                         {
                             if (Trailing.Count > 0 && Trailing[^1].bLine && Newlines > 1)
                                 Trailing.Clear();
@@ -150,6 +151,14 @@ namespace AgentEngine.ReflectionCodeGen
             return string.Join("\n", Lines).Trim();
         }
 
+        private static bool IsAtLineStart(string Source, int Index)
+        {
+            for (int Position = Index - 1; Position >= 0 && Source[Position] != '\n'; --Position)
+                if (!char.IsWhiteSpace(Source[Position]))
+                    return false;
+            return true;
+        }
+
         private static bool IsDigitSeparator(string Source, int Index)
         {
             if (Index <= 0 || Source[Index] != '\'')
@@ -158,7 +167,11 @@ namespace AgentEngine.ReflectionCodeGen
             while (Start >= 0 && (char.IsLetterOrDigit(Source[Start]) || Source[Start] is '_' or '\'' or '.'))
                 --Start;
             string Token = Source[(Start + 1)..Index];
-            if (Token.Length == 0 || Token is "u8" or "u" or "U" or "L" || !char.IsDigit(Token[0]))
+            if (Token.Length == 0 || Token is "u8" or "u" or "U" or "L")
+                return false;
+            bool bNumericStart = char.IsDigit(Token[0]) ||
+                                 (Token[0] == '.' && Token.Length > 1 && char.IsDigit(Token[1]));
+            if (!bNumericStart)
                 return false;
             return Token.All(Character => char.IsLetterOrDigit(Character) || Character is '_' or '\'' or '.');
         }
@@ -295,10 +308,18 @@ namespace AgentEngine.ReflectionCodeGen
         {
             if (StripValueQualifications(NativeType) != "long double")
                 return FFloatFormat.Binary64;
-            if (Flags.Any(Flag => Flag == "-mlong-double-128"))
-                return FFloatFormat.Binary128;
-            if (Flags.Any(Flag => Flag == "-mlong-double-64"))
-                return FFloatFormat.Binary64;
+            FFloatFormat? Explicit = null;
+            foreach (string Flag in Flags)
+            {
+                if (Flag == "-mlong-double-64")
+                    Explicit = FFloatFormat.Binary64;
+                else if (Flag == "-mlong-double-80")
+                    Explicit = FFloatFormat.Extended80;
+                else if (Flag == "-mlong-double-128")
+                    Explicit = FFloatFormat.Binary128;
+            }
+            if (Explicit.HasValue)
+                return Explicit.Value;
             if (TypeSize == 8)
                 return FFloatFormat.Binary64;
             if (TypeSize != 16)
@@ -393,12 +414,23 @@ namespace AgentEngine.ReflectionCodeGen
             }
             if (Digits.Length == 0)
                 return false;
+            bool bZero = Digits.ToString().All(Character => Character == '0');
             long Exponent = 0;
             if (Index < Value.Length &&
                 !long.TryParse(Value[(Index + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out Exponent))
                 return false;
             if (Exponent > 100000 || Exponent < -100000)
-                return false;
+            {
+                if (!bZero)
+                    return false;
+                Exponent = 0;
+            }
+            if (bZero)
+            {
+                Coefficient = BigInteger.Zero;
+                Power = 0;
+                return true;
+            }
             int Fraction = Dot < 0 ? 0 : Digits.Length - Dot;
             int TrailingZeros = 0;
             while (Digits.Length > 1 && Digits[^1] == '0')

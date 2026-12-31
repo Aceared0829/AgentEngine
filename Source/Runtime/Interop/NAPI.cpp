@@ -835,6 +835,24 @@ namespace AgentEngine::Interop
                 return EscapeKey(*Text);
             if (const auto* Value = std::any_cast<bool>(&Key))
                 return *Value ? "true" : "false";
+            if (const auto* Value = std::any_cast<char>(&Key))
+                return std::to_string(static_cast<int>(*Value));
+            if (const auto* Value = std::any_cast<signed char>(&Key))
+                return std::to_string(static_cast<int>(*Value));
+            if (const auto* Value = std::any_cast<unsigned char>(&Key))
+                return std::to_string(static_cast<unsigned>(*Value));
+            if (const auto* Value = std::any_cast<short>(&Key))
+                return std::to_string(static_cast<int>(*Value));
+            if (const auto* Value = std::any_cast<unsigned short>(&Key))
+                return std::to_string(static_cast<unsigned>(*Value));
+            if (const auto* Value = std::any_cast<wchar_t>(&Key))
+                return std::to_string(static_cast<long long>(*Value));
+            if (const auto* Value = std::any_cast<char16_t>(&Key))
+                return std::to_string(static_cast<unsigned long long>(*Value));
+            if (const auto* Value = std::any_cast<char32_t>(&Key))
+                return std::to_string(static_cast<unsigned long long>(*Value));
+            if (const auto* Value = std::any_cast<char8_t>(&Key))
+                return std::to_string(static_cast<unsigned long long>(*Value));
             if (const auto* Value = std::any_cast<int>(&Key))
                 return std::to_string(*Value);
             if (const auto* Value = std::any_cast<unsigned>(&Key))
