@@ -20,7 +20,7 @@ Scripts/ci.sh
 
 脚本要求 `cmake`、`ninja`、`dotnet` 和 `clang` 已位于 `PATH`。
 
-Clang 23.1.7 的干净构建已验证。启用 Node 头文件时 Debug/Release 共 16 项测试通过，其中包含 4 项 TypeScript 验收（扫描、Node、GC 和 NodeNext 声明）；提供 TypeScript 编译器入口时运行 NodeNext 声明检查。未启用 Node 头文件时运行原有 12 项。这不是无警告构建声明。
+Clang 23.1.7 的干净构建已验证。启用 Node 头文件时 Debug/Release 共 17 项测试通过，其中包含 5 项 TypeScript 验收（扫描、Node、GC、worker 和 NodeNext 声明）；提供 TypeScript 编译器入口时运行 NodeNext 声明检查。未启用 Node 头文件时运行原有 12 项。这不是无警告构建声明。
 
 ## 集成
 
