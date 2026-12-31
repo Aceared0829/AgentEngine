@@ -160,7 +160,7 @@ namespace AgentEngine::Interop::Detail
     std::shared_ptr<ProxyState> MakeProxyState(napi_env Env, const std::shared_ptr<Runtime>& Owner,
                                                const TypeExport* Export, napi_value Object);
 
-    napi_value CallbackResult(napi_env Env, napi_callback_info Info, auto&& Body)
+    napi_value CallbackResult(napi_env Env, napi_callback_info, auto&& Body)
     {
         try
         {

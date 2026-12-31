@@ -1,7 +1,15 @@
+function(agent_clear_test_preload test)
+    # 让可执行文件自带的 ASan 运行时保持在初始库列表首位，同时保留默认 LSan 检查。
+    if(AGENT_ENABLE_SANITIZERS)
+        set_tests_properties(${test} PROPERTIES ENVIRONMENT "LD_PRELOAD=")
+    endif()
+endfunction()
+
 add_executable(AgentEngineTests VersionTest.cpp)
 target_link_libraries(AgentEngineTests PRIVATE AgentEngine::AgentEngine)
 target_compile_definitions(AgentEngineTests PRIVATE EXPECTED_VERSION="${PROJECT_VERSION}")
 add_test(NAME AgentEngine.Version COMMAND AgentEngineTests)
+agent_clear_test_preload(AgentEngine.Version)
 
 if(TARGET AgentHeaderTool)
     set(AGENT_NODE_INCLUDE_DIR "" CACHE PATH "Node.js include directory containing node_api.h")
@@ -24,6 +32,7 @@ if(TARGET AgentCLI)
         -P "${CMAKE_CURRENT_SOURCE_DIR}/Reflection/Check.cmake")
     add_test(NAME AgentEngine.CLI COMMAND "${CMAKE_COMMAND}"
         "-DCLI=$<TARGET_FILE:AgentCLI>" -P "${CMAKE_CURRENT_SOURCE_DIR}/Reflection/Check.cmake")
+    agent_clear_test_preload(AgentEngine.CLI)
 endif()
 
 if(TARGET AgentHeaderTool)
@@ -31,6 +40,7 @@ if(TARGET AgentHeaderTool)
     target_link_libraries(AgentTypeTests PRIVATE AgentEngine::AgentEngine)
     agent_enable_reflection(AgentTypeTests BODY_HEADERS Reflection/Types.h)
     add_test(NAME AgentEngine.Types COMMAND AgentTypeTests)
+    agent_clear_test_preload(AgentEngine.Types)
 
     add_test(NAME AgentEngine.BuildScenarios COMMAND "${CMAKE_COMMAND}"
         "-DAGENT_SOURCE_DIR=${PROJECT_SOURCE_DIR}" "-DHOST_TOOL=${AGENT_HEADER_TOOL}"
@@ -44,6 +54,7 @@ if(TARGET AgentHeaderTool)
     target_link_libraries(AgentDynamicTests PRIVATE AgentEngine::AgentEngine)
     agent_enable_reflection(AgentDynamicTests BODY_HEADERS Reflection/Dynamic.h Reflection/Multiple.h)
     add_test(NAME AgentEngine.Dynamic COMMAND AgentDynamicTests)
+    agent_clear_test_preload(AgentEngine.Dynamic)
 
 endif()
 
@@ -52,6 +63,7 @@ if(TARGET AgentHeaderTool)
     target_link_libraries(AgentLifetimeTests PRIVATE AgentEngine::AgentEngine)
     agent_enable_reflection(AgentLifetimeTests BODY_HEADERS Reflection/Lifetime.h)
     add_test(NAME AgentEngine.Lifetime COMMAND AgentLifetimeTests)
+    agent_clear_test_preload(AgentEngine.Lifetime)
 endif()
 
 if(TARGET AgentHeaderTool)
@@ -59,19 +71,23 @@ if(TARGET AgentHeaderTool)
     target_link_libraries(AgentCollectionTests PRIVATE AgentEngine::AgentEngine)
     agent_enable_reflection(AgentCollectionTests BODY_HEADERS Reflection/Collections.h)
     add_test(NAME AgentEngine.Collections COMMAND AgentCollectionTests)
+    agent_clear_test_preload(AgentEngine.Collections)
 endif()
 
 if(TARGET AgentCLICommands)
     add_executable(AgentCommandRegistryTests Reflection/CommandRegistryTest.cpp)
     target_link_libraries(AgentCommandRegistryTests PRIVATE AgentEngine::CLI)
     add_test(NAME AgentEngine.CommandRegistry COMMAND AgentCommandRegistryTests)
+    agent_clear_test_preload(AgentEngine.CommandRegistry)
 
     add_executable(AgentHostTests Reflection/HostIntegrationTest.cpp Reflection/HostIntegration.h)
     target_link_libraries(AgentHostTests PRIVATE AgentCLICommands)
     agent_enable_reflection(AgentHostTests BODY_HEADERS Reflection/HostIntegration.h)
     add_test(NAME AgentEngine.HostIntegration COMMAND AgentHostTests)
+    agent_clear_test_preload(AgentEngine.HostIntegration)
     foreach(mode IN ITEMS value reference)
         add_test(NAME AgentEngine.Overload.${mode} COMMAND AgentHostTests test ${mode} --input example)
         set_tests_properties(AgentEngine.Overload.${mode} PROPERTIES PASS_REGULAR_EXPRESSION "${mode}:example")
+        agent_clear_test_preload(AgentEngine.Overload.${mode})
     endforeach()
 endif()

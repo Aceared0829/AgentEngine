@@ -2,6 +2,38 @@ cmake_minimum_required(VERSION 3.21)
 project(AgentEngine VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(AGENT_ENABLE_SANITIZERS "Build AgentEngine targets with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(AGENT_ENABLE_WARNINGS "Enable -Wall -Wextra for AgentEngine targets" OFF)
+if(AGENT_ENABLE_SANITIZERS)
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        add_compile_options(-shared-libasan)
+        add_link_options(-shared-libasan)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -print-file-name=libclang_rt.asan.so
+                OUTPUT_VARIABLE agent_clang_asan_library OUTPUT_STRIP_TRAILING_WHITESPACE)
+            if(NOT EXISTS "${agent_clang_asan_library}")
+                execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -dumpmachine
+                    OUTPUT_VARIABLE agent_clang_target OUTPUT_STRIP_TRAILING_WHITESPACE)
+                string(REGEX MATCH "^[^-]+" agent_clang_arch "${agent_clang_target}")
+                execute_process(
+                    COMMAND "${CMAKE_CXX_COMPILER}" "-print-file-name=libclang_rt.asan-${agent_clang_arch}.so"
+                    OUTPUT_VARIABLE agent_clang_asan_library OUTPUT_STRIP_TRAILING_WHITESPACE)
+            endif()
+            if(NOT EXISTS "${agent_clang_asan_library}")
+                message(FATAL_ERROR "Unable to locate the Clang shared ASan runtime")
+            endif()
+            get_filename_component(agent_clang_asan_dir "${agent_clang_asan_library}" DIRECTORY)
+            add_link_options("-Wl,-rpath,${agent_clang_asan_dir}")
+        endif()
+    endif()
+endif()
+if(AGENT_ENABLE_WARNINGS)
+    add_compile_options(-Wall -Wextra)
+endif()
+
 add_subdirectory(Source/Runtime)
 
 option(AGENT_BUILD_CLI "Build AgentCLI and the C# reflection generator" ${PROJECT_IS_TOP_LEVEL})
