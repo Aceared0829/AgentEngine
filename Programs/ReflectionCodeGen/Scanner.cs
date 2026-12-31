@@ -150,9 +150,24 @@ namespace AgentEngine.ReflectionCodeGen
             return string.Join("\n", Lines).Trim();
         }
 
+        private static bool IsDigitSeparator(string Source, int Index)
+        {
+            if (Index <= 0 || Source[Index] != '\'')
+                return false;
+            int Start = Index - 1;
+            while (Start >= 0 && (char.IsLetterOrDigit(Source[Start]) || Source[Start] is '_' or '\'' or '.'))
+                --Start;
+            string Token = Source[(Start + 1)..Index];
+            if (Token.Length == 0 || Token is "u8" or "u" or "U" or "L" || !char.IsDigit(Token[0]))
+                return false;
+            return Token.All(Character => char.IsLetterOrDigit(Character) || Character is '_' or '\'' or '.');
+        }
+
         private static bool TrySkipLiteral(string Source, ref int Index)
         {
             int Start = Index;
+            if (Source[Start] == '\'' && IsDigitSeparator(Source, Start))
+                return false;
             if (Source[Start] == '"' || Source[Start] == '\'')
             {
                 char Quote = Source[Start++];
@@ -338,10 +353,10 @@ namespace AgentEngine.ReflectionCodeGen
                 FFloatFormat.Binary128 => Binary128Limits,
                 _ => Binary64Limits,
             };
-            // std::from_chars rounds to the nearest representable value. Values at or above
-            // half the smallest subnormal round to a nonzero value; values at or above half
-            // an ulp above the largest finite value round to infinity.
-            return CompareScaled(Coefficient, Power, Limits.UnderNumerator, Limits.UnderPower) >= 0 &&
+            // std::from_chars rounds to the nearest representable value. Values strictly
+            // above half the smallest subnormal round to a nonzero value; values at or
+            // above half an ulp above the largest finite value round to infinity.
+            return CompareScaled(Coefficient, Power, Limits.UnderNumerator, Limits.UnderPower) > 0 &&
                    CompareScaled(Coefficient, Power, Limits.OverflowNumerator, Limits.OverflowPower) < 0;
         }
 
