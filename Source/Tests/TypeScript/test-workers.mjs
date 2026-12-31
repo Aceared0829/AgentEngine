@@ -36,11 +36,31 @@ if (!isMainThread) {
             workerData: { directory },
         }));
         const results = await Promise.all(workers.map(worker => new Promise((resolve, reject) => {
-            worker.once('message', resolve);
+            let message;
+            let exited = false;
+            let exitCode;
+            const finish = () => {
+                if (!exited)
+                    return;
+                if (exitCode !== 0) {
+                    reject(new Error(`worker exited ${exitCode}`));
+                    return;
+                }
+                if (message !== 'ok') {
+                    reject(new Error(`unexpected worker message: ${String(message)}`));
+                    return;
+                }
+                resolve(message);
+            };
+            worker.once('message', value => {
+                message = value;
+                finish();
+            });
             worker.once('error', reject);
             worker.once('exit', code => {
-                if (code !== 0)
-                    reject(new Error(`worker exited ${code}`));
+                exited = true;
+                exitCode = code;
+                finish();
             });
         })));
         assert.deepEqual(results, ['ok', 'ok', 'ok', 'ok']);

@@ -118,6 +118,10 @@ test('containers, optional values and ownership transfer', () => {
         error.code === 'INVALID_VALUE' && /argument Input: \[1\]\[0\]/.test(error.message));
     assert.throws(() => api.MapEcho(new Map([['a', 'bad']])), error =>
         error.code === 'INVALID_VALUE' && /argument Input: \[a\]/.test(error.message));
+    assert.throws(() => api.MapEcho(new Map([[42, 1]])), error =>
+        error.code === 'INVALID_VALUE' && /argument Input: \[42\]/.test(error.message));
+    assert.throws(() => api.MapEcho(new Map([['a\0b', 'bad']])), error =>
+        error.code === 'INVALID_VALUE' && /argument Input: \[a\\u0000b\]/.test(error.message));
     assert.throws(() => api.Unique(new Set(['bad'])), error =>
         error.code === 'INVALID_VALUE' && /argument Input: \[0\]/.test(error.message));
     assert.throws(() => new api.Counter('bad'), error =>
@@ -153,6 +157,8 @@ test('containers, optional values and ownership transfer', () => {
     assert.equal(refs[0], owned);
     assert.equal(refs[1], null);
     owned.dispose();
+    assert.throws(() => api.Counters([owned]), error =>
+        error.code === 'DISPOSED_OBJECT' && /argument Input: \[0\]/.test(error.message));
 
     const before = api.DestroyedCount();
     const made = api.MakeCounter(4);

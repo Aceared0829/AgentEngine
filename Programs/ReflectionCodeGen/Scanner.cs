@@ -59,28 +59,135 @@ namespace AgentEngine.ReflectionCodeGen
         /// <summary>保留紧邻标记的文档正文。首个参数标签及后续说明只供源码阅读。</summary>
         private static string GetDocumentation(string Prefix)
         {
-            Prefix = Prefix.TrimEnd();
-            if (Prefix.EndsWith("*/", StringComparison.Ordinal))
+            var Trailing = new List<(bool bLine, bool bDoc, string Text)>();
+            int Index = 0;
+            int Newlines = 0;
+            while (Index < Prefix.Length)
             {
-                int Start = Prefix.LastIndexOf("/*", StringComparison.Ordinal);
-                if (Start < 0 || Prefix.IndexOf("*/", Start, StringComparison.Ordinal) != Prefix.Length - 2)
-                    return "";
-                int Body = Prefix.AsSpan(Start).StartsWith("/**", StringComparison.Ordinal) ? Start + 3 : Start + 2;
-                var Lines = Prefix[Body..^2].Split('\n')
-                    .Select(Line => Regex.Replace(Line.TrimEnd(), @"^\s*\* ?", ""))
-                    .TakeWhile(Line => !Regex.IsMatch(Line, @"^\s*@param\b", RegexOptions.IgnoreCase));
-                return string.Join("\n", Lines).Trim();
+                char Character = Prefix[Index];
+                if (char.IsWhiteSpace(Character))
+                {
+                    if (Character == '\n')
+                        ++Newlines;
+                    ++Index;
+                    continue;
+                }
+                if (Character == '/' && Index + 1 < Prefix.Length)
+                {
+                    char Next = Prefix[Index + 1];
+                    if (Next == '/')
+                    {
+                        int End = Prefix.IndexOf('\n', Index + 2);
+                        if (End < 0)
+                            End = Prefix.Length;
+                        string Text = Prefix[Index..End];
+                        if (Text.StartsWith("///", StringComparison.Ordinal))
+                        {
+                            if (Trailing.Count > 0 && Trailing[^1].bLine && Newlines > 1)
+                                Trailing.Clear();
+                            Trailing.Add((true, true, Text));
+                        }
+                        else
+                            Trailing.Clear();
+                        Newlines = 0;
+                        Index = End;
+                        continue;
+                    }
+                    if (Next == '*')
+                    {
+                        int End = Prefix.IndexOf("*/", Index + 2, StringComparison.Ordinal);
+                        if (End < 0)
+                        {
+                            Trailing.Clear();
+                            break;
+                        }
+                        string Text = Prefix[Index..(End + 2)];
+                        Trailing.Add((false, Text.StartsWith("/**", StringComparison.Ordinal), Text));
+                        Newlines = 0;
+                        Index = End + 2;
+                        continue;
+                    }
+                }
+                if (TrySkipLiteral(Prefix, ref Index))
+                {
+                    Trailing.Clear();
+                    Newlines = 0;
+                    continue;
+                }
+                // Any non-whitespace token between a comment and the marker breaks adjacency.
+                Trailing.Clear();
+                Newlines = 0;
+                ++Index;
             }
 
-            var SlashLines = Prefix.Split('\n');
-            int First = SlashLines.Length;
-            while (First > 0 && Regex.IsMatch(SlashLines[First - 1], @"^\s*///\s?"))
-                --First;
-            if (First == SlashLines.Length)
+            if (Trailing.Count == 0)
                 return "";
-            var Text = SlashLines[First..].Select(Line => Regex.Replace(Line, @"^\s*///\s?", ""))
+            if (!Trailing[^1].bLine)
+            {
+                var Last = Trailing[^1];
+                return ExtractBlockDocumentation(Last.Text, Last.bDoc);
+            }
+
+            var Lines = new List<string>();
+            for (int IndexInTrailing = Trailing.Count - 1;
+                 IndexInTrailing >= 0 && Trailing[IndexInTrailing].bLine && Trailing[IndexInTrailing].bDoc;
+                 --IndexInTrailing)
+                Lines.Add(Regex.Replace(Trailing[IndexInTrailing].Text, @"^/// ?", ""));
+            Lines.Reverse();
+            return string.Join("\n", Lines.TakeWhile(Line =>
+                !Regex.IsMatch(Line, @"^\s*@param\b", RegexOptions.IgnoreCase))).Trim();
+        }
+
+        private static string ExtractBlockDocumentation(string Comment, bool bDoc)
+        {
+            int BodyStart = bDoc ? 3 : 2;
+            int BodyEnd = Comment.Length - 2;
+            if (BodyEnd <= BodyStart)
+                return "";
+            var Lines = Comment[BodyStart..BodyEnd].Split('\n')
+                .Select(Line => Regex.Replace(Line.TrimEnd(), @"^\s*\* ?", ""))
                 .TakeWhile(Line => !Regex.IsMatch(Line, @"^\s*@param\b", RegexOptions.IgnoreCase));
-            return string.Join("\n", Text).Trim();
+            return string.Join("\n", Lines).Trim();
+        }
+
+        private static bool TrySkipLiteral(string Source, ref int Index)
+        {
+            int Start = Index;
+            if (Source[Start] == '"' || Source[Start] == '\'')
+            {
+                char Quote = Source[Start++];
+                while (Start < Source.Length)
+                {
+                    if (Source[Start] == '\\')
+                    {
+                        Start += 2;
+                        continue;
+                    }
+                    if (Source[Start++] == Quote)
+                        break;
+                }
+                Index = Math.Min(Start, Source.Length);
+                return true;
+            }
+
+            int Raw = Start;
+            if (Raw > 0 && (char.IsLetterOrDigit(Source[Raw - 1]) || Source[Raw - 1] == '_'))
+                return false;
+            if (Source.AsSpan(Raw).StartsWith("u8R\"", StringComparison.Ordinal))
+                Raw += 2;
+            else if (Raw + 1 < Source.Length && Source[Raw] is 'u' or 'U' or 'L' && Source[Raw + 1] == 'R')
+                Raw += 1;
+            if (Raw + 1 >= Source.Length || Source[Raw] != 'R' || Source[Raw + 1] != '"')
+                return false;
+            int DelimiterStart = Raw + 2;
+            int Open = Source.IndexOf('(', DelimiterStart);
+            if (Open < 0)
+                return false;
+            string Delimiter = Source[DelimiterStart..Open];
+            string Closing = ")" + Delimiter + "\"";
+            int End = Source.IndexOf(Closing, Open + 1, StringComparison.Ordinal);
+            Index = End < 0 ? Source.Length : End + Closing.Length;
+            return true;
         }
 
         private static string GetSpelling(CXString Value)
@@ -169,9 +276,13 @@ namespace AgentEngine.ReflectionCodeGen
             return Triple;
         }
 
-        private static FFloatFormat LongDoubleFormat(string NativeType, int TypeSize, string Triple)
+        private static FFloatFormat LongDoubleFormat(string NativeType, int TypeSize, string Triple, string[] Flags)
         {
             if (StripValueQualifications(NativeType) != "long double")
+                return FFloatFormat.Binary64;
+            if (Flags.Any(Flag => Flag == "-mlong-double-128"))
+                return FFloatFormat.Binary128;
+            if (Flags.Any(Flag => Flag == "-mlong-double-64"))
                 return FFloatFormat.Binary64;
             if (TypeSize == 8)
                 return FFloatFormat.Binary64;
@@ -193,26 +304,48 @@ namespace AgentEngine.ReflectionCodeGen
             return FFloatFormat.Binary64;
         }
 
+        private sealed record FloatLimits(BigInteger UnderNumerator, long UnderPower,
+                                          BigInteger OverflowNumerator, long OverflowPower);
+
+        private static readonly FloatLimits Binary64Limits = CreateFloatLimits(53, 1023, -1022);
+        private static readonly FloatLimits Extended80Limits = CreateFloatLimits(64, 16383, -16382);
+        private static readonly FloatLimits Binary128Limits = CreateFloatLimits(113, 16383, -16382);
+
+        private static FloatLimits CreateFloatLimits(int Precision, int MaxExponent, int MinExponent)
+        {
+            var Overflow = PowerOfTwo((BigInteger.One << (Precision + 1)) - 1, MaxExponent - Precision);
+            var Under = PowerOfTwo(BigInteger.One, MinExponent - Precision);
+            return new FloatLimits(Under.Numerator, Under.Power, Overflow.Numerator, Overflow.Power);
+        }
+
+        private static (BigInteger Numerator, long Power) PowerOfTwo(BigInteger Factor, long Exponent)
+        {
+            if (Exponent >= 0)
+                return (Factor << (int)Exponent, 0);
+            int Negative = (int)(-Exponent);
+            return (Factor * BigInteger.Pow(5, Negative), -Negative);
+        }
+
         private static bool FitsLongDouble(string Value, FFloatFormat Format)
         {
-            if (!TryScale(Value, out _, out var Coefficient, out int Power))
+            if (!TryScale(Value, out _, out var Coefficient, out long Power))
                 return false;
             if (Coefficient.IsZero)
                 return !HasNonZeroMantissa(Value);
-            string Maximum = Format == FFloatFormat.Extended80
-                ? "1.18973149535723176502e+4932"
-                : "1.18973149535723176508575932662800702e+4932";
-            string Minimum = Format == FFloatFormat.Extended80
-                ? "3.64519953188247460253e-4951"
-                : "6.47517511943802511092443895822764655e-4966";
-            if (!TryScale(Maximum, out _, out var MaxCoefficient, out int MaxPower) ||
-                !TryScale(Minimum, out _, out var MinCoefficient, out int MinPower))
-                return false;
-            return CompareScaled(Coefficient, Power, MaxCoefficient, MaxPower) <= 0 &&
-                   CompareScaled(Coefficient, Power, MinCoefficient, MinPower) >= 0;
+            var Limits = Format switch
+            {
+                FFloatFormat.Extended80 => Extended80Limits,
+                FFloatFormat.Binary128 => Binary128Limits,
+                _ => Binary64Limits,
+            };
+            // std::from_chars rounds to the nearest representable value. Values at or above
+            // half the smallest subnormal round to a nonzero value; values at or above half
+            // an ulp above the largest finite value round to infinity.
+            return CompareScaled(Coefficient, Power, Limits.UnderNumerator, Limits.UnderPower) >= 0 &&
+                   CompareScaled(Coefficient, Power, Limits.OverflowNumerator, Limits.OverflowPower) < 0;
         }
 
-        private static bool TryScale(string Value, out int Sign, out BigInteger Coefficient, out int Power)
+        private static bool TryScale(string Value, out int Sign, out BigInteger Coefficient, out long Power)
         {
             Sign = 1;
             Coefficient = BigInteger.Zero;
@@ -245,23 +378,41 @@ namespace AgentEngine.ReflectionCodeGen
             }
             if (Digits.Length == 0)
                 return false;
-            int Exponent = 0;
+            long Exponent = 0;
             if (Index < Value.Length &&
-                !int.TryParse(Value[(Index + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out Exponent))
+                !long.TryParse(Value[(Index + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out Exponent))
+                return false;
+            if (Exponent > 100000 || Exponent < -100000)
                 return false;
             int Fraction = Dot < 0 ? 0 : Digits.Length - Dot;
+            int TrailingZeros = 0;
+            while (Digits.Length > 1 && Digits[^1] == '0')
+            {
+                Digits.Length--;
+                ++TrailingZeros;
+            }
             Coefficient = BigInteger.Parse(Digits.ToString(), CultureInfo.InvariantCulture);
-            Power = Exponent - Fraction;
+            Power = Exponent - Fraction + TrailingZeros;
             return true;
         }
 
-        private static int CompareScaled(BigInteger Left, int LeftPower, BigInteger Right, int RightPower)
+        private static int CompareScaled(BigInteger Left, long LeftPower, BigInteger Right, long RightPower)
         {
+            if (Left.IsZero)
+                return Right.IsZero ? 0 : -1;
+            if (Right.IsZero)
+                return 1;
+            string LeftText = Left.ToString();
+            string RightText = Right.ToString();
+            long LeftMagnitude = LeftText.Length + LeftPower;
+            long RightMagnitude = RightText.Length + RightPower;
+            if (LeftMagnitude != RightMagnitude)
+                return LeftMagnitude < RightMagnitude ? -1 : 1;
             if (LeftPower > RightPower)
-                Left *= BigInteger.Pow(10, LeftPower - RightPower);
+                LeftText = LeftText.PadRight((int)(LeftText.Length + (LeftPower - RightPower)), '0');
             else if (RightPower > LeftPower)
-                Right *= BigInteger.Pow(10, RightPower - LeftPower);
-            return Left.CompareTo(Right);
+                RightText = RightText.PadRight((int)(RightText.Length + (RightPower - LeftPower)), '0');
+            return string.CompareOrdinal(LeftText, RightText);
         }
 
         private static bool ValidDefault(FParameter Parameter, string Value)
@@ -641,7 +792,7 @@ namespace AgentEngine.ReflectionCodeGen
                         CanonicalParameter = clang.getCanonicalType(clang.getPointeeType(CanonicalParameter));
                     int TypeSize = (int)clang.Type_getSizeOf(CanonicalParameter);
                     ParameterInfo.Add(new(Parameter, NativeType, ObjectType, Kind, EnumValues, null,
-                        CanonicalParameter.kind, TypeSize, LongDoubleFormat(NativeType, TypeSize, Triple)));
+                        CanonicalParameter.kind, TypeSize, LongDoubleFormat(NativeType, TypeSize, Triple, Flags)));
                 }
                 if (bInstance)
                 {

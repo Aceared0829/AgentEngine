@@ -20,6 +20,11 @@ namespace Demo
     AGENT_FUNCTION(CLIImport, CLICategory = "test", CLIName = "scale")
     double Scale(double Value, double Factor);
 
+    /** Check a wide long double default. */
+    AGENT_FUNCTION(CLIImport, CLICategory = "test", CLIName = "long-default",
+                   CLIDefault(Value = "1e309"))
+    bool LongDefault(long double Value);
+
     /** Return the selected mode. */
     AGENT_FUNCTION(CLIImport, CLICategory = "test", CLIName = "mode")
     Mode ModeByName(Mode Value);

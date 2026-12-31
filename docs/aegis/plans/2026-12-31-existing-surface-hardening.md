@@ -136,7 +136,7 @@ Repair：补上设计点名尚未支持、用户现在要求支持的两种形�
 
 文件：`Source/Tests/TypeScript/test-workers.mjs`，`Source/Tests/TypeScript/CMakeLists.txt`。
 
-新增 `AgentEngine.TypeScriptWorkers`。父进程启动少量 `worker_threads`，每个 worker 用 `execArgv` 带上 `--expose-gc`，自行加载 `AgentTsFixture`，构造对象、走一次已有的虚函数回派、调用 `dispose()`，并确认释放后访问抛出已释放错误。worker 之间不传递对象。
+新增 `AgentEngine.TypeScriptWorkers`。父进程启动少量 `worker_threads`，每个 worker 自行加载 `AgentTsFixture`，构造对象、走一次已有的虚函数回派、调用 `dispose()`，并确认释放后访问抛出已释放错误。worker 之间不传递对象；当前 Node 版本不接受 worker 的 `--expose-gc` 参数，GC 仍由单线程测试覆盖。
 
 不断言进程级 `TaskDestroyedCount`，避免多个 isolate 共享原生静态计数时互相覆盖。GC 仍由现有 `test-gc.mjs` 在单线程上观察。这个测试证明并发加载和释放不会崩溃，也不扩大线程契约。
 

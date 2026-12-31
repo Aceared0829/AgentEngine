@@ -7,7 +7,7 @@ namespace TsFixture
 {
     NativeCounter::NativeCounter(int Start) : Value(Start) {}
     NativeCounter::NativeCounter(double Start) : Value(1000 + static_cast<int>(Start)) {}
-    NativeCounter::~NativeCounter() { ++Destroyed; }
+    NativeCounter::~NativeCounter() { Destroyed.fetch_add(1, std::memory_order_relaxed); }
 
     int NativeCounter::Add(int Delta)
     {
@@ -36,13 +36,13 @@ namespace TsFixture
     }
 
     NativeTask::NativeTask(int Start) : Seed(Start) {}
-    NativeTask::~NativeTask() { ++Destroyed; }
+    NativeTask::~NativeTask() { Destroyed.fetch_add(1, std::memory_order_relaxed); }
     int NativeTask::Compute(int Input) { return Seed + Input * 2; }
     int NativeTask::Execute(int Input) { return Compute(Input) + 100; }
     std::string NativeTask::Describe() const { return "native"; }
     int CallTask(NativeTask& Task, int Input) { return Task.Compute(Input); }
     int UseTask(NativeTask& Task, const NativeOptions& Input) { return Task.Compute(Input.Count); }
-    int TaskDestroyedCount() { return NativeTask::Destroyed; }
+    int TaskDestroyedCount() { return NativeTask::Destroyed.load(std::memory_order_relaxed); }
 
     NativeMixedTask::NativeMixedTask(double Start) : Seed(static_cast<int>(Start)) {}
     NativeMixedTask::NativeMixedTask(int Start) : Seed(Start) {}
@@ -193,6 +193,6 @@ namespace TsFixture
 
     int DestroyedCount()
     {
-        return NativeCounter::Destroyed;
+        return NativeCounter::Destroyed.load(std::memory_order_relaxed);
     }
 }
