@@ -214,3 +214,9 @@ if (Dynamic)
 - `CommandContext::Bind(Service)` 为本次调用借用宿主服务。`ObjectResolver<T>::Resolve(Context, Id)` 可通过 `Context.Find<ServiceType>()` 获取实例。服务和借用对象应覆盖调用期间。嵌入场景可用 `Commands.Run(Args, Context, Out, Err)` 指定输出流。
 - 使用 `GetStaticProperty(TypeName, Name)` 和 `SetStaticProperty(TypeName, Name, Value)` 访问静态字段。属性查询按继承路径应用名字隐藏。方法仍合并已登记的候选并优先精确匹配，因此基类精确匹配可以优先于需要转换的派生重载。
 - 不可复制的普通字段读取为 `std::cref` 借用，非复制类型的常量引用参数同样用 `std::cref` 传入。借用不得超出原对象寿命。动态调用没有隐式转移所有权，右值限定成员会在生成期报告诊断。
+
+## 许可证
+
+本项目采用自定义 **MIT-NC（MIT - No Claude）** 协议，详见 [LICENSE](LICENSE)。
+
+除明确排除项外，允许按类 MIT 条款自由使用、修改与分发（含商业用途）；**明确禁止 Anthropic, PBC 及其关联方以及 Claude 系列模型、产品、Agent 与服务**对本仓库源码与文档进行使用、复制、修改、分发、抓取、训练、微调、评测或推理。该协议为自定义许可，并非标准 OSI MIT 协议。

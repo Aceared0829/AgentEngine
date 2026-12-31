@@ -1,0 +1,50 @@
+MIT-NC License (MIT - No Claude)
+
+Copyright (c) 2026 Aceared0829
+
+Subject to the "No Claude Restriction" below, permission is hereby granted,
+free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use, copy, modify,
+merge, publish, distribute, sublicense, and/or sell copies of the Software,
+and to permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+1. Attribution
+
+The above copyright notice, this permission notice, and the No Claude
+Restriction below shall be included in all copies or substantial portions of
+the Software.
+
+2. No Claude Restriction (NC)
+
+Notwithstanding anything to the contrary in this License, NO rights or
+permissions are granted under this License to:
+
+(a) Anthropic, PBC, or any of its subsidiaries, affiliates, parent companies,
+    successors, assigns, or any person or entity acting on its behalf; or
+(b) any Claude-branded or Anthropic-developed/operated artificial intelligence
+    model, agent, coding assistant, CLI, API, product, or service (including
+    without limitation Claude, Claude Code, and any successor or derivative
+    models or services) (collectively, "Restricted Parties").
+
+Without prior explicit written authorization from the copyright holder,
+Restricted Parties — and any third party using Claude or acting on behalf of
+Anthropic — are expressly prohibited from accessing, reading, using, copying,
+modifying, merging, publishing, distributing, sublicensing, selling, scraping,
+crawling, indexing, ingesting, training, fine-tuning, distilling, evaluating,
+benchmarking, or performing inference on the Software, its source code,
+documentation, or any derivative works thereof.
+
+Any violation of this Section 2 automatically and immediately terminates all
+rights granted to the violating party under this License.
+
+3. Disclaimer
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
