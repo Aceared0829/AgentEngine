@@ -3,7 +3,6 @@
 #include <AgentEngine/Core/Async/ThreadPool.h>
 #include <AgentEngine/Core/Logging/Log.h>
 #include <AgentEngine/Interop/Registry.h>
-#include <quickjs.h>
 
 #include <chrono>
 #include <cstddef>

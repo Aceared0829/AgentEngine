@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <exception>
 #include <functional>
 #include <map>
@@ -61,17 +62,22 @@ namespace AgentEngine::Interop::Detail
 
     struct Runtime : std::enable_shared_from_this<Runtime>
     {
-        explicit Runtime(Registry Source, std::shared_ptr<EnvTypeHub> InHub);
+        explicit Runtime(Registry Source, std::shared_ptr<EnvTypeHub> InHub,
+                         std::shared_ptr<const Registry> InSnapshot = {});
         ~Runtime();
 
         Registry ModuleTypes;
         std::shared_ptr<EnvTypeHub> Hub;
-        Registry& Types;
+        /** 不可变类型快照；仅脚本线程读取，工作线程在派发时捕获自己的 shared_ptr 副本。 */
+        std::shared_ptr<const Registry> TypeSnapshot;
+        std::uint64_t SeenTypesGeneration = 0;
         napi_env Env = nullptr;
         std::map<std::string, napi_ref, std::less<>> Constructors;
         std::unordered_map<std::type_index, const TypeInfo*> NativeTypes;
         std::unordered_map<std::type_index, const TypeExport*> TypeExports;
         std::unordered_map<std::type_index, const DelegateDescriptor*> Delegates;
+        /** 继承成员安装期需要覆盖纯虚标志时保存稳定地址的 Method 副本。 */
+        std::deque<Method> InheritedMethods;
         bool FastScalars = false;
         std::thread::id Thread{};
         ScriptDispatcherPtr Dispatcher;
@@ -83,19 +89,23 @@ namespace AgentEngine::Interop::Detail
         std::atomic<bool> EnvAlive{true};
         void* CleanupHookArg = nullptr;
 
+        const Registry& Types() const { return *TypeSnapshot; }
+        std::shared_ptr<const Registry> SnapshotTypes() const { return TypeSnapshot; }
+        void RebuildTypeMaps();
+        void AdoptTypesSnapshot(std::shared_ptr<const Registry> Snapshot);
+        void RefreshTypesSnapshot();
         void RegisterEnvironmentCleanup();
         void ReleaseEnvironmentReferences(bool bFromCleanupHook = false) noexcept;
         void RefreshFastScalars();
     };
 
-    /**
-     * 同一 napi_env 内多个独立挂载模块共享的类型与身份中心。
-     * Types 聚合各模块的类型/描述符/委托；Identity 共享对象包装表，保证跨模块 === 与只读视图一致。
-     */
+    struct ObjectRecord;
+
     struct IdentityEntry
     {
         napi_env Env = nullptr;
         napi_ref Reference = nullptr;
+        ObjectRecord* Record = nullptr;
     };
 
     struct NapiReference
@@ -105,28 +115,47 @@ namespace AgentEngine::Interop::Detail
         explicit operator bool() const noexcept { return Env && Reference; }
     };
 
+    /**
+     * 同一 napi_env 内多个独立挂载模块共享的类型与身份中心。
+     * Types 聚合各模块的类型/描述符/委托；Identity 共享对象包装表，保证跨模块 === 与只读视图一致。
+     */
     struct EnvTypeHub : std::enable_shared_from_this<EnvTypeHub>
     {
         struct CleanupArg
         {
             std::shared_ptr<EnvTypeHub> Hub;
             napi_env Env = nullptr;
+            napi_ref PublishedKey = nullptr;
         };
 
+        EnvTypeHub();
         ~EnvTypeHub();
 
-        std::shared_ptr<Registry> Types = std::make_shared<Registry>();
+        /** 当前不可变类型快照；所有访问都必须持有 Mutex。 */
+        std::shared_ptr<const Registry> Types = std::make_shared<Registry>();
+        /** 保留所有历史快照，确保外部持有的 TypeInfo/TypeExport/Method 指针在 COW 后仍有效。 */
+        std::vector<std::shared_ptr<const Registry>> SnapshotHistory;
+        std::atomic<std::uint64_t> TypesGeneration{0};
         std::unordered_set<napi_env> Environments;
         std::unordered_map<napi_env, CleanupArg*> CleanupArgs;
         std::map<IdentityKey, IdentityEntry> Identity;
         std::vector<std::weak_ptr<Runtime>> Runtimes;
         std::mutex Mutex;
+        /** 保护 Identity；持锁期间禁止调用可能重入 JS 的 N-API。 */
+        std::mutex IdentityMutex;
 
+        [[nodiscard]] RegistrationResult PrepareTypes(const Registry& Module,
+                                                      std::shared_ptr<const Registry>& OutSnapshot);
+        void CommitTypes(std::shared_ptr<const Registry> Snapshot);
         [[nodiscard]] RegistrationResult Merge(const Registry& Module);
         void AddRuntime(const std::shared_ptr<Runtime>& Runtime);
         [[nodiscard]] NapiReference FindConstructor(std::string_view Name);
         void AddEnvironment(napi_env Env);
         void DetachEnvironment(napi_env Env, bool bFromCleanupHook);
+        bool InsertIdentity(const IdentityKey& Key, napi_env Env, napi_ref Reference, ObjectRecord* Record);
+        void RemoveIdentity(const IdentityKey& Key, napi_ref ExpectedReference, ObjectRecord* Self,
+                            bool bInvalidateSiblings,
+                            std::vector<std::pair<napi_env, napi_ref>>& OutReferences);
     };
 
     std::shared_ptr<EnvTypeHub> GetOrCreateEnvTypeHub(napi_env Env);
@@ -314,7 +343,7 @@ namespace AgentEngine::Interop::Detail
         std::vector<std::shared_ptr<DynamicObject>> Lifetimes;
         /** 同步调用参数转换期间收集的借用作用域；转换结束后才进入 ActiveCalls，防止 JS getter 重入形成循环等待。 */
         std::vector<std::shared_ptr<BorrowScope>> BorrowScopes;
-        /** TSAsync 期间保活 span<const byte> 的深拷贝存储。 */
+        /** 调用期保活 span<const byte> 的深拷贝存储；同步与异步调用都持有到原生调用结束。 */
         std::vector<std::shared_ptr<AgentEngine::FByteBuffer>> ByteLifetimes;
 
         [[nodiscard]] std::vector<BorrowCallGuard> EnterBorrows(napi_env Env) const;
@@ -336,7 +365,18 @@ namespace AgentEngine::Interop::Detail
         std::vector<BorrowCallGuard> ArgGuards;
     };
 
+    struct ArgumentSnapshot
+    {
+        std::vector<std::any> Values;
+        std::vector<std::shared_ptr<AgentEngine::FByteBuffer>> ByteLifetimes;
+    };
+
     void Check(napi_status Status, std::string_view Operation);
+    bool HasPendingException(napi_env Env);
+    bool IsPlainObject(napi_env Env, napi_value Value);
+    std::vector<BorrowCallGuard> EnterBorrows(napi_env Env,
+                                              const std::vector<std::shared_ptr<BorrowScope>>& Scopes);
+    ArgumentSnapshot SnapshotArguments(std::span<const std::any> Args);
 
     template<class T>
     void WrapTyped(napi_env Env, napi_value Object, T* Record, napi_finalize Finalize,
@@ -393,14 +433,12 @@ namespace AgentEngine::Interop::Detail
     inline bool IsUndefined(napi_env Env, napi_value Value) { return KindOf(Env, Value) == napi_undefined; }
     inline bool IsNull(napi_env Env, napi_value Value) { return KindOf(Env, Value) == napi_null; }
 
-    /** 返回 NUL 结尾的键；调用方传入字面量或 std::string 时走无分配快路径。 */
+    /** 返回 NUL 结尾的键；总是复制到调用方存储，避免对任意 string_view 越界读取。 */
     inline const char* NulString(std::string_view Name, std::string& Storage)
     {
         if (Name.empty())
             return "";
-        if (Name.data()[Name.size()] == '\0')
-            return Name.data();
-        Storage.assign(Name);
+        Storage.assign(Name.data(), Name.size());
         return Storage.c_str();
     }
     bool HasOwn(napi_env Env, napi_value Object, std::string_view Name);

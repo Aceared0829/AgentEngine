@@ -171,7 +171,7 @@ console.log(task.Name, task.GetStatus(), imported);
 | `std::optional<T>` | `T \| undefined` | `std::nullopt` 映射为 `undefined` |
 | `std::variant<Ts...>` | `T1 \| T2 \| ...` | `std::monostate` 映射为 `undefined`；见 variant 一节 |
 | `AgentEngine::FByteBuffer`、`std::vector<std::byte>` | `Uint8Array` | 按值复制；与 `std::vector<std::uint8_t>` 的 `number[]` 语义分离 |
-| `std::span<const std::byte>`（输入参数） | `Uint8Array` | 同步零拷贝视图，`TSAsync` 深拷贝保活，虚回派拷贝为 Uint8Array |
+| `std::span<const std::byte>`（输入参数） | `Uint8Array` | 调用期深拷贝保活，detached `ArrayBuffer` 拒绝；虚回派拷贝为 Uint8Array |
 | `std::unique_ptr<T>`（返回值） | `T \| null` | 所有权转给 TS；空指针映射为 `null`，仅自由函数/静态成员支持 |
 
 不在表中的类型在生成期报告不支持。参数支持按值、`const&` 以及类对象的指针和引用；可写标量引用和右值引用暂不支持，在生成期诊断。返回标量、字符串和枚举的引用时按值复制；自由函数返回类指针或引用时得到借用包装，成员方法返回类引用在阶段一报告不支持，以避免现有反射结果存储复制对象。`const T*` / `const T&` 得到只读包装，只允许读取属性和调用常量方法。数值输入按目标类型检查范围，非有限值在输入边界拒绝；返回值按原生数值原样输出。
@@ -202,10 +202,10 @@ export type AssetKind = (typeof AssetKind)[keyof typeof AssetKind];
 
 `AgentEngine::FByteBuffer` 与 `std::vector<std::byte>` 映射为 TS `Uint8Array`，`std::span<const std::byte>` 仅作为输入参数映射为 `Uint8Array`。`std::vector<std::uint8_t>` 保持 `number[]`，避免破坏既有数值序列绑定。后端无关 `ValueDescriptor` 新增 `ValueKind::Bytes`，Node 与 QuickJS 双后端统一走 N-API `TypedArray`。
 
-- 同步 `std::span<const std::byte>` 参数直接查看 JS Uint8Array 的底层指针，调用期间不复制；调用结束后视图失效。
-- `TSAsync` 的 span 参数在 JS 线程深拷贝到 `FByteBuffer`，由 `ConvertedArguments` 保活至异步工作完成，避免 JS 修改或 GC 造成悬空。
+- 同步与 `TSAsync` 的 `std::span<const std::byte>` 参数都在参数转换期深拷贝到 `FByteBuffer`，由 `ConvertedArguments` 保活至原生调用结束，避免后续参数 getter、重入回派或 GC 使原 ArrayBuffer 失效。
+- 跨线程委托/代理快照会深拷贝顶层 span，不允许裸 `std::span` 逃逸到工作线程或 `Post` 队列。
 - 虚回派/委托回派把 C++ span 拷贝成新的 JS Uint8Array，脚本可安全持有或修改；C++ 原缓冲区不受影响。
-- 拥有型 `FByteBuffer`/`std::vector<std::byte>` 参数和返回值按值复制；非 `Uint8Array` 输入在边界抛 `INVALID_VALUE`。
+- 拥有型 `FByteBuffer`/`std::vector<std::byte>` 参数和返回值按值复制；非 `Uint8Array` 输入或 detached `ArrayBuffer` 在边界抛 `INVALID_VALUE`（Node 与 QuickJS 一致）。
 
 ### std::variant 联合类型
 
@@ -216,10 +216,11 @@ export type AssetKind = (typeof AssetKind)[keyof typeof AssetKind];
 - `AHT3017`：variant alternatives 在 JS 运行时类别上重叠（多个 `number`、多个 `bigint`、`string` 与枚举、多个结构体/类对象、多个数组/Map/Set/Uint8Array/函数、多个 `undefined` 等）。
 - `AHT3018`：不支持的 alternative（`void`、span 视图、`std::expected`、`std::unique_ptr`、委托等）。
 - 合法的 `number`/`string`/`bigint`/`boolean`/`null`/`undefined` 等类别可并存；class handle 与数值等可区分类别可并存。
+- 探测候选时只吞掉 `INVALID_VALUE`；`DISPOSED_OBJECT` 与待决 JS 异常直接传播，不会带着未清理异常继续尝试下一候选。空结构体只匹配普通对象，不接受空数组、`Map`、`Set` 或 `Uint8Array(0)`。
 
 ### AGENT_INTERFACE 抽象契约
 
-`AGENT_INTERFACE(TSExport[, TSName="..."])` 作为严格纯虚抽象契约基类：静态校验禁止非静态数据成员、要求可访问虚析构、要求所有非静态方法为纯虚，并拒绝直接 `new`。导出纯虚方法自动具备 `TSOverride` 语义；TS 声明生成 `export abstract class`，构造统一为 protected，派生类通过 `extends` 实现。接口显式导出的 protected 构造会原样保留；只有没有任何显式构造时才合成受保护默认构造，代理也只调用实际存在的构造。
+`AGENT_INTERFACE(TSExport[, TSName="..."])` 作为严格纯虚抽象契约基类：静态校验禁止非静态数据成员、要求可访问虚析构（允许从接口基类继承隐式虚析构）、要求所有非静态方法为纯虚，并拒绝直接 `new`；基类含数据成员或非纯虚方法、或纯虚方法未导出时同样拒绝。导出纯虚方法自动具备 `TSOverride` 语义；TS 声明生成 `export abstract class`，构造统一为 protected，派生类通过 `extends` 实现。接口显式导出的 protected 构造会原样保留；只有 C++ 侧没有任何显式构造且存在可用默认构造时才合成受保护默认构造，代理也只调用实际存在的构造。
 
 接口复用现有 `TSSubclassable`/`ProxyState`/`ActiveGuard`/`BorrowScope` 生命周期防护：TS 派生对象关联原生代理，C++ 虚调用回派到 JS 实现；未实现纯虚方法在构造前拒绝；回派期间 dispose 被拒绝，释放后访问抛 `DISPOSED_OBJECT`。没有显式构造的接口生成受保护默认构造供 `super()` 使用，但原生工厂保持不可构造。
 
@@ -233,7 +234,7 @@ export type AssetKind = (typeof AssetKind)[keyof typeof AssetKind];
 
 TS 创建的实例可以作为指针或引用参数传回 C++，与 C++ 实例交互；调用期间 C++ 借用该实例。C++ 若要在调用结束后继续持有，需由宿主保证 JS 包装不被回收；v1 不提供额外的引用计数接口。
 
-同一原生对象在同一注册表内按地址、类型和访问视图保持一个 JS 包装，因此同视图的 `===` 反映对象身份。可变与只读视图使用不同包装，避免常量引用绕过只读约束；包装释放后移除对应条目。`dispose()` 可重复调用，释放后访问属性或方法会抛错。
+同一原生对象在同一注册表内按地址、类型和访问视图保持一个 JS 包装，因此同视图的 `===` 反映对象身份。可变与只读视图使用不同包装，避免常量引用绕过只读约束；包装释放后移除对应条目。`dispose()` 可重复调用，释放后访问属性或方法会抛错；拥有型对象释放时会同时失效同一地址的只读视图与基类视图，避免留下悬空包装。
 
 通过跨线程 `TSThreadSafe` 回派传入的类指针/引用参数使用独立的临时借用包装（不写入共享身份表），绑定 `BorrowScope` 有效期。该临时包装仅在本次回派有效，超时或回派结束后自动失效（后续访问抛 `DISPOSED_OBJECT`）；为防止悬空访问，临时借用包装禁止作为 `TSAsync` 接收者或参数（含容器、`optional` 与结构体字段），违反时抛 `INVALID_VALUE`。模块运行时的构造器、身份表与委托回调引用跟随 JS 环境清理钩子（`napi_add_env_cleanup_hook`）释放，导出对象 `exports` 被 GC 回收不会提前失效仍存活的函数或实例；原生包装在 `napi_unwrap` 与读取内部头前均先通过 `napi_type_tag` 校验归属。共享的 `EnvTypeHub` 以符号键保存带类型标签的 N-API external 句柄，不向脚本暴露 C++ 地址；读取前校验类型标签，最后参与环境释放时清除句柄。
 
@@ -304,18 +305,18 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 ## 异步与跨线程（D2）
 
 - `AGENT_FUNCTION(TSExport, TSAsync)` 生成 `Promise<T>`；`void` 为 `Promise<void>`，`std::expected<T, std::string>` 为 `Promise<T>`。调用时 JS 线程同步完成参数转换/对象保活，C++ 在 `napi_async_work` 工作线程执行，完成时回 JS 线程 resolve；`std::expected` 失败或 C++ 异常 reject 为带 `code` 的 `AgentError`。`TSAsync` 支持自由函数、实例方法和静态方法，不能与 `TSOverride` 组合。
-- `ScriptDispatcher` 位于 `Runtime/Interop`：`IsScriptThread`、`Post(MoveOnlyTask)`、`InvokeSync(Task)`；N-API 用 `napi_threadsafe_function` 实现，TSFN unref 不阻止 Node 退出，关闭阶段 drain/cancel 未执行任务，并在 `CallDispatcher` 收到空 `env` 时安全跳过已释放状态。`InvokeSync` 在 JS 线程内联，跨线程对排队与已开始执行均保持 5 秒超时保护；超时后 `ProxyState` 的活动计数仍由 JS 线程闭包持有至回调实际退出（`dispose()` 持续拒绝），临时借用包装通过 `BorrowScope` 失效（后续访问抛 `DISPOSED_OBJECT`）。
+- `ScriptDispatcher` 位于 `Runtime/Interop`：`IsScriptThread`、`Post(MoveOnlyTask)`、`InvokeSync(Task)`；N-API 用 `napi_threadsafe_function` 实现，TSFN unref 不阻止 Node 退出，关闭阶段 drain/cancel 未执行任务，并在 `CallDispatcher` 收到空 `env` 时安全跳过已释放状态。QuickJS shim 以 `std::shared_ptr` 管理 TSFN/`EnvEventLoop` 生命周期，外部线程调用与 `ShutdownEnv` 并发时不会 UAF；清理钩子逐个取出执行，异步完成只对已排队且未交付的工作触发一次。`InvokeSync` 在 JS 线程内联，跨线程对排队与已开始执行均保持 5 秒超时保护；超时后 `ProxyState` 的活动计数仍由 JS 线程闭包持有至回调实际退出（`dispose()` 持续拒绝），临时借用包装通过 `BorrowScope` 失效（后续访问抛 `DISPOSED_OBJECT`）。
 - 多播委托从非 JS 线程 `Broadcast` 时按值快照参数并 `Post`；生成期拒绝类句柄/裸指针参数。单播委托与 `TSOverride` 默认拒绝非 JS 线程，显式 `AGENT_DELEGATE(TSExport, TSThreadSafe)` / `AGENT_FUNCTION(TSExport, TSThreadSafe)` 启用 `InvokeSync`。`TSEvent` 可标记在委托别名或属性上，均禁止脚本外部 `broadcast` 与 `clear`。
 - 跨线程多播的 JS 异常在 JS 线程清理 pending exception，并通过全局 `SetDelegateErrorHandler`/默认 stderr 上报；实例级错误处理器仍用于 JS 线程内的同步广播。`InvokeSync` 的死锁契约：调用线程阻塞等待 JS 线程；JS 线程不得同时同步等待调用方线程，否则超时返回错误。
 
 ## 跨模块反射与类型引用（Stage 8）
 
-每个反射目标生成确定性的 `<Module>.reflection-meta.json`，列出导出的枚举/结构体/类/接口/委托、原生名、TS 路径、只读视图路径与委托函数字面量类型。下游通过 `AgentHeaderTool --import-meta <Path>` 与 `--ts-import <Module>=<Specifier>` 识别上游类型/委托为外部引用：扫描器使用上游 TS 路径与函数字面量联合类型，不重复生成上游定义，`.d.ts`/`.d.mts` 顶部按确定顺序生成 `import type { ... } from "..."`，并收集委托函数字面量中引用的其他上游命名空间。`CMake/Reflection.cmake` 的 `agent_enable_reflection(... DEPENDS <UpstreamTarget>...)` 自动传递上游 metadata 与依赖，并在未提供 `TS_IMPORT_MAP` 时计算相对上游 `.mjs` 的导入路径；可用 `TS_EXPORT_DIR` 指定最终导出目录，上游 `agent_add_typescript_module(... EXPORT_DIR ...)` 会登记导出 `.mjs` 供下游计算。
+每个反射目标生成确定性的 `<Module>.reflection-meta.json`，列出导出的枚举/结构体/类/接口/委托、原生名、TS 路径、只读视图路径与委托函数字面量类型。下游通过 `AgentHeaderTool --import-meta <Path>` 与 `--ts-import <Module>=<Specifier>` 识别上游类型/委托为外部引用：扫描器使用上游 TS 路径与函数字面量联合类型，不重复生成上游定义，`.d.ts`/`.d.mts` 顶部按确定顺序生成模块命名空间别名导入（`import type * as <Module> from "..."`），并收集委托函数字面量中引用的其他上游命名空间；同根命名空间或双上游同名命名空间通过别名区分，不会触发 TS2440/TS2300。委托的 `functionLiteralTsType` 使用模块限定全路径，下游不会因命名空间剥离报 TS2304。`CMake/Reflection.cmake` 的 `agent_enable_reflection(... DEPENDS <UpstreamTarget>...)` 自动传递上游 metadata 与依赖（含 `C -> B -> A` 的传递元数据），并在未提供 `TS_IMPORT_MAP` 时计算相对上游 `.mjs` 的导入路径；可用 `TS_EXPORT_DIR` 指定最终导出目录，上游 `agent_add_typescript_module(... EXPORT_DIR ...)` 会登记导出 `.mjs` 供下游计算。
 
 运行时支持两种装配模式：
 
 - **统一 Registry 聚合**：按依赖顺序对同一个 `Registry` 调用多个 `Register<Module>TS`，再统一 `Export`；类型解析、值描述符、委托描述符与对象身份表共享。
-- **同环境多模块独立挂载**：同一 JS 环境（Node 同一环境中的多个 `.node` 扩展，或 QuickJS 同一 `Host` 的多个 `MountModule`）由 N-API 内部层通过带类型标签的 external 句柄共享 `EnvTypeHub`，合并各模块类型/描述符/委托并共享对象身份表；`WrapObject` 使用创建包装的 env 读取弱引用，构造器与只读视图跨模块保持一致。每个参与的 env 注册 cleanup hook，最后一个 env 释放时清理共享引用和句柄。
+- **同环境多模块独立挂载**：同一 JS 环境（Node 同一环境中的多个 `.node` 扩展，或 QuickJS 同一 `Host` 的多个 `MountModule`）由 N-API 内部层通过带类型标签的 external 句柄共享 `EnvTypeHub`，合并各模块类型/描述符/委托并共享对象身份表；合并按模块隔离导出名，允许不同模块导出同名 TS 类型，反射-only 类型与导出类型的合并顺序不影响结果，合并失败不会污染 Hub。Hub 类型使用不可变快照（COW 替换并保留历史快照），`TSAsync` 工作线程持有派发时的快照；身份表由独立互斥保护，`WrapObject` 使用创建包装的 env 读取弱引用，构造器与只读视图跨模块保持一致。每个参与的 env 注册 cleanup hook，清理时不调用 JS 函数。
 
 `Source/Tests/CrossModule/` 以上游 `AgentCoreModule`（导出 `FByteBuffer`/`FCancellationSource` 封装、接口、枚举、结构体、委托）和下游 `AgentAppModule`（通过 `DEPENDS` 引用上游函数/方法/`TSAsync`/容器/`variant`/`AGENT_INTERFACE`/继承）验证两种装配模式、`===` 身份、只读视图、原生派生类/接口、下游容器与 NodeNext 声明编译。
 
@@ -342,8 +343,8 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 
 7. **Stage 6：QuickJS-NG 生产化（已实现）。** `Shim` 事件循环按 `napi_env` 隔离，异步工作由 `Core::FThreadPool` 执行；`HostOptions` 支持线程池/日志/资源上限注入；模块加载器支持原生模块、内存 VFS 与沙箱搜索根并拒绝路径穿越；注入 `console` 与单调时钟定时器；支持 `NextTimerDelay()`、`Reset()` 热重载、`LastError()` 完整异常栈以及多 Host 隔离/并发测试。
 
-8. **Stage 7：数据类型与语言能力（已实现）。** 新增 `Uint8Array` 二进制缓冲区（`FByteBuffer`/`std::vector<std::byte>`/`std::span<const std::byte>`）、`std::variant` 联合类型与运行时类别重叠诊断、`AGENT_INTERFACE` 纯虚抽象契约，以及按入口头/编译器参数/依赖内容哈希/工具指纹/`__has_include` 探测点的单头增量扫描缓存（`--cache-dir`），失败结果不缓存。
+8. **Stage 7：数据类型与语言能力（已实现）。** 新增 `Uint8Array` 二进制缓冲区（`FByteBuffer`/`std::vector<std::byte>`/`std::span<const std::byte>`）、`std::variant` 联合类型与运行时类别重叠诊断、`AGENT_INTERFACE` 纯虚抽象契约，以及按入口头/编译器参数/依赖内容哈希/工具指纹/Overlay 指纹/`__has_include` 探测点的 v3 单头增量扫描缓存（`--cache-dir`），失败结果不缓存，`--body` 旧 `.generated.h` 不参与依赖哈希。
 
-9. **Stage 8：跨模块反射与 TS 类型引用（已实现）。** 生成 `<Module>.reflection-meta.json`，支持 `--import-meta`/`--ts-import` 外部引用与自动 `import type`；CMake `DEPENDS`/`TS_IMPORT_MAP` 串联上游元数据与路径；N-API `EnvTypeHub` 支持统一 `Registry` 聚合与同环境多模块独立挂载，共享类型解析、对象身份与只读视图；Core/App 跨模块双后端与 NodeNext 验收通过。
+9. **Stage 8：跨模块反射与 TS 类型引用（已实现）。** 生成 `<Module>.reflection-meta.json`，支持 `--import-meta`/`--ts-import` 外部引用与模块命名空间别名导入；CMake `DEPENDS`/`TS_IMPORT_MAP` 串联上游元数据与路径（含传递依赖）；N-API `EnvTypeHub` 支持统一 `Registry` 聚合与同环境多模块独立挂载，使用不可变类型快照，共享类型解析、对象身份与只读视图，释放拥有型对象时失效同地址兄弟视图；Core/App 跨模块双后端与 NodeNext 验收通过。
 
 暂缓：Node 特有 API 与浏览器/WASM 宿主。

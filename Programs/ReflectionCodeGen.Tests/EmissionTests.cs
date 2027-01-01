@@ -18,7 +18,7 @@ namespace ReflectionCodeGen.Tests
 
         private static FSTSType HostType() => new("Test::Host", "Host", "Host", "Class", false, "", "Test.h:1",
             ImmutableArray<FSTSProperty>.Empty, ImmutableArray<FSTSMethod>.Empty, ImmutableArray<FSTSConstructor>.Empty,
-            ImmutableArray<FSTSStaticValue>.Empty, ImmutableArray<(string Name, string Value)>.Empty);
+            ImmutableArray<FSTSStaticValue>.Empty, ImmutableArray<FEnumValue>.Empty);
 
         private static FSTSFunction SumFunction() => new("Test::Sum", "Sum", "Sum", "int (int)", IntType,
             ImmutableArray.Create(new FSTSParameter("Value", IntType, false)), 0, ImmutableArray<string>.Empty,
@@ -31,9 +31,9 @@ namespace ReflectionCodeGen.Tests
         public void BodyEmitterEmitsFriendAndSuperAlias()
         {
             var Type = new FReflectedType("Test::Derived", "Class", 7, ImmutableArray.Create("Test::Base"),
-                ImmutableArray<(string Name, string Type, bool bReadOnly, string Description)>.Empty,
+                ImmutableArray<FReflectedProperty>.Empty,
                 ImmutableArray<FMethod>.Empty, ImmutableArray<FConstructor>.Empty,
-                ImmutableArray<(string Name, string Value)>.Empty, "Test.h:1");
+                ImmutableArray<FEnumValue>.Empty, "Test.h:1");
 
             string Text = CppBodyEmitter.Emit("AGENT_FILE_TEST", [Type]);
 
@@ -46,9 +46,9 @@ namespace ReflectionCodeGen.Tests
         public void ReflectionEmitterEmitsTypeAndCliRegistrationWithoutNodeHeaders()
         {
             var Type = new FReflectedType("Test::Host", "Class", 0, ImmutableArray<string>.Empty,
-                ImmutableArray<(string Name, string Type, bool bReadOnly, string Description)>.Empty,
+                ImmutableArray<FReflectedProperty>.Empty,
                 ImmutableArray<FMethod>.Empty, ImmutableArray<FConstructor>.Empty,
-                ImmutableArray<(string Name, string Value)>.Empty, "Test.h:1");
+                ImmutableArray<FEnumValue>.Empty, "Test.h:1");
 
             string? Text = CppReflectionEmitter.Emit("Probe", ["Test.h"], [Command()], [Type]);
 
@@ -196,7 +196,7 @@ namespace ReflectionCodeGen.Tests
                 "Test.h:3", ImmutableArray<string>.Empty, true);
             var Contract = new FSTSType("Test::Contract", "Contract", "Contract", "Class", true, "", "Test.h:3",
                 ImmutableArray<FSTSProperty>.Empty, ImmutableArray.Create(Run), ImmutableArray.Create(Constructor),
-                ImmutableArray<FSTSStaticValue>.Empty, ImmutableArray<(string Name, string Value)>.Empty)
+                ImmutableArray<FSTSStaticValue>.Empty, ImmutableArray<FEnumValue>.Empty)
             {
                 IsInterface = true,
                 HasVirtualDestructor = true,
@@ -238,6 +238,87 @@ namespace ReflectionCodeGen.Tests
             StringAssert.Contains(Declaration.Declaration, "export class DelegateHandle");
             StringAssert.Contains(Declaration.Declaration, "export class MulticastDelegate");
             StringAssert.Contains(Bootstrap, "export const DelegateHandle = native.DelegateHandle;");
+        }
+
+        [TestMethod]
+        public void ExternalEventOnlyPropertyWrapsEventDelegateAndImportsModuleAlias()
+        {
+            var Delegate = new FSType(FTSTypeKind.Delegate, "AgentEngine::TMulticastDelegate<void(int)>",
+                "AgentEngine::TMulticastDelegate<void(int)>", "UpMod.Test.FOnNotify", false, false, false, 0,
+                "Test::FOnNotify", External: true, ImportSpecifier: "./Up.mjs", ExternalModule: "UpMod",
+                ExternalImports: [new FExternalImport("UpMod", "./Up.mjs")], Multicast: true,
+                DelegateFunctionType: "(arg0: number) => void");
+            var Property = new FSTSProperty("OnNotify", "OnNotify", "Host.OnNotify", "Test::Host::OnNotify",
+                Delegate, true, false, "", "Test.h:3")
+            {
+                EventOnly = true
+            };
+            var Host = HostType() with { Properties = ImmutableArray.Create(Property) };
+            var Module = new FSTypeScriptModule(ImmutableArray.Create(Host), ImmutableArray<FSTSFunction>.Empty,
+                ImmutableArray<FSTSStaticValue>.Empty);
+            var Resolved = TypeScriptModuleResolver.Resolve(Module);
+
+            var Declaration = TsDeclarationEmitter.Emit(Resolved, []);
+
+            StringAssert.Contains(Declaration.Declaration,
+                "import type * as UpMod from \"./Up.mjs\";");
+            StringAssert.Contains(Declaration.Declaration,
+                "readonly OnNotify: EventDelegate<(arg0: number) => void>;");
+
+            var Diagnostics = new DiagnosticBag();
+            TypeScriptValidator.Validate(Resolved, Diagnostics);
+            Assert.IsFalse(Diagnostics.Items.Any(Item => Item.Code == DiagnosticCodes.InvalidTypeScriptOption));
+        }
+
+        [TestMethod]
+        public void ReadOnlyDerivedInterfaceExtendsReadOnlyBase()
+        {
+            var Base = new FSTSType("Test::Base", "Base", "Test.Base", "Class", false, "", "Test.h:1",
+                ImmutableArray<FSTSProperty>.Empty, ImmutableArray<FSTSMethod>.Empty,
+                ImmutableArray<FSTSConstructor>.Empty, ImmutableArray<FSTSStaticValue>.Empty,
+                ImmutableArray<FEnumValue>.Empty);
+            var Derived = new FSTSType("Test::Derived", "Derived", "Test.Derived", "Class", false, "", "Test.h:2",
+                ImmutableArray<FSTSProperty>.Empty, ImmutableArray<FSTSMethod>.Empty,
+                ImmutableArray<FSTSConstructor>.Empty, ImmutableArray<FSTSStaticValue>.Empty,
+                ImmutableArray<FEnumValue>.Empty)
+            {
+                BaseNativeName = "Test::Base",
+            };
+            var Module = new FSTypeScriptModule(ImmutableArray.Create(Base, Derived),
+                ImmutableArray<FSTSFunction>.Empty, ImmutableArray<FSTSStaticValue>.Empty);
+            var Resolved = TypeScriptModuleResolver.Resolve(Module);
+
+            var Declaration = TsDeclarationEmitter.Emit(Resolved, []);
+
+            StringAssert.Contains(Declaration.Declaration, "export class Derived extends Base {");
+            StringAssert.Contains(Declaration.Declaration,
+                "export interface ReadOnlyDerived extends ReadOnlyBase {");
+        }
+
+        [TestMethod]
+        public void ExternalBaseReadOnlyInterfaceUsesModuleQualifiedBase()
+        {
+            var Derived = new FSTSType("Down::Derived", "Derived", "Down.Derived", "Class", false, "", "Down.h:1",
+                ImmutableArray<FSTSProperty>.Empty, ImmutableArray<FSTSMethod>.Empty,
+                ImmutableArray<FSTSConstructor>.Empty, ImmutableArray<FSTSStaticValue>.Empty,
+                ImmutableArray<FEnumValue>.Empty)
+            {
+                BaseNativeName = "Up::Base",
+                BaseTSType = "UpMod.Up.Base",
+                BaseImportSpecifier = "./Up.mjs",
+                BaseExternalModule = "UpMod",
+            };
+            var Module = new FSTypeScriptModule(ImmutableArray.Create(Derived),
+                ImmutableArray<FSTSFunction>.Empty, ImmutableArray<FSTSStaticValue>.Empty);
+            var Resolved = TypeScriptModuleResolver.Resolve(Module);
+
+            var Declaration = TsDeclarationEmitter.Emit(Resolved, []);
+
+            StringAssert.Contains(Declaration.Declaration,
+                "import type * as UpMod from \"./Up.mjs\";");
+            StringAssert.Contains(Declaration.Declaration, "export class Derived extends UpMod.Up.Base {");
+            StringAssert.Contains(Declaration.Declaration,
+                "export interface ReadOnlyDerived extends UpMod.Up.ReadOnlyBase {");
         }
     }
 }

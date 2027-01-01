@@ -25,16 +25,19 @@ namespace AgentEngine::Interop::Detail
         if (Header->Magic != WrapperHeader::MagicValue || Header->Kind != ObjectRecord::KindTag)
             return;
         auto* Record = static_cast<ObjectRecord*>(Header);
-        if (Record->IdentityReference && Record->Owner && Record->Owner->Hub)
+        const bool bOwnsObject = Record->Owned != nullptr;
+        if (Record->Owner && Record->Owner->Hub)
         {
-            auto& Identity = Record->Owner->Hub->Identity;
-            auto It = Identity.find(Record->Key);
-            if (It != Identity.end() && It->second.Reference == Record->IdentityReference)
+            std::vector<std::pair<napi_env, napi_ref>> References;
+            Record->Owner->Hub->RemoveIdentity(Record->Key, Record->IdentityReference, Record,
+                                               bOwnsObject, References);
+            const bool bCanDelete = Record->Owner->EnvAlive.load(std::memory_order_acquire) &&
+                                    std::this_thread::get_id() == Record->Owner->Thread;
+            if (bCanDelete)
             {
-                if (Record->Owner->EnvAlive.load(std::memory_order_acquire) &&
-                    std::this_thread::get_id() == Record->Owner->Thread)
-                    napi_delete_reference(It->second.Env, It->second.Reference);
-                Identity.erase(It);
+                for (const auto& [Env, Reference] : References)
+                    if (Env && Reference)
+                        napi_delete_reference(Env, Reference);
             }
         }
         // 先释放代理持有对象，再释放共享的 ProxyState，确保弱引用/上下文在最后销毁。
@@ -53,21 +56,38 @@ namespace AgentEngine::Interop::Detail
         Stored.Lifetime.reset();
         auto Owned = Native.Owned;
         auto Borrow = Owned ? std::shared_ptr<BorrowScope>{} : GetCurrentBorrowScope();
-        if (!Borrow)
+        const IdentityKey Key{Native.Pointer, Native.Type, Native.ReadOnly};
+        if (!Borrow && Runtime.Hub)
         {
-            const IdentityKey Key{Native.Pointer, Native.Type, Native.ReadOnly};
-            if (auto It = Runtime.Hub->Identity.find(Key); It != Runtime.Hub->Identity.end())
+            napi_env EntryEnv = nullptr;
+            napi_ref EntryReference = nullptr;
+            ObjectRecord* EntryRecord = nullptr;
+            {
+                std::lock_guard Lock(Runtime.Hub->IdentityMutex);
+                if (auto It = Runtime.Hub->Identity.find(Key); It != Runtime.Hub->Identity.end())
+                {
+                    EntryEnv = It->second.Env;
+                    EntryReference = It->second.Reference;
+                    EntryRecord = It->second.Record;
+                }
+            }
+            if (EntryEnv && EntryReference)
             {
                 napi_value Existing = nullptr;
-                Check(napi_get_reference_value(It->second.Env, It->second.Reference, &Existing),
-                      "napi_get_reference_value");
+                napi_status Status = napi_get_reference_value(EntryEnv, EntryReference, &Existing);
                 ObjectRecord* ExistingRecord = nullptr;
                 bool bUsable = false;
-                if (!IsNull(Env, Existing) && !IsUndefined(Env, Existing) &&
-                    KindOf(Env, Existing) == napi_object &&
-                    (ExistingRecord = UnwrapTyped<ObjectRecord>(Env, Existing)) != nullptr &&
-                    !ExistingRecord->Disposed)
-                    bUsable = true;
+                if (Status == napi_ok && Existing)
+                {
+                    napi_valuetype ExistingKind = napi_undefined;
+                    if (napi_typeof(Env, Existing, &ExistingKind) == napi_ok &&
+                        ExistingKind == napi_object)
+                    {
+                        ExistingRecord = UnwrapTyped<ObjectRecord>(Env, Existing);
+                        if (ExistingRecord && !ExistingRecord->Disposed && ExistingRecord->Native.Pointer)
+                            bUsable = true;
+                    }
+                }
                 if (bUsable)
                 {
                     if (Native.Owned)
@@ -83,13 +103,26 @@ namespace AgentEngine::Interop::Detail
                     }
                     return Existing;
                 }
-                if (ExistingRecord)
-                    ExistingRecord->IdentityReference = nullptr;
-                napi_delete_reference(It->second.Env, It->second.Reference);
-                Runtime.Hub->Identity.erase(It);
+                std::vector<std::pair<napi_env, napi_ref>> References;
+                {
+                    std::lock_guard Lock(Runtime.Hub->IdentityMutex);
+                    auto It = Runtime.Hub->Identity.find(Key);
+                    if (It != Runtime.Hub->Identity.end() &&
+                        (It->second.Reference == EntryReference ||
+                         (EntryRecord && It->second.Record == EntryRecord)))
+                    {
+                        if (It->second.Record)
+                            It->second.Record->IdentityReference = nullptr;
+                        if (It->second.Reference)
+                            References.emplace_back(It->second.Env, It->second.Reference);
+                        Runtime.Hub->Identity.erase(It);
+                    }
+                }
+                for (const auto& [RefEnv, Reference] : References)
+                    if (RefEnv && Reference)
+                        napi_delete_reference(RefEnv, Reference);
             }
         }
-        const IdentityKey Key{Native.Pointer, Native.Type, Native.ReadOnly};
         napi_value Object;
         Check(napi_create_object(Env, &Object), "napi_create_object");
         auto* Record = new ObjectRecord(Runtime.shared_from_this(), Stored, std::move(Owned), Key);
@@ -97,9 +130,13 @@ namespace AgentEngine::Interop::Detail
         WrapTyped(Env, Object, Record, FinalizeObject, "napi_wrap");
         if (!Record->Borrow)
         {
-            Check(napi_create_reference(Env, Object, 0, &Record->IdentityReference),
-                  "napi_create_reference");
-            Runtime.Hub->Identity.emplace(Key, IdentityEntry{Env, Record->IdentityReference});
+            napi_ref Reference = nullptr;
+            Check(napi_create_reference(Env, Object, 0, &Reference), "napi_create_reference");
+            if (!Runtime.Hub || !Runtime.Hub->InsertIdentity(Key, Env, Reference, Record))
+            {
+                Record->IdentityReference = nullptr;
+                napi_delete_reference(Env, Reference);
+            }
         }
 
         NapiReference ConstructorReference;
@@ -113,7 +150,7 @@ namespace AgentEngine::Interop::Detail
             napi_value Function = nullptr;
             Check(napi_get_reference_value(ConstructorReference.Env, ConstructorReference.Reference, &Function),
                   "napi_get_reference_value constructor");
-            if (!IsNull(Env, Function) && !IsUndefined(Env, Function))
+            if (Function && !IsNull(Env, Function) && !IsUndefined(Env, Function))
                 Prototype = GetProperty(Env, Function, "prototype");
         }
         if (!IsUndefined(Env, Prototype))
@@ -181,6 +218,7 @@ namespace AgentEngine::Interop::Detail
             auto Runtime = Data.Owner;
             if (!Data.TypeEntry)
                 throw std::runtime_error("Missing constructor type description");
+            Runtime->RefreshTypesSnapshot();
             const auto& Export = *Data.TypeEntry;
             const auto* Native = Data.NativeType ? Data.NativeType : RequireType(*Runtime, Export.NativeType);
             NapiReference ConstructorReference;
@@ -195,7 +233,8 @@ namespace AgentEngine::Interop::Detail
             Check(napi_get_reference_value(ConstructorReference.Env, ConstructorReference.Reference, &Expected),
                   "napi_get_reference_value new target");
             bool bSame = false;
-            Check(napi_strict_equals(Env, Target, Expected, &bSame), "napi_strict_equals new target");
+            if (Expected)
+                Check(napi_strict_equals(Env, Target, Expected, &bSame), "napi_strict_equals new target");
             const bool bScriptProxy = !bSame;
             if (bScriptProxy && !Export.Subclassable)
                 throw Error("INVALID_VALUE",
@@ -264,6 +303,8 @@ namespace AgentEngine::Interop::Detail
                 {
                     if (ConversionError.Code != "INVALID_VALUE")
                         throw;
+                    if (HasPendingException(Env))
+                        throw JsErrorPending{};
                     LastError = ConversionError.what();
                 }
             }
@@ -304,7 +345,8 @@ namespace AgentEngine::Interop::Detail
                                     "TypeScript subclass of '" + Export.Name +
                                         "' does not implement pure virtual method '" + Method.Name + "'");
                 }
-                CreationResult Created = Export.CreateProxy(Runtime->Types, Selected.Args.View(),
+                auto BorrowGuards = Selected.Args.EnterBorrows(Env);
+                CreationResult Created = Export.CreateProxy(Runtime->Types(), Selected.Args.View(),
                                                             Selected.Info->Signature, State);
                 if (!Created)
                     throw Error("CONSTRUCTION_FAILED", ReflectionMessage(Created.error()));
@@ -319,20 +361,26 @@ namespace AgentEngine::Interop::Detail
                 Record->ScriptProxy = true;
                 Record->Proxy = State;
                 WrapTyped(Env, This, Record, FinalizeObject, "napi_wrap constructed proxy");
-                Check(napi_create_reference(Env, This, 0, &Record->IdentityReference),
+                napi_ref Reference = nullptr;
+                Check(napi_create_reference(Env, This, 0, &Reference),
                       "napi_create_reference constructed proxy");
-                Runtime->Hub->Identity.emplace(Record->Key, IdentityEntry{Env, Record->IdentityReference});
+                if (!Runtime->Hub || !Runtime->Hub->InsertIdentity(Record->Key, Env, Reference, Record))
+                {
+                    Record->IdentityReference = nullptr;
+                    napi_delete_reference(Env, Reference);
+                }
                 return This;
             }
             if (!bPublic)
                 throw Error("INVALID_VALUE",
                             "Constructor of '" + Export.Name +
                                 "' is protected or not accessible from TypeScript");
+            auto BorrowGuards = Selected.Args.EnterBorrows(Env);
             CreationResult Created = std::unexpected(ReflectionError::NotConstructible);
             if (Export.CreateObject)
-                Created = Export.CreateObject(Runtime->Types, Selected.Args.View(), Selected.Info->Signature);
+                Created = Export.CreateObject(Runtime->Types(), Selected.Args.View(), Selected.Info->Signature);
             else
-                Created = Runtime->Types.Types().Create(Native->Name, Selected.Args.View(),
+                Created = Runtime->Types().Types().Create(Native->Name, Selected.Args.View(),
                                                        Selected.Info->Signature);
             if (!Created)
                 throw Error("CONSTRUCTION_FAILED", ReflectionMessage(Created.error()));
@@ -346,9 +394,14 @@ namespace AgentEngine::Interop::Detail
             auto* Record = new ObjectRecord(Runtime->shared_from_this(), Stored, std::move(Owned),
                                             IdentityKey{Stored.Pointer, Stored.Type, Stored.ReadOnly});
             WrapTyped(Env, This, Record, FinalizeObject, "napi_wrap constructed");
-            Check(napi_create_reference(Env, This, 0, &Record->IdentityReference),
+            napi_ref Reference = nullptr;
+            Check(napi_create_reference(Env, This, 0, &Reference),
                   "napi_create_reference constructed");
-            Runtime->Hub->Identity.emplace(Record->Key, IdentityEntry{Env, Record->IdentityReference});
+            if (!Runtime->Hub || !Runtime->Hub->InsertIdentity(Record->Key, Env, Reference, Record))
+            {
+                Record->IdentityReference = nullptr;
+                napi_delete_reference(Env, Reference);
+            }
             return This;
         });
     }
@@ -371,21 +424,20 @@ namespace AgentEngine::Interop::Detail
             if (Record->ScriptProxy && Record->Proxy && Record->Proxy->ActiveDepth() > 0)
                 throw Error("INVALID_VALUE",
                             "Cannot dispose a TypeScript subclass object during an override call");
-            if (Record->IdentityReference && Record->Owner && Record->Owner->Hub)
+            const bool bOwnsObject = Record->Owned != nullptr;
+            if (Record->Owner && Record->Owner->Hub)
             {
-                auto& Identity = Record->Owner->Hub->Identity;
-                auto It = Identity.find(Record->Key);
-                if (It != Identity.end() && It->second.Reference == Record->IdentityReference)
-                {
-                    napi_delete_reference(It->second.Env, It->second.Reference);
-                    Identity.erase(It);
-                }
-                Record->IdentityReference = nullptr;
+                std::vector<std::pair<napi_env, napi_ref>> References;
+                Record->Owner->Hub->RemoveIdentity(Record->Key, Record->IdentityReference, Record,
+                                                   bOwnsObject, References);
+                for (const auto& [RefEnv, Reference] : References)
+                    if (RefEnv && Reference)
+                        napi_delete_reference(RefEnv, Reference);
             }
+            Record->Disposed = true;
+            Record->Native.Pointer = nullptr;
             Record->Owned.reset();
             Record->Proxy.reset();
-            Record->Native.Pointer = nullptr;
-            Record->Disposed = true;
             return Undefined(Env);
         });
     }

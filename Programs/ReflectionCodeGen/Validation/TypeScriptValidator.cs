@@ -189,8 +189,20 @@ namespace AgentEngine.ReflectionCodeGen
             }
 
             var ValidatedVariants = new HashSet<string>(StringComparer.Ordinal);
-            void CheckType(FSType Type, string Origin)
+            void CheckType(FSType Type, string Origin, bool bVariantAlternative = false)
             {
+                if (Type.Kind == FTSTypeKind.Monostate && !bVariantAlternative)
+                {
+                    Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptType,
+                        SourceLocation.FromOrigin(Origin),
+                        "std::monostate is only supported as a std::variant alternative");
+                }
+                if (Type.ByteView && HasFixedSpanExtent(Type.NativeType))
+                {
+                    Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptType,
+                        SourceLocation.FromOrigin(Origin),
+                        $"fixed-extent std::span<const std::byte, N> is not supported: '{Type.NativeType}'");
+                }
                 if (!Type.External && Type.Kind is (FTSTypeKind.Class or FTSTypeKind.Struct or FTSTypeKind.Enum))
                 {
                     if (Type.NativeName == null || !Registered.ContainsKey(Type.NativeName))
@@ -216,7 +228,7 @@ namespace AgentEngine.ReflectionCodeGen
                 }
                 if (Type.Alternatives != null)
                     foreach (var Alternative in Type.Alternatives)
-                        CheckType(Alternative, Origin);
+                        CheckType(Alternative, Origin, true);
             }
 
             foreach (var Type in Module.Types)
@@ -241,6 +253,12 @@ namespace AgentEngine.ReflectionCodeGen
             }
             foreach (var Value in Module.StaticValues)
                 CheckType(Value.Type, Value.Origin);
+            foreach (var Delegate in Module.Delegates)
+            {
+                CheckType(Delegate.ReturnType, Delegate.Origin);
+                foreach (var Parameter in Delegate.Parameters)
+                    CheckType(Parameter.Type, Delegate.Origin);
+            }
 
             // 标量导出不能与命名空间/类静态成员共用同一路径。
             foreach (var Left in Exports)
@@ -260,6 +278,74 @@ namespace AgentEngine.ReflectionCodeGen
             }
 
             ValidateDeclarations(Module, RegisteredDelegates, Diagnostics);
+        }
+
+        private static bool HasFixedSpanExtent(string NativeType)
+        {
+            int Open = NativeType.IndexOf('<');
+            if (Open < 0)
+                return false;
+            int Depth = 0;
+            for (int Index = Open; Index < NativeType.Length; ++Index)
+            {
+                char Character = NativeType[Index];
+                if (Character == '<')
+                    ++Depth;
+                else if (Character == '>')
+                {
+                    if (--Depth == 0)
+                        break;
+                }
+                else if (Character == ',' && Depth == 1)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool IsMulticastDelegate(FSType Type,
+            IReadOnlyDictionary<string, FDelegateModel> RegisteredDelegates)
+        {
+            if (Type.Multicast)
+                return true;
+            if (Type.NativeType.Contains("TMulticastDelegate<", StringComparison.Ordinal) ||
+                Type.ValueType.Contains("TMulticastDelegate<", StringComparison.Ordinal))
+                return true;
+            if (!Type.External && Type.NativeName != null &&
+                RegisteredDelegates.TryGetValue(Type.NativeName, out var Delegate))
+                return Delegate.Multicast;
+            return false;
+        }
+
+        private static bool InheritsVirtualDestructor(FSTSType Type, FSTypeScriptModule Module)
+        {
+            var Visited = new HashSet<string>(StringComparer.Ordinal) { Type.NativeName };
+            string? Base = Type.BaseNativeName;
+            while (!string.IsNullOrEmpty(Base) && Visited.Add(Base))
+            {
+                var Candidate = Module.Types.FirstOrDefault(Item => Item.NativeName == Base);
+                if (Candidate == null)
+                    break;
+                if (Candidate.HasVirtualDestructor)
+                    return true;
+                Base = Candidate.BaseNativeName;
+            }
+            return false;
+        }
+
+        private static bool InheritsDataMembers(FSTSType Type, FSTypeScriptModule Module)
+        {
+            var Visited = new HashSet<string>(StringComparer.Ordinal) { Type.NativeName };
+            string? Base = Type.BaseNativeName;
+            while (!string.IsNullOrEmpty(Base) && Visited.Add(Base))
+            {
+                var Candidate = Module.Types.FirstOrDefault(Item => Item.NativeName == Base);
+                if (Candidate == null)
+                    break;
+                if (Candidate.Properties.Any(Property => !Property.Static))
+                    return true;
+                Base = Candidate.BaseNativeName;
+            }
+            return false;
         }
 
         private static bool ContainsClassHandle(FSType Type, FSTypeScriptModule Module, HashSet<string> Seen)
@@ -418,7 +504,8 @@ namespace AgentEngine.ReflectionCodeGen
                             SourceLocation.FromOrigin(Type.Origin),
                             $"AGENT_INTERFACE '{Type.NativeName}' cannot be final");
                     }
-                    if (Type.HasDeletedDestructor || Type.HasPrivateDestructor || !Type.HasVirtualDestructor)
+                    if (Type.HasDeletedDestructor || Type.HasPrivateDestructor ||
+                        !(Type.HasVirtualDestructor || InheritsVirtualDestructor(Type, Module)))
                     {
                         Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptInterface,
                             SourceLocation.FromOrigin(Type.Origin),
@@ -430,9 +517,16 @@ namespace AgentEngine.ReflectionCodeGen
                             SourceLocation.FromOrigin(Type.Origin),
                             $"AGENT_INTERFACE '{Type.NativeName}' cannot expose non-static data members");
                     }
+                    if (InheritsDataMembers(Type, Module))
+                    {
+                        Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptInterface,
+                            SourceLocation.FromOrigin(Type.Origin),
+                            $"AGENT_INTERFACE '{Type.NativeName}' cannot inherit data members from a base type");
+                    }
                     foreach (var Constructor in Type.Constructors)
                     {
-                        if (!Constructor.Protected)
+                        // Protected 会被接口/抽象类强制置位；公开构造必须检查原始访问级别。
+                        if (Constructor.Access == AccessKind.Public)
                         {
                             Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptInterface,
                                 SourceLocation.FromOrigin(Constructor.Origin),
@@ -640,6 +734,27 @@ namespace AgentEngine.ReflectionCodeGen
                     }
                 }
 
+                foreach (var Pending in Type.PureVirtuals)
+                {
+                    var Matching = Type.Methods.Where(Method =>
+                        FSTSSignatureKey.MethodKey(Method) == Pending.Key).ToArray();
+                    if (Matching.Any(Method => Method.Override) ||
+                        Matching.Any(Method => Method.IsPureVirtual))
+                        continue;
+                    if (Type.IsInterface)
+                    {
+                        Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptInterface,
+                            SourceLocation.FromOrigin(Type.Origin),
+                            $"AGENT_INTERFACE '{Type.NativeName}' pure virtual method '{Pending.Name}' must be exported with AGENT_FUNCTION(TSExport)");
+                    }
+                    else if (Type.Subclassable)
+                    {
+                        Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptInheritance,
+                            SourceLocation.FromOrigin(Type.Origin),
+                            $"TSSubclassable class '{Type.NativeName}' pure virtual method '{Pending.Name}' must be marked AGENT_FUNCTION(TSExport, TSOverride)");
+                    }
+                }
+
                 foreach (var Constructor in Type.Constructors)
                 {
                     string Origin = Constructor.Origin;
@@ -752,9 +867,7 @@ namespace AgentEngine.ReflectionCodeGen
                                 SourceLocation.FromOrigin(Origin),
                                 $"TSEvent requires a TMulticastDelegate property on {Property.NativePath}");
                         }
-                        else if (Property.Type.NativeName != null &&
-                                 RegisteredDelegates.TryGetValue(Property.Type.NativeName, out var EventDelegate) &&
-                                 !EventDelegate.Multicast)
+                        else if (!IsMulticastDelegate(Property.Type, RegisteredDelegates))
                         {
                             Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptOption,
                                 SourceLocation.FromOrigin(Origin),
@@ -841,9 +954,7 @@ namespace AgentEngine.ReflectionCodeGen
                             SourceLocation.FromOrigin(Value.Origin),
                             $"TSEvent requires a TMulticastDelegate property on {Value.NativePath}");
                     }
-                    else if (Value.Type.NativeName != null &&
-                             RegisteredDelegates.TryGetValue(Value.Type.NativeName, out var EventDelegate) &&
-                             !EventDelegate.Multicast)
+                    else if (!IsMulticastDelegate(Value.Type, RegisteredDelegates))
                     {
                         Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptOption,
                             SourceLocation.FromOrigin(Value.Origin),

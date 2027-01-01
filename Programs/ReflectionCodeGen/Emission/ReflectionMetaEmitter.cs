@@ -19,16 +19,18 @@ namespace AgentEngine.ReflectionCodeGen
             return (Prefix.Length == 0 ? "" : Prefix + ".") + "ReadOnly" + Type.Name;
         }
 
-        private static string FunctionLiteralType(FDelegateModel Delegate)
+        private static string FunctionLiteralType(string Module, FDelegateModel Delegate)
         {
             string Parameters = string.Join(", ", Delegate.Parameters.Select(Parameter =>
                 $"{Parameter.Name}: {Parameter.Type.TSType}"));
-            return $"{Delegate.TSPath} | (({Parameters}) => {Delegate.ReturnType.TSType})";
+            // 下游以模块命名空间别名导入本模块；自引用和跨模块类型都必须带模块限定。
+            return $"{Module}.{Delegate.TSPath} | (({Parameters}) => {Delegate.ReturnType.TSType})";
         }
 
         public static string Emit(string Module, FSTypeScriptModule Data)
         {
-            var Types = Data.Types
+            var Resolved = TypeScriptModuleResolver.ResolveForMetadata(Data, Module);
+            var Types = Resolved.Types
                 .OrderBy(Type => Type.NativeName, StringComparer.Ordinal)
                 .Select(Type => new FExternalMetadata.MetaType(
                     Type.NativeName,
@@ -37,14 +39,14 @@ namespace AgentEngine.ReflectionCodeGen
                     Type.IsInterface ? "Interface" : Type.Kind,
                     ReadOnlyPath(Type)))
                 .ToArray();
-            var Delegates = Data.Delegates
+            var Delegates = Resolved.Delegates
                 .OrderBy(Delegate => Delegate.NativeName, StringComparer.Ordinal)
                 .Select(Delegate => new FExternalMetadata.MetaDelegate(
                     Delegate.NativeName,
                     Delegate.NativeType,
                     Delegate.Name,
                     Delegate.TSPath,
-                    FunctionLiteralType(Delegate)))
+                    FunctionLiteralType(Module, Delegate)))
                 .ToArray();
             var Document = new FExternalMetadata.MetaDocument(1, Module, Types, Delegates);
             return JsonSerializer.Serialize(Document, FExternalMetadata.JsonOptions) + "\n";

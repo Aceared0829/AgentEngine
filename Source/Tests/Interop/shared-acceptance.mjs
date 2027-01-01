@@ -336,6 +336,44 @@ test('Uint8Array byte buffers and async lifetime', async (api) => {
     const pending = api.SumBytesAsync(asyncBytes, 50);
     asyncBytes.fill(0);
     equal(await pending, 10);
+
+    const detached = new Uint8Array([1, 2, 3]);
+    detached.buffer.transfer();
+    throws(() => api.SumBytes(detached), error => error.code === 'INVALID_VALUE',
+        'detached Uint8Array must be rejected');
+    throws(() => api.EchoBytes(detached), error => error.code === 'INVALID_VALUE',
+        'detached Uint8Array must be rejected for byte buffers too');
+
+    const spanBytes = new Uint8Array([1, 2, 3]);
+    const optionsWithTransfer = {
+        Mode: 'Fast',
+        Counter: null,
+        get Count() {
+            spanBytes.buffer.transfer();
+            return 1;
+        },
+    };
+    equal(api.SumBytesThenOptions(spanBytes, optionsWithTransfer), 7,
+        'span arguments must stay alive while later arguments run JS getters');
+});
+
+test('empty structs reject non-plain objects and variant probing propagates JS exceptions', (api) => {
+    equal(api.EmptyStructId({}), 1);
+    throws(() => api.EmptyStructId([]), error => error.code === 'INVALID_VALUE');
+    throws(() => api.EmptyStructId(new Map()), error => error.code === 'INVALID_VALUE');
+    throws(() => api.EmptyStructId(new Set()), error => error.code === 'INVALID_VALUE');
+    throws(() => api.EmptyStructId(new Uint8Array(0)), error => error.code === 'INVALID_VALUE');
+    equal(api.OptionsOrNumber(5), 5);
+    throws(() => api.OptionsOrNumber({
+        get Count() {
+            throw new Error('variant getter boom');
+        },
+        Mode: 'Fast',
+        Counter: null,
+    }), error => /variant getter boom/.test(String(error.message || error)));
+    const disposed = new api.Counter(1);
+    disposed.dispose();
+    throws(() => api.CounterOrNumber(disposed), error => error.code === 'DISPOSED_OBJECT');
 });
 
 test('std::variant unions, nested containers and class handles', (api) => {

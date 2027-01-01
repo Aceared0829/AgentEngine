@@ -99,6 +99,13 @@ namespace AgentCore
         AgentEngine::FByteBuffer Data;
     };
 
+    AGENT_STRUCT(TSExport, TSName = "Config")
+    struct CoreConfig
+    {
+        AGENT_PROPERTY(TSExport, TSReadWrite)
+        int Value{};
+    };
+
     AGENT_DELEGATE(TSExport)
     using FCoreCallback = AgentEngine::TDelegate<int(int)>;
 
@@ -123,6 +130,9 @@ namespace AgentCore
 
     AGENT_FUNCTION(TSExport)
     CoreOptions EchoCoreOptions(CoreOptions Input);
+
+    AGENT_FUNCTION(TSExport)
+    CoreConfig EchoCoreConfig(CoreConfig Input);
 
     AGENT_FUNCTION(TSExport)
     CoreMode NextCoreMode(CoreMode Mode);

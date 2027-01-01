@@ -196,7 +196,6 @@ namespace AgentEngine.ReflectionCodeGen
 
             if (Macro == "AGENT_INTERFACE")
             {
-                bool bVirtualDestructor = false;
                 foreach (var Member in Members)
                 {
                     if (Member.Kind == CXCursor_FieldDecl &&
@@ -214,13 +213,23 @@ namespace AgentEngine.ReflectionCodeGen
                             $"AGENT_INTERFACE '{Name}' method '{GetSpelling(Member.Spelling)}' must be pure virtual",
                             DiagnosticCodes.InvalidTypeScriptInterface);
                     }
-                    if (Member.Kind == CXCursor_Destructor && clang.CXXMethod_isVirtual(Member) != 0)
-                        bVirtualDestructor = true;
                 }
-                if (!bVirtualDestructor)
+                foreach (var BaseSpecifier in Members.Where(Member => Member.Kind == CXCursor_CXXBaseSpecifier))
+                {
+                    var Base = clang.getTypeDeclaration(clang.getCursorType(BaseSpecifier));
+                    if (Base.Kind is CXCursor_ClassDecl or CXCursor_StructDecl &&
+                        HasForbiddenInterfaceBaseMembers(Base, new HashSet<CXCursor>()))
+                    {
+                        return ErrorReflection<FReflectedType>(Diagnostics, Origin,
+                            $"AGENT_INTERFACE '{Name}' cannot inherit data members or non-pure methods from base '{GetSpelling(Base.Spelling)}'",
+                            DiagnosticCodes.InvalidTypeScriptInterface);
+                    }
+                }
+                // 接口继承接口时析构函数由基类隐式保持虚语义，不必在派生接口重复声明。
+                if (!HasVirtualDestructor(NativeType))
                 {
                     return ErrorReflection<FReflectedType>(Diagnostics, Origin,
-                        $"AGENT_INTERFACE '{Name}' requires a virtual destructor",
+                        $"AGENT_INTERFACE '{Name}' requires an accessible virtual destructor",
                         DiagnosticCodes.InvalidTypeScriptInterface);
                 }
             }
@@ -230,10 +239,10 @@ namespace AgentEngine.ReflectionCodeGen
                 .Select(Member => GetSpelling(clang.getCanonicalType(clang.getCursorType(Member)).Spelling))
                 .ToArray();
 
-            var Fields = new List<(string, string, bool, string)>();
+            var Fields = new List<FReflectedProperty>();
             var Methods = new List<FMethod>();
             var Constructors = new List<FConstructor>();
-            var Values = new List<(string, string)>();
+            var Values = new List<FEnumValue>();
             uint BodyLine = 0;
             if (Kind == "Enum")
             {
@@ -244,7 +253,7 @@ namespace AgentEngine.ReflectionCodeGen
                 {
                     string Value = bIsUnsigned ? clang.getEnumConstantDeclUnsignedValue(Item).ToString()
                                             : clang.getEnumConstantDeclValue(Item).ToString();
-                    Values.Add((GetSpelling(Item.Spelling), Value));
+                    Values.Add(new FEnumValue(GetSpelling(Item.Spelling), Value));
                 }
             }
             uint Begin = GetOffset(NativeType.Extent.Start), End = GetOffset(NativeType.Extent.End);
@@ -296,7 +305,8 @@ namespace AgentEngine.ReflectionCodeGen
                         SourceLocation.FromOrigin(MemberOrigin));
                     if (TSOptions == null)
                         continue;
-                    Fields.Add((GetSpelling(Target.Spelling), GetSpelling(clang.getCursorType(Target).Spelling), bReadOnly, Description));
+                    Fields.Add(new FReflectedProperty(GetSpelling(Target.Spelling),
+                        GetSpelling(clang.getCursorType(Target).Spelling), bReadOnly, Description));
                 }
                 else if (Annotation == "AGENT_CONSTRUCTOR" && Target.Kind == CXCursor_Constructor)
                 {
@@ -353,14 +363,42 @@ namespace AgentEngine.ReflectionCodeGen
             {
                 return ErrorReflection<FReflectedType>(Diagnostics, Origin, $"derived type needs AGENT_GENERATED_BODY()");
             }
-            if (Macro == "AGENT_INTERFACE" && Constructors.Count == 0)
+            if (Macro == "AGENT_INTERFACE" && Constructors.Count == 0 &&
+                !Members.Any(Member => Member.Kind == CXCursor_Constructor) &&
+                HasUsableDefaultConstructor(NativeType))
             {
-                // 抽象接口没有可实例化构造；保留受保护默认签名供 TS 派生类代理选择。
+                // 仅当 C++ 侧没有显式构造时才合成受保护默认签名；显式未导出构造不能凭空补默认构造。
                 Constructors.Add(new FConstructor(Name.Split("::")[^1] + "()", [], 0, []));
             }
 
             return new(Name, Kind, BodyLine, [.. Bases], [.. Fields], [.. Methods], [.. Constructors], [.. Values], Origin,
                 Macro == "AGENT_INTERFACE");
+        }
+
+        private static unsafe bool HasForbiddenInterfaceBaseMembers(CXCursor Type, HashSet<CXCursor> Visited)
+        {
+            if (!Visited.Add(Type))
+                return false;
+            bool bForbidden = false;
+            Type.VisitChildren((Child, _, _) =>
+            {
+                if (Child.Kind == CXCursor_FieldDecl &&
+                    clang.Cursor_getStorageClass(Child) != CX_StorageClass.CX_SC_Static)
+                    bForbidden = true;
+                else if (Child.Kind == CXCursor_CXXMethod &&
+                    clang.CXXMethod_isStatic(Child) == 0 &&
+                    clang.CXXMethod_isPureVirtual(Child) == 0)
+                    bForbidden = true;
+                else if (Child.Kind == CXCursor_CXXBaseSpecifier)
+                {
+                    var Base = clang.getTypeDeclaration(clang.getCursorType(Child));
+                    if (Base.Kind is CXCursor_ClassDecl or CXCursor_StructDecl &&
+                        HasForbiddenInterfaceBaseMembers(Base, Visited))
+                        bForbidden = true;
+                }
+                return CXChildVisit_Continue;
+            }, default);
+            return bForbidden;
         }
     }
 }

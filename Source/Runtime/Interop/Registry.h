@@ -338,8 +338,10 @@ namespace AgentEngine::Interop
         [[nodiscard]] RegistrationResult AddDelegate(DelegateDescriptor Entry);
         /** 解析并缓存导出成员对应的原生描述；应在所有 AddType 完成后调用。 */
         void Resolve();
-        /** 将另一个模块的类型、值描述符与委托合并进当前注册表；已存在的相同类型幂等。 */
+        /** 将另一个模块的类型、值描述符与委托合并进当前注册表；失败时保持当前注册表不变。 */
         [[nodiscard]] RegistrationResult MergeFrom(const Registry& Other);
+        /** 在调用方持有的副本上原地合并模块类型；模块导出名按模块隔离，失败时副本可能部分修改。 */
+        [[nodiscard]] RegistrationResult MergeFromInPlace(const Registry& Other);
 
         /** 按完整 C++ 限定名查找原生反射类型。 */
         const AgentEngine::TypeInfo* Find(std::string_view NativeName) const;
@@ -363,6 +365,9 @@ namespace AgentEngine::Interop
         [[nodiscard]] RegistrationResult ReserveName(std::string_view Name, std::string_view Kind,
                                                        std::string_view OwnerType = {},
                                                        std::string_view RegisteringType = {});
+        [[nodiscard]] RegistrationResult AddTypeInternal(TypeExport Entry, bool bReserveExportName);
+        [[nodiscard]] RegistrationResult AddDelegateInternal(DelegateDescriptor Entry,
+                                                             bool bReserveExportName);
 
         AgentEngine::TypeRegistry Reflection;
         std::vector<Function> FunctionEntries;

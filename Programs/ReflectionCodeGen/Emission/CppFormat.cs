@@ -65,7 +65,7 @@ namespace AgentEngine.ReflectionCodeGen
             return $", [](auto Value) {{ {Cases}return \"null\"; }}";
         }
 
-        public static string FormatPairs(IEnumerable<(string Name, string Value)> Items) =>
+        public static string FormatPairs(IEnumerable<FEnumValue> Items) =>
             "{" + string.Join(", ", Items.Select(Item => $"{{{Literal(Item.Name)}, {Literal(Item.Value)}}}")) + "}";
     }
 }

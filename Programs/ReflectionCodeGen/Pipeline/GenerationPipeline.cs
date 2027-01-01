@@ -66,7 +66,8 @@ namespace AgentEngine.ReflectionCodeGen
         string? Output,
         string? TypeScriptDirectory,
         string? CacheDirectory = null,
-        string? CompilerFingerprint = null);
+        string? CompilerFingerprint = null,
+        string? OverlayFingerprint = null);
 
     internal sealed record HeaderTiming(int Index, string Header, TimeSpan Elapsed);
 
@@ -104,6 +105,7 @@ namespace AgentEngine.ReflectionCodeGen
             string? Body,
             string CompilerFingerprint,
             string ToolFingerprint,
+            string OverlayFingerprint,
             string HeaderHash,
             CacheDependency[] Dependencies,
             CacheDependency[] Probes,
@@ -116,12 +118,14 @@ namespace AgentEngine.ReflectionCodeGen
 
         private readonly string Directory;
         private readonly string CompilerFingerprint;
+        private readonly string OverlayFingerprint;
         private readonly string ToolFingerprint;
 
-        public HeaderScanCache(string CacheDirectory, string? CompilerFingerprint)
+        public HeaderScanCache(string CacheDirectory, string? CompilerFingerprint, string? OverlayFingerprint = null)
         {
             Directory = Path.GetFullPath(CacheDirectory);
             this.CompilerFingerprint = CompilerFingerprint ?? "";
+            this.OverlayFingerprint = OverlayFingerprint ?? "";
             ToolFingerprint = ComputeToolFingerprint();
             System.IO.Directory.CreateDirectory(Directory);
         }
@@ -143,8 +147,23 @@ namespace AgentEngine.ReflectionCodeGen
 
         private string CacheKey(string Header, string? Body)
         {
-            string Base = string.Join("\u001f", "v2", Header, Body ?? "", CompilerFingerprint, ToolFingerprint);
+            string Base = string.Join("\u001f", "v3", Header, Body ?? "", CompilerFingerprint,
+                ToolFingerprint, OverlayFingerprint);
             return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Base)));
+        }
+
+        private static bool IsSamePath(string FilePath, string? Target)
+        {
+            if (Target == null)
+                return false;
+            try
+            {
+                return string.Equals(Path.GetFullPath(FilePath), Target, StringComparison.Ordinal);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         private HeaderScanResult? TryLoad(string CachePath, string Header, string? Body)
@@ -155,8 +174,9 @@ namespace AgentEngine.ReflectionCodeGen
             {
                 CacheEntry? Entry = JsonSerializer.Deserialize<CacheEntry>(
                     File.ReadAllText(CachePath), SerializerOptions);
-                if (Entry == null || Entry.Version != 2 || Entry.Header != Header || Entry.Body != Body ||
-                    Entry.CompilerFingerprint != CompilerFingerprint || Entry.ToolFingerprint != ToolFingerprint)
+                if (Entry == null || Entry.Version != 3 || Entry.Header != Header || Entry.Body != Body ||
+                    Entry.CompilerFingerprint != CompilerFingerprint || Entry.ToolFingerprint != ToolFingerprint ||
+                    Entry.OverlayFingerprint != OverlayFingerprint)
                     return null;
                 string? HeaderHash = FileHash(Header);
                 if (HeaderHash == null || HeaderHash != Entry.HeaderHash)
@@ -190,14 +210,17 @@ namespace AgentEngine.ReflectionCodeGen
                 string? HeaderHash = FileHash(Header);
                 if (HeaderHash == null)
                     return;
+                // --body 目标由 Overlay 提供虚拟内容，磁盘上的旧 .generated.h 不应参与依赖哈希。
                 CacheDependency[] Dependencies = Result.Dependencies
+                    .Where(Path => !IsSamePath(Path, Body))
                     .Select(Path => new CacheDependency(Path, FileHash(Path) ?? ""))
                     .ToArray();
                 CacheDependency[] Probes = (Result.CacheProbes ?? [])
+                    .Where(Path => !IsSamePath(Path, Body))
                     .Select(Path => new CacheDependency(Path, FileHash(Path) ?? ""))
                     .ToArray();
-                CacheEntry Entry = new(2, Header, Body, CompilerFingerprint, ToolFingerprint, HeaderHash,
-                    Dependencies, Probes, Result);
+                CacheEntry Entry = new(3, Header, Body, CompilerFingerprint, ToolFingerprint, OverlayFingerprint,
+                    HeaderHash, Dependencies, Probes, Result);
                 string Text = JsonSerializer.Serialize(Entry, SerializerOptions);
                 string Temp = CachePath + ".tmp-" + Guid.NewGuid().ToString("N");
                 File.WriteAllText(Temp, Text);
@@ -266,7 +289,7 @@ namespace AgentEngine.ReflectionCodeGen
 
             var Cache = Request.CacheDirectory == null
                 ? null
-                : new HeaderScanCache(Request.CacheDirectory, Request.CompilerFingerprint);
+                : new HeaderScanCache(Request.CacheDirectory, Request.CompilerFingerprint, Request.OverlayFingerprint);
             var Scan = Stopwatch.StartNew();
             Parallel.For(0, Request.Headers.Count, new ParallelOptions
             {

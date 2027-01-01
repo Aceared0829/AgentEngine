@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Globalization;
@@ -89,12 +90,12 @@ namespace AgentEngine.HeaderTool
                             return Fail($"Duplicate body {FilePath}", DiagnosticCodes.DuplicateBodyHeader);
                         }
                         Headers.Add(new HeaderInput(Source, FilePath));
-                        Overlay.Add(CXUnsavedFile.Create(FilePath,
-                            "#pragma once\n#undef AGENT_GENERATED_BODY\n#define AGENT_GENERATED_BODY()\n"));
+                        Overlay.Add(FilePath,
+                            "#pragma once\n#undef AGENT_GENERATED_BODY\n#define AGENT_GENERATED_BODY()\n");
                         break;
                     case "--virtual-header":
-                        Overlay.Add(CXUnsavedFile.Create(Path.GetFullPath(Args[++Index]),
-                            "#pragma once\n#define AGENT_GENERATED_BODY()\n"));
+                        Overlay.Add(Path.GetFullPath(Args[++Index]),
+                            "#pragma once\n#define AGENT_GENERATED_BODY()\n");
                         break;
                     case "--":
                         Flags.AddRange(Args[(Index + 1)..]);
@@ -166,7 +167,7 @@ namespace AgentEngine.HeaderTool
             var Result = Pipeline.Run(new GenerationRequest(Module, Root, ExistingHeaders,
                 MissingDiagnostics.HasErrors ? null : Output,
                 MissingDiagnostics.HasErrors ? null : TypeScriptDirectory,
-                CacheDirectory, CompilerFingerprint));
+                CacheDirectory, CompilerFingerprint, Overlay.Fingerprint));
 
             var AllDiagnostics = new DiagnosticBag();
             AllDiagnostics.AddRange(MissingDiagnostics.Items);
@@ -182,7 +183,11 @@ namespace AgentEngine.HeaderTool
 
             if (Output == null)
             {
-                Console.WriteLine(JsonSerializer.Serialize(Result.Commands));
+                // scan-only stdout 使用专用 DTO 裁剪内部发射字段，模型本身不再依赖 [JsonIgnore]。
+                var Commands = Result.Commands.Select(Command => new CommandJson(
+                    Command.Category, Command.Name, Command.Function, Command.Description, Command.Parameters,
+                    Command.Origin, Command.bReturnsVoid, Command.Objects)).ToArray();
+                Console.WriteLine(JsonSerializer.Serialize(Commands));
                 PrintTiming(Result.Timing, TimeSpan.Zero, Timing);
                 return 0;
             }
@@ -213,9 +218,49 @@ namespace AgentEngine.HeaderTool
             Value.TotalMilliseconds.ToString("0.##", CultureInfo.InvariantCulture) + "ms";
     }
 
+    /// <summary>scan-only stdout 的 CLI 命令投影，不携带仅供发射使用的内部字段。</summary>
+    internal sealed record CommandJson(
+        string Category,
+        string Name,
+        string Function,
+        string Description,
+        ImmutableArray<string> Parameters,
+        string Origin,
+        bool ReturnsVoid,
+        ImmutableArray<string?> Objects);
+
     /// <summary>托管虚拟头文件的原生内存，提前返回诊断时也能释放。</summary>
     internal sealed class VirtualHeaders : List<CXUnsavedFile>, IDisposable
     {
+        private readonly List<(string Path, string Contents)> Entries = [];
+
+        public void Add(string Path, string Contents)
+        {
+            Entries.Add((Path, Contents));
+            Add(CXUnsavedFile.Create(Path, Contents));
+        }
+
+        /// <summary>虚拟头路径与内容指纹，用于让扫描缓存感知 Overlay 变化。</summary>
+        public string Fingerprint
+        {
+            get
+            {
+                if (Entries.Count == 0)
+                    return "";
+                using var Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                foreach (var (Path, Contents) in Entries
+                             .OrderBy(Entry => Entry.Path, StringComparer.Ordinal)
+                             .ThenBy(Entry => Entry.Contents, StringComparer.Ordinal))
+                {
+                    Hash.AppendData(Encoding.UTF8.GetBytes(Path));
+                    Hash.AppendData([0]);
+                    Hash.AppendData(Encoding.UTF8.GetBytes(Contents));
+                    Hash.AppendData([0]);
+                }
+                return Convert.ToHexString(Hash.GetHashAndReset());
+            }
+        }
+
         public void Dispose()
         {
             foreach (var IncludedFile in this)

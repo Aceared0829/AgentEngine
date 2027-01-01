@@ -132,7 +132,7 @@ namespace AgentEngine::Interop::Detail
                     return InvokeOnScriptThread(Args);
                 if (!Owner->Dispatcher)
                     throw Error("INTERNAL_ERROR", "Delegate has no script dispatcher");
-                std::vector<std::any> Snapshot(Args.begin(), Args.end());
+                ArgumentSnapshot Snapshot = SnapshotArguments(Args);
                 auto Self = shared_from_this();
                 if (Multicast)
                 {
@@ -140,7 +140,7 @@ namespace AgentEngine::Interop::Detail
                     {
                         try
                         {
-                            Self->InvokeOnScriptThread(Snapshot);
+                            Self->InvokeOnScriptThread(Snapshot.Values);
                         }
                         catch (const JsErrorPending&)
                         {
@@ -174,7 +174,7 @@ namespace AgentEngine::Interop::Detail
                 {
                     try
                     {
-                        return Self->InvokeOnScriptThread(Snapshot);
+                        return Self->InvokeOnScriptThread(Snapshot.Values);
                     }
                     catch (const JsErrorPending&)
                     {
@@ -214,6 +214,10 @@ namespace AgentEngine::Interop::Detail
                     for (std::size_t Index = 0; Index < Args.size(); ++Index)
                         Values[Index] = ToJS(Env, *Owner, Args[Index]);
                 }
+                catch (const JsErrorPending&)
+                {
+                    throw;
+                }
                 catch (...)
                 {
                     ClearPendingException(Env);
@@ -230,6 +234,10 @@ namespace AgentEngine::Interop::Detail
                 try
                 {
                     return ToNativeWithContext(Env, *Owner, Result, ReturnType, "delegate callback result");
+                }
+                catch (const JsErrorPending&)
+                {
+                    throw;
                 }
                 catch (...)
                 {
@@ -337,6 +345,7 @@ namespace AgentEngine::Interop::Detail
                                                   std::span<const std::type_index>(Record.Descriptor->ParameterTypes),
                                                   Args.Count, Args.Values,
                                                   std::span<const std::string>(Record.Descriptor->ParameterNames));
+                auto BorrowGuards = Converted.EnterBorrows(Env);
                 std::any Result = Record.Descriptor->Invoke(Record.State.get(), Converted.View());
                 return ToJS(Env, *Record.Owner, Result);
             });
@@ -357,6 +366,7 @@ namespace AgentEngine::Interop::Detail
                                                   std::span<const std::type_index>(Record.Descriptor->ParameterTypes),
                                                   Args.Count, Args.Values,
                                                   std::span<const std::string>(Record.Descriptor->ParameterNames));
+                auto BorrowGuards = Converted.EnterBorrows(Env);
                 std::any Result = Record.Descriptor->Invoke(Record.State.get(), Converted.View());
                 if (Record.Descriptor->ReturnType == typeid(void))
                 {
@@ -459,6 +469,7 @@ namespace AgentEngine::Interop::Detail
                                                   std::span<const std::type_index>(Record.Descriptor->ParameterTypes),
                                                   Args.Count, Args.Values,
                                                   std::span<const std::string>(Record.Descriptor->ParameterNames));
+                auto BorrowGuards = Converted.EnterBorrows(Env);
                 Record.Descriptor->Broadcast(Record.State.get(), Converted.View());
                 return Undefined(Env);
             });
@@ -517,7 +528,7 @@ namespace AgentEngine::Interop::Detail
     {
         if (!Native.State)
             throw Error("INTERNAL_ERROR", "Delegate has no state");
-        const DelegateDescriptor* Descriptor = Runtime.Types.FindDelegate(Native.Type);
+        const DelegateDescriptor* Descriptor = Runtime.Types().FindDelegate(Native.Type);
         if (!Descriptor)
             throw Error("INTERNAL_ERROR", "Missing delegate descriptor");
         const bool bEventOnly = Descriptor->EventOnly || Native.EventOnly;

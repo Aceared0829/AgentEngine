@@ -55,5 +55,16 @@ int main()
         Expect(Vector.size() == 2, "vector accessor exposes container");
     }
 
+    {
+        const std::array<std::byte, 3> Bytes{std::byte{1}, std::byte{2}, std::byte{3}};
+        FByteBuffer Buffer{FByteSpan(Bytes)};
+        Buffer.Append(Buffer);
+        Expect(Buffer.Size() == 6 && Buffer[0] == std::byte{1} && Buffer[5] == std::byte{3},
+               "self append duplicates bytes safely");
+        Buffer.Append(Buffer.Span());
+        Expect(Buffer.Size() == 12 && Buffer[6] == std::byte{1} && Buffer[11] == std::byte{3},
+               "overlapping span append duplicates bytes safely");
+    }
+
     return Failures == 0 ? 0 : 1;
 }

@@ -61,10 +61,36 @@ namespace AgentEngine::Interop::Detail
                 throw std::runtime_error("Failed to publish EnvTypeHub");
             if (napi_set_property(Env, Global, Key, Handle) != napi_ok)
                 throw std::runtime_error("Failed to publish EnvTypeHub");
+            // 缓存包含符号键的普通对象引用，清理钩子内不得再调用 Symbol.for 等 JS 函数；
+            // QuickJS-NG 拒绝为 Symbol.for 符号创建引用，因此引用指向包装对象。
+            napi_ref KeyReference = nullptr;
+            napi_value KeyHolder = nullptr;
+            if (napi_create_object(Env, &KeyHolder) == napi_ok &&
+                napi_set_named_property(Env, KeyHolder, "key", Key) == napi_ok)
+            {
+                if (napi_create_reference(Env, KeyHolder, 1, &KeyReference) != napi_ok)
+                    KeyReference = nullptr;
+            }
+            else
+                KeyReference = nullptr;
+            bool bStored = false;
+            if (KeyReference)
+            {
+                std::lock_guard Lock(Hub->Mutex);
+                if (auto It = Hub->CleanupArgs.find(Env); It != Hub->CleanupArgs.end())
+                {
+                    It->second->PublishedKey = KeyReference;
+                    bStored = true;
+                }
+            }
+            if (KeyReference && !bStored)
+                napi_delete_reference(Env, KeyReference);
         }
 
-        void ClearPublishedHub(napi_env Env, const EnvTypeHub* Hub)
+        void ClearPublishedHub(napi_env Env, const EnvTypeHub* Hub, napi_ref KeyReference)
         {
+            if (!Env || !Hub || !KeyReference)
+                return;
             // 环境清理钩子没有 V8 handle scope；任何创建/读取 JS 值的 N-API 调用都必须自带 scope。
             napi_handle_scope Scope = nullptr;
             const bool bScope = napi_open_handle_scope(Env, &Scope) == napi_ok;
@@ -74,16 +100,26 @@ namespace AgentEngine::Interop::Detail
                     napi_close_handle_scope(Env, Scope);
             };
             napi_value Global = nullptr;
-            napi_value Key = HubSymbol(Env);
+            napi_value KeyHolder = nullptr;
+            napi_value Key = nullptr;
             napi_value Existing = nullptr;
-            if (!Key || napi_get_global(Env, &Global) != napi_ok ||
-                napi_get_property(Env, Global, Key, &Existing) != napi_ok)
+            if (napi_get_reference_value(Env, KeyReference, &KeyHolder) != napi_ok || !KeyHolder ||
+                napi_get_named_property(Env, KeyHolder, "key", &Key) != napi_ok || !Key ||
+                napi_get_global(Env, &Global) != napi_ok || !Global ||
+                napi_get_property(Env, Global, Key, &Existing) != napi_ok || !Existing)
             {
                 CloseScope();
                 return;
             }
             napi_valuetype Kind = napi_undefined;
-            if (napi_typeof(Env, Existing, &Kind) != napi_ok || Kind != napi_external)
+            if (napi_typeof(Env, Existing, &Kind) != napi_ok ||
+                (Kind != napi_object && Kind != napi_external))
+            {
+                CloseScope();
+                return;
+            }
+            bool bMatch = false;
+            if (napi_check_object_type_tag(Env, Existing, &HubTypeTag, &bMatch) != napi_ok || !bMatch)
             {
                 CloseScope();
                 return;
@@ -101,31 +137,110 @@ namespace AgentEngine::Interop::Detail
 
     void Check(napi_status Status, std::string_view Operation)
     {
-        if (Status != napi_ok)
-            throw std::runtime_error(std::string(Operation) + " failed (napi_status " +
-                                     std::to_string(static_cast<int>(Status)) + ")");
+        if (Status == napi_ok)
+            return;
+        if (Status == napi_pending_exception)
+            throw JsErrorPending{};
+        throw std::runtime_error(std::string(Operation) + " failed (napi_status " +
+                                 std::to_string(static_cast<int>(Status)) + ")");
     }
 
-    Runtime::Runtime(Registry Source, std::shared_ptr<EnvTypeHub> InHub)
-        : ModuleTypes(std::move(Source)), Hub(std::move(InHub)), Types(*Hub->Types)
+    bool HasPendingException(napi_env Env)
     {
-        ModuleTypes.Resolve();
-        for (const auto& Export : Types.TypeExports())
+        bool bPending = false;
+        return Env && napi_is_exception_pending(Env, &bPending) == napi_ok && bPending;
+    }
+
+    bool IsPlainObject(napi_env Env, napi_value Value)
+    {
+        if (KindOf(Env, Value) != napi_object || IsNull(Env, Value))
+            return false;
+        napi_value Global = nullptr;
+        Check(napi_get_global(Env, &Global), "napi_get_global");
+        napi_value ObjectConstructor = GetProperty(Env, Global, "Object");
+        if (KindOf(Env, ObjectConstructor) != napi_function)
+            return false;
+        napi_value ObjectPrototype = GetProperty(Env, ObjectConstructor, "prototype");
+        napi_value Prototype = nullptr;
+        Check(napi_get_prototype(Env, Value, &Prototype), "napi_get_prototype");
+        if (!Prototype || IsNull(Env, Prototype) || IsUndefined(Env, Prototype))
+            return true;
+        bool bSame = false;
+        Check(napi_strict_equals(Env, Prototype, ObjectPrototype, &bSame), "napi_strict_equals");
+        return bSame;
+    }
+
+    Runtime::Runtime(Registry Source, std::shared_ptr<EnvTypeHub> InHub,
+                     std::shared_ptr<const Registry> InSnapshot)
+        : ModuleTypes(std::move(Source)), Hub(std::move(InHub))
+    {
+        if (InSnapshot)
         {
-            if (const auto* Native = Types.Find(Export.NativeName))
+            TypeSnapshot = std::move(InSnapshot);
+            if (Hub)
+                SeenTypesGeneration = Hub->TypesGeneration.load(std::memory_order_acquire);
+        }
+        else if (Hub)
+        {
+            std::lock_guard Lock(Hub->Mutex);
+            TypeSnapshot = Hub->Types;
+            SeenTypesGeneration = Hub->TypesGeneration.load(std::memory_order_acquire);
+        }
+        if (!TypeSnapshot)
+            TypeSnapshot = std::make_shared<Registry>();
+        ModuleTypes.Resolve();
+        RebuildTypeMaps();
+    }
+
+    void Runtime::RebuildTypeMaps()
+    {
+        NativeTypes.clear();
+        TypeExports.clear();
+        Delegates.clear();
+        const Registry& Current = Types();
+        for (const auto& Export : Current.TypeExports())
+        {
+            if (const auto* Native = Current.Find(Export.NativeName))
                 NativeTypes.emplace(Export.NativeType, Native);
             TypeExports.emplace(Export.NativeType, &Export);
         }
-        for (const auto& Delegate : Types.Delegates())
+        for (const auto& Delegate : Current.Delegates())
             Delegates.emplace(Delegate.NativeType, &Delegate);
         RefreshFastScalars();
+    }
+
+    void Runtime::AdoptTypesSnapshot(std::shared_ptr<const Registry> Snapshot)
+    {
+        if (!Snapshot || Snapshot == TypeSnapshot)
+            return;
+        TypeSnapshot = std::move(Snapshot);
+        RebuildTypeMaps();
+    }
+
+    void Runtime::RefreshTypesSnapshot()
+    {
+        if (!Hub)
+            return;
+        const std::uint64_t Generation = Hub->TypesGeneration.load(std::memory_order_acquire);
+        if (Generation == SeenTypesGeneration && TypeSnapshot)
+            return;
+        std::shared_ptr<const Registry> Current;
+        std::uint64_t CurrentGeneration = 0;
+        {
+            std::lock_guard Lock(Hub->Mutex);
+            Current = Hub->Types;
+            CurrentGeneration = Hub->TypesGeneration.load(std::memory_order_acquire);
+        }
+        if (Current && Current != TypeSnapshot)
+            AdoptTypesSnapshot(std::move(Current));
+        SeenTypesGeneration = CurrentGeneration;
     }
 
     void Runtime::RefreshFastScalars()
     {
         auto Overridden = [&](std::type_index Type)
         {
-            return Types.FindDescriptor(Type) || Types.FindNative(Type);
+            return Types().FindDescriptor(Type) || Types().FindNative(Type);
         };
         FastScalars = !(Overridden(typeid(bool)) || Overridden(typeid(int)) ||
                         Overridden(typeid(unsigned int)) || Overridden(typeid(long)) ||
@@ -216,6 +331,11 @@ namespace AgentEngine::Interop::Detail
         ReleaseEnvironmentReferences();
     }
 
+    EnvTypeHub::EnvTypeHub()
+    {
+        SnapshotHistory.push_back(Types);
+    }
+
     EnvTypeHub::~EnvTypeHub()
     {
         std::vector<CleanupArg*> Args;
@@ -230,13 +350,28 @@ namespace AgentEngine::Interop::Detail
         {
             if (!Arg)
                 continue;
+            if (Arg->PublishedKey)
+            {
+                napi_delete_reference(Arg->Env, Arg->PublishedKey);
+                Arg->PublishedKey = nullptr;
+            }
             napi_remove_env_cleanup_hook(Arg->Env, OnHubEnvironmentCleanup, Arg);
             delete Arg;
         }
-        for (auto& [Key, Entry] : Identity)
+        std::vector<IdentityEntry> Entries;
+        {
+            std::lock_guard Lock(IdentityMutex);
+            for (auto& [Key, Entry] : Identity)
+                Entries.push_back(Entry);
+            Identity.clear();
+        }
+        for (const auto& Entry : Entries)
+        {
+            if (Entry.Record)
+                Entry.Record->IdentityReference = nullptr;
             if (Entry.Reference && Entry.Env)
                 napi_delete_reference(Entry.Env, Entry.Reference);
-        Identity.clear();
+        }
         std::lock_guard Lock(Mutex);
         Runtimes.clear();
     }
@@ -274,62 +409,142 @@ namespace AgentEngine::Interop::Detail
 
     void EnvTypeHub::DetachEnvironment(napi_env Env, bool bFromCleanupHook)
     {
-        std::vector<IdentityEntry> Removed;
         CleanupArg* Arg = nullptr;
         {
             std::lock_guard Lock(Mutex);
             Environments.erase(Env);
-            if (bFromCleanupHook)
-            {
-                CleanupArgs.erase(Env);
-            }
-            else if (auto It = CleanupArgs.find(Env); It != CleanupArgs.end())
+            if (auto It = CleanupArgs.find(Env); It != CleanupArgs.end())
             {
                 Arg = It->second;
                 CleanupArgs.erase(It);
             }
+        }
+        napi_ref KeyReference = nullptr;
+        if (Arg)
+        {
+            KeyReference = Arg->PublishedKey;
+            Arg->PublishedKey = nullptr;
+        }
+        std::vector<IdentityEntry> Removed;
+        {
+            std::lock_guard Lock(IdentityMutex);
             for (auto It = Identity.begin(); It != Identity.end();)
             {
                 if (It->second.Env == Env)
                 {
+                    if (It->second.Record)
+                        It->second.Record->IdentityReference = nullptr;
                     Removed.push_back(It->second);
                     It = Identity.erase(It);
                 }
                 else
                     ++It;
             }
-            if (Environments.empty())
-                ClearPublishedHub(Env, this);
         }
-        if (Arg)
+        if (!bFromCleanupHook && Arg)
         {
             napi_remove_env_cleanup_hook(Env, OnHubEnvironmentCleanup, Arg);
             delete Arg;
         }
         for (const auto& Entry : Removed)
-            if (Entry.Reference)
-                napi_delete_reference(Env, Entry.Reference);
+            if (Entry.Reference && Entry.Env)
+                napi_delete_reference(Entry.Env, Entry.Reference);
+        // 清理钩子内不得调用 JS 函数且不得持有 Hub->Mutex；global 不可用时静默忽略。
+        ClearPublishedHub(Env, this, KeyReference);
+        if (KeyReference)
+            napi_delete_reference(Env, KeyReference);
+    }
+
+    RegistrationResult EnvTypeHub::PrepareTypes(const Registry& Module,
+                                                std::shared_ptr<const Registry>& OutSnapshot)
+    {
+        std::shared_ptr<const Registry> Current;
+        {
+            std::lock_guard Lock(Mutex);
+            Current = Types;
+        }
+        if (!Current)
+            Current = std::make_shared<Registry>();
+        auto Pending = std::make_shared<Registry>(*Current);
+        if (auto Result = Pending->MergeFromInPlace(Module); !Result)
+            return Result;
+        OutSnapshot = std::move(Pending);
+        return {};
+    }
+
+    void EnvTypeHub::CommitTypes(std::shared_ptr<const Registry> Snapshot)
+    {
+        if (!Snapshot)
+            return;
+        std::lock_guard Lock(Mutex);
+        SnapshotHistory.push_back(Snapshot);
+        Types = std::move(Snapshot);
+        TypesGeneration.fetch_add(1, std::memory_order_release);
     }
 
     RegistrationResult EnvTypeHub::Merge(const Registry& Module)
     {
-        std::lock_guard Lock(Mutex);
-        Registry Pending = *Types;
-        if (auto Result = Pending.MergeFrom(Module); !Result)
+        std::shared_ptr<const Registry> Snapshot;
+        if (auto Result = PrepareTypes(Module, Snapshot); !Result)
             return Result;
-        if (auto Result = Types->MergeFrom(Module); !Result)
-            return Result;
-        for (auto It = Runtimes.begin(); It != Runtimes.end();)
+        CommitTypes(std::move(Snapshot));
+        return {};
+    }
+
+    bool EnvTypeHub::InsertIdentity(const IdentityKey& Key, napi_env Env, napi_ref Reference,
+                                    ObjectRecord* Record)
+    {
+        std::lock_guard Lock(IdentityMutex);
+        auto [It, bInserted] = Identity.emplace(Key, IdentityEntry{Env, Reference, Record});
+        if (!bInserted)
+            return false;
+        if (Record)
+            Record->IdentityReference = Reference;
+        return true;
+    }
+
+    void EnvTypeHub::RemoveIdentity(const IdentityKey& Key, napi_ref ExpectedReference,
+                                    ObjectRecord* Self, bool bInvalidateSiblings,
+                                    std::vector<std::pair<napi_env, napi_ref>>& OutReferences)
+    {
+        std::lock_guard Lock(IdentityMutex);
+        if (auto It = Identity.find(Key); It != Identity.end())
         {
-            if (auto Runtime = It->lock())
+            const bool bMatches = It->second.Record == Self ||
+                                  (ExpectedReference && It->second.Reference == ExpectedReference);
+            if (bMatches)
             {
-                Runtime->RefreshFastScalars();
-                ++It;
+                if (It->second.Record)
+                    It->second.Record->IdentityReference = nullptr;
+                if (It->second.Reference)
+                    OutReferences.emplace_back(It->second.Env, It->second.Reference);
+                Identity.erase(It);
+            }
+        }
+        if (Self)
+            Self->IdentityReference = nullptr;
+        if (!bInvalidateSiblings)
+            return;
+        for (auto It = Identity.begin(); It != Identity.end();)
+        {
+            // 同一地址的只读视图/基类视图都引用被释放对象；类型可能因向上转换而不同，
+            // 因此按地址失效全部兄弟包装，避免留下悬空只读视图。
+            if (It->first.Pointer == Key.Pointer &&
+                It->second.Record != Self)
+            {
+                if (ObjectRecord* Sibling = It->second.Record)
+                {
+                    Sibling->Disposed = true;
+                    Sibling->Native.Pointer = nullptr;
+                    Sibling->IdentityReference = nullptr;
+                }
+                if (It->second.Reference)
+                    OutReferences.emplace_back(It->second.Env, It->second.Reference);
+                It = Identity.erase(It);
             }
             else
-                It = Runtimes.erase(It);
+                ++It;
         }
-        return {};
     }
 
     void EnvTypeHub::AddRuntime(const std::shared_ptr<Runtime>& Runtime)
@@ -411,11 +626,12 @@ namespace AgentEngine::Interop::Detail
         return BorrowCallGuard(Scope);
     }
 
-    std::vector<BorrowCallGuard> ConvertedArguments::EnterBorrows(napi_env Env) const
+    std::vector<BorrowCallGuard> EnterBorrows(napi_env Env,
+                                              const std::vector<std::shared_ptr<BorrowScope>>& Scopes)
     {
         std::vector<BorrowCallGuard> Guards;
-        Guards.reserve(BorrowScopes.size());
-        for (const auto& Scope : BorrowScopes)
+        Guards.reserve(Scopes.size());
+        for (const auto& Scope : Scopes)
         {
             if (!Scope)
                 continue;
@@ -432,6 +648,29 @@ namespace AgentEngine::Interop::Detail
         return Guards;
     }
 
+    std::vector<BorrowCallGuard> ConvertedArguments::EnterBorrows(napi_env Env) const
+    {
+        return Detail::EnterBorrows(Env, BorrowScopes);
+    }
+
+    ArgumentSnapshot SnapshotArguments(std::span<const std::any> Args)
+    {
+        ArgumentSnapshot Result;
+        Result.Values.reserve(Args.size());
+        for (const auto& Value : Args)
+        {
+            if (const auto* View = std::any_cast<std::span<const std::byte>>(&Value))
+            {
+                auto Copy = std::make_shared<AgentEngine::FByteBuffer>(*View);
+                Result.Values.emplace_back(Copy->Span());
+                Result.ByteLifetimes.push_back(std::move(Copy));
+            }
+            else
+                Result.Values.push_back(Value);
+        }
+        return Result;
+    }
+
     PreparedMethodCall PrepareMethodCall(napi_env Env, Runtime& Runtime, const CallbackArgs& CallArgs,
                                          const TypeExport& TypeEntry, const Method& MethodEntry,
                                          const MethodInfo& NativeMethod,
@@ -444,22 +683,21 @@ namespace AgentEngine::Interop::Detail
             if (bRetainLifetimes && Prepared.Instance->Borrow)
                 throw Error("INVALID_VALUE",
                             "Temporary borrowed object from a cross-thread override cannot be passed to an async call");
-            if (Prepared.Instance->Native.Type != TypeEntry.NativeType)
-                throw Error("INVALID_VALUE", "Class object type mismatch");
             if (Prepared.Instance->ScriptProxy && MethodEntry.PureVirtual)
                 throw Error("INVALID_VALUE", "Pure virtual method cannot be called directly");
             Prepared.Receiver = Prepared.Instance->Native;
             Prepared.Receiver.Owned.reset();
             Prepared.Receiver.Lifetime = Prepared.Instance->Owned;
-            if (ExpectedType && Prepared.Receiver.Type != ExpectedType->NativeType)
+            const std::type_index TargetType = ExpectedType ? ExpectedType->NativeType : TypeEntry.NativeType;
+            if (Prepared.Receiver.Type != TargetType)
             {
-                auto Upcast = Runtime.Types.Types().Upcast(
+                auto Upcast = Runtime.Types().Types().Upcast(
                     Prepared.Receiver.Type, Prepared.Receiver.Pointer, Prepared.Receiver.ReadOnly,
-                    ExpectedType->NativeType);
+                    TargetType);
                 if (!Upcast)
                     throw Error("INVALID_VALUE", "Class object type mismatch");
                 Prepared.Receiver.Pointer = Upcast->Address();
-                Prepared.Receiver.Type = ExpectedType->NativeType;
+                Prepared.Receiver.Type = TargetType;
             }
         }
         std::size_t Count = CallArgs.Count;
@@ -477,8 +715,6 @@ namespace AgentEngine::Interop::Detail
             if (bRetainLifetimes && Prepared.Instance->Borrow)
                 throw Error("INVALID_VALUE",
                             "Temporary borrowed object from a cross-thread override cannot be passed to an async call");
-            if (Prepared.Instance->Native.Type != TypeEntry.NativeType)
-                throw Error("INVALID_VALUE", "Class object type mismatch");
         }
         if (!bRetainLifetimes)
         {
@@ -653,7 +889,7 @@ namespace AgentEngine::Interop::Detail
     {
         if (const auto It = Runtime.NativeTypes.find(Type); It != Runtime.NativeTypes.end())
             return It->second;
-        return Runtime.Types.FindNative(Type);
+        return Runtime.Types().FindNative(Type);
     }
 
     bool IsInstanceOf(napi_env Env, napi_value Value, std::string_view GlobalName)
@@ -707,7 +943,7 @@ namespace AgentEngine::Interop::Detail
     {
         if (const auto It = Runtime.TypeExports.find(Native->NativeType); It != Runtime.TypeExports.end())
             return It->second;
-        for (const auto& Entry : Runtime.Types.TypeExports())
+        for (const auto& Entry : Runtime.Types().TypeExports())
             if (Entry.NativeName == Native->Name)
                 return &Entry;
         return nullptr;
@@ -722,7 +958,7 @@ namespace AgentEngine::Interop::Detail
             if (Property.Name == Name)
                 return &Property;
         for (const auto& Base : Type->Bases)
-            if (const auto* BaseType = Runtime.Types.Find(Base.Name))
+            if (const auto* BaseType = Runtime.Types().Find(Base.Name))
                 if (const auto* Result = FindProperty(Runtime, BaseType, Name, Seen))
                     return Result;
         return nullptr;
@@ -743,7 +979,7 @@ namespace AgentEngine::Interop::Detail
             if (Method.Name == Name && Method.Type == Signature)
                 return &Method;
         for (const auto& Base : Type->Bases)
-            if (const auto* BaseType = Runtime.Types.Find(Base.Name))
+            if (const auto* BaseType = Runtime.Types().Find(Base.Name))
                 if (const auto* Result = FindMethod(Runtime, BaseType, Name, Signature, Seen))
                     return Result;
         return nullptr;

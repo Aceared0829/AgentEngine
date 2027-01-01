@@ -44,6 +44,11 @@ namespace AgentApp
         return Input;
     }
 
+    AppConfig EchoAppConfig(AppConfig Input)
+    {
+        return Input;
+    }
+
     std::variant<AgentEngine::FByteBuffer, std::string> ByteOrText(
         std::variant<AgentEngine::FByteBuffer, std::string> Input)
     {

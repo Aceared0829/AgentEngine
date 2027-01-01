@@ -100,6 +100,9 @@ test('downstream App references upstream types, delegates and interfaces', async
     equal(options.Count, 3);
     deepEqual([...options.Data], [9]);
 
+    equal(core.EchoCoreConfig({ Value: 1 }).Value, 1);
+    equal(app.EchoAppConfig({ Value: 2 }).Value, 2);
+
     const variantBytes = app.ByteOrText(new Uint8Array([1, 2]));
     assert(variantBytes instanceof Uint8Array, 'ByteOrText must return Uint8Array');
     deepEqual([...variantBytes], [1, 2]);
@@ -144,6 +147,7 @@ test('downstream App references upstream types, delegates and interfaces', async
     assert(derived instanceof core.ByteStore, 'native derived class must be instanceof upstream base');
     equal(derived.Extra(), 4);
     deepEqual([...derived.Echo(new Uint8Array([7, 8]))], [7, 8]);
+    deepEqual([...core.ByteStore.prototype.Echo.call(derived, new Uint8Array([1]))], [1]);
     equal(app.StoreByteCount(derived), 3);
     const readonlyDerived = core.AsReadOnlyStore(derived);
     equal(readonlyDerived.Data.length, 3);
@@ -162,7 +166,9 @@ test('downstream App references upstream types, delegates and interfaces', async
     equal(core.CallCoreWorker(appWorker, 4), 14);
     equal(app.CallAppWorker(appWorker, 5), 15);
     appWorker.dispose();
+    const siblingView = core.AsReadOnlyStore(derived);
     derived.dispose();
+    throws(() => siblingView.Data, error => error.code === 'DISPOSED_OBJECT');
     store.dispose();
 });
 

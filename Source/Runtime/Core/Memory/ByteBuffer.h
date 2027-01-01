@@ -2,6 +2,7 @@
 
 #include <compare>
 #include <cstddef>
+#include <cstdint>
 #include <initializer_list>
 #include <span>
 #include <utility>
@@ -58,6 +59,21 @@ namespace AgentEngine
 
         void Append(FByteSpan Bytes)
         {
+            if (Bytes.empty())
+                return;
+            // 自追加（或与底层存储重叠）时，vector 扩容会让源区间失效；先拷贝到临时存储。
+            const auto SourceBegin = reinterpret_cast<std::uintptr_t>(Bytes.data());
+            const auto SourceEnd = SourceBegin + Bytes.size();
+            const auto StorageBegin = reinterpret_cast<std::uintptr_t>(Storage.data());
+            const auto StorageEnd = StorageBegin + Storage.size();
+            const bool bOverlaps = !Storage.empty() && SourceBegin < StorageEnd &&
+                                   SourceEnd > StorageBegin;
+            if (bOverlaps)
+            {
+                const container_type Copy(Bytes.begin(), Bytes.end());
+                Storage.insert(Storage.end(), Copy.begin(), Copy.end());
+                return;
+            }
             Storage.insert(Storage.end(), Bytes.begin(), Bytes.end());
         }
 

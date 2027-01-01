@@ -15,6 +15,12 @@ namespace AgentEngine.ReflectionCodeGen
 
     internal sealed record FResult(string NativeType, FValueKind Kind, ImmutableArray<string> EnumValues, bool bReturnsVoid);
 
+    /// <summary>具名枚举项，替代无法被 System.Text.Json 往返的 ValueTuple。</summary>
+    internal sealed record FEnumValue(string Name, string Value);
+
+    /// <summary>反射字段的具名描述；缓存序列化必须保留全部字段。</summary>
+    internal sealed record FReflectedProperty(string Name, string Type, bool bReadOnly, string Description);
+
     /// <summary>描述 CLI 命令的来源、参数顺序、原生对象类型和返回约定。</summary>
     internal sealed record FCommand(
         string Category,
@@ -25,14 +31,14 @@ namespace AgentEngine.ReflectionCodeGen
         string Origin,
         [property: System.Text.Json.Serialization.JsonPropertyName("ReturnsVoid")] bool bReturnsVoid,
         ImmutableArray<string?> Objects,
-        [property: System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> NativeParameters,
-        [property: System.Text.Json.Serialization.JsonIgnore] string ReturnType,
-        [property: System.Text.Json.Serialization.JsonIgnore] ImmutableArray<FParameter> ParameterInfo,
-        [property: System.Text.Json.Serialization.JsonIgnore] FResult ResultInfo,
-        [property: System.Text.Json.Serialization.JsonIgnore] string? HelperName = null,
-        [property: System.Text.Json.Serialization.JsonIgnore] string? OwnerType = null,
-        [property: System.Text.Json.Serialization.JsonIgnore] bool bInstance = false,
-        [property: System.Text.Json.Serialization.JsonIgnore] string? PointerType = null);
+        ImmutableArray<string> NativeParameters,
+        string ReturnType,
+        ImmutableArray<FParameter> ParameterInfo,
+        FResult ResultInfo,
+        string? HelperName = null,
+        string? OwnerType = null,
+        bool bInstance = false,
+        string? PointerType = null);
 
     /// <summary>展示签名保留源码拼写，重载绑定另存编译器解析出的完整成员指针类型。</summary>
     internal sealed record FMethod(string Name, string Type, string? PointerType, bool bStatic, int Defaults, ImmutableArray<string> DefaultValues, int Arity, string Description);
@@ -46,10 +52,10 @@ namespace AgentEngine.ReflectionCodeGen
         string Kind,
         uint BodyLine,
         ImmutableArray<string> Bases,
-        ImmutableArray<(string Name, string Type, bool bReadOnly, string Description)> Properties,
+        ImmutableArray<FReflectedProperty> Properties,
         ImmutableArray<FMethod> Methods,
         ImmutableArray<FConstructor> Constructors,
-        ImmutableArray<(string Name, string Value)> Values,
+        ImmutableArray<FEnumValue> Values,
         string Origin = "",
         bool IsInterface = false);
 

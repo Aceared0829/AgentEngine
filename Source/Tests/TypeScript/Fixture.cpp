@@ -115,6 +115,21 @@ namespace TsFixture
 
     NativeBag EchoBag(NativeBag Input) { return Input; }
 
+    int EmptyStructId(NativeEmpty) { return 1; }
+
+    int SumBytesThenOptions(std::span<const std::byte> Input, NativeOptions Options)
+    {
+        int Sum = 0;
+        for (std::byte Value : Input)
+            Sum += std::to_integer<int>(Value);
+        return Sum + Options.Count;
+    }
+
+    std::variant<NativeOptions, int> OptionsOrNumber(std::variant<NativeOptions, int> Input)
+    {
+        return Input;
+    }
+
     std::vector<int> DoubleAll(std::vector<int> Values)
     {
         for (int& Value : Values)

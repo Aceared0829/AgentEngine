@@ -88,9 +88,24 @@ namespace AgentEngine.ReflectionCodeGen
             return false;
         }
 
+        private static string? ParseDelegateFunctionType(string? Literal)
+        {
+            if (string.IsNullOrEmpty(Literal))
+                return null;
+            int Separator = Literal.IndexOf(" | ", StringComparison.Ordinal);
+            if (Separator < 0)
+                return null;
+            string Function = Literal[(Separator + 3)..].Trim();
+            if (Function.Length >= 2 && Function[0] == '(' && Function[^1] == ')' &&
+                Function.Contains("=>", StringComparison.Ordinal))
+                return Function[1..^1].Trim();
+            return Function;
+        }
+
         private static unsafe FSType? ClassifyTSType(CXType Native, bool bParameter, string Origin,
             List<FSTSType> Types, IReadOnlyList<FDelegateModel> Delegates, DiagnosticBag Diagnostics,
-            bool bAllowUniquePtr = false, FExternalMetadata? External = null)
+            bool bAllowUniquePtr = false, FExternalMetadata? External = null,
+            bool bAllowMonostate = false, IReadOnlyList<FReflectedType>? Reflected = null)
         {
             var CanonicalType = clang.getCanonicalType(Native);
             if (Canonical(CanonicalType).Contains("volatile", StringComparison.Ordinal))
@@ -108,35 +123,50 @@ namespace AgentEngine.ReflectionCodeGen
             string NativeType = Canonical(CanonicalType);
             string SourceSpelling = StripValueQualifications(GetSpelling(Native.Spelling));
 
-            var ExternalDelegate = External?.FindDelegate(SourceSpelling, NativeType, ValueType);
-            if (ExternalDelegate != null)
+            bool bDelegateCanonical = ValueType.StartsWith("AgentEngine::TDelegate<", StringComparison.Ordinal) ||
+                ValueType.StartsWith("AgentEngine::TMulticastDelegate<", StringComparison.Ordinal);
+            FDelegateModel? DelegateModel = null;
+            CXCursor AliasDeclaration = default;
+            bool bHasAliasDeclaration = false;
+            string? AliasQualified = null;
+            if (bDelegateCanonical)
             {
-                if (bPointer)
-                    return ErrorTypeScript<FSType>(Diagnostics, Origin,
-                        $"pointer to delegate '{NativeType}' is not supported in TypeScript");
-                if (bParameter && bReference && !bReadOnly)
-                    return ErrorTypeScript<FSType>(Diagnostics, Origin,
-                        $"writable delegate reference '{NativeType}' is not supported; pass by value or const reference");
-                string DelegateTS = bParameter && !string.IsNullOrEmpty(ExternalDelegate.FunctionLiteralTsType)
-                    ? ExternalDelegate.FunctionLiteralTsType
-                    : ExternalDelegate.TSPath;
-                return new FSType(FTSTypeKind.Delegate, ExternalDelegate.NativeName, ExternalDelegate.NativeName,
-                    DelegateTS, bReference, false, bReadOnly, 0, ExternalDelegate.NativeName)
+                var Unwrapped = Native;
+                if (Unwrapped.kind is CXTypeKind.CXType_LValueReference or CXTypeKind.CXType_Pointer)
+                    Unwrapped = clang.getPointeeType(Unwrapped);
+                if (Unwrapped.kind == CXTypeKind.CXType_Elaborated)
+                    Unwrapped = clang.Type_getNamedType(Unwrapped);
+                AliasDeclaration = clang.getTypeDeclaration(Unwrapped);
+                if (AliasDeclaration.Kind is CXCursor_TypeAliasDecl or CXCursor_TypedefDecl)
                 {
-                    FunctionLiteral = bParameter,
-                    External = true,
-                    ImportSpecifier = ExternalDelegate.ImportSpecifier,
-                };
-            }
-            var DelegateModel = Delegates.FirstOrDefault(Item =>
-                Item.AliasType == SourceSpelling || Item.AliasType.EndsWith("::" + SourceSpelling, StringComparison.Ordinal));
-            if (DelegateModel == null)
-            {
-                var ByCanonical = Delegates.Where(Item => Item.NativeType == ValueType || Item.NativeType == NativeType).ToArray();
-                if (ByCanonical.Length > 1)
+                    bHasAliasDeclaration = true;
+                    AliasQualified = GetQualifiedName(AliasDeclaration, Origin, Diagnostics) ?? "";
+                    if (AliasQualified.Length == 0)
+                        return null;
+                }
+                var Matches = new List<FDelegateModel>();
+                if (AliasQualified is { Length: > 0 })
+                    Matches.AddRange(Delegates.Where(Item => Item.AliasType == AliasQualified));
+                if (Matches.Count == 0 && SourceSpelling.Length > 0)
+                {
+                    Matches.AddRange(Delegates.Where(Item => Item.AliasType == SourceSpelling));
+                    if (Matches.Count == 0 && !SourceSpelling.Contains("::", StringComparison.Ordinal))
+                        Matches.AddRange(Delegates.Where(Item =>
+                            Item.AliasType.EndsWith("::" + SourceSpelling, StringComparison.Ordinal)));
+                }
+                if (Matches.Count > 1)
                     return ErrorTypeScript<FSType>(Diagnostics, Origin,
                         $"ambiguous delegate type '{NativeType}'; use the AGENT_DELEGATE alias name");
-                DelegateModel = ByCanonical.FirstOrDefault();
+                DelegateModel = Matches.FirstOrDefault();
+                if (DelegateModel == null)
+                {
+                    var ByCanonical = Delegates.Where(Item =>
+                        Item.NativeType == ValueType || Item.NativeType == NativeType).ToArray();
+                    if (ByCanonical.Length > 1)
+                        return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                            $"ambiguous delegate type '{NativeType}'; use the AGENT_DELEGATE alias name");
+                    DelegateModel = ByCanonical.FirstOrDefault();
+                }
             }
             if (DelegateModel != null)
             {
@@ -149,24 +179,44 @@ namespace AgentEngine.ReflectionCodeGen
                 return new FSType(FTSTypeKind.Delegate, DelegateModel.AliasType, DelegateModel.AliasType,
                     DelegateModel.TSPath, bReference, false, bReadOnly, 0, DelegateModel.NativeName)
                 {
-                    FunctionLiteral = bParameter
+                    FunctionLiteral = bParameter,
+                    Multicast = DelegateModel.Multicast,
                 };
             }
-            if (ValueType.StartsWith("AgentEngine::TDelegate<", StringComparison.Ordinal) ||
-                ValueType.StartsWith("AgentEngine::TMulticastDelegate<", StringComparison.Ordinal))
+            if (bDelegateCanonical)
             {
-                // 委托别名可能定义在另一份已登记的入口头中；这里保留限定别名，合并后再由 TypeScriptValidator 校验。
-                var Unwrapped = Native;
-                if (Unwrapped.kind is CXTypeKind.CXType_LValueReference or CXTypeKind.CXType_Pointer)
-                    Unwrapped = clang.getPointeeType(Unwrapped);
-                if (Unwrapped.kind == CXTypeKind.CXType_Elaborated)
-                    Unwrapped = clang.Type_getNamedType(Unwrapped);
-                var AliasDeclaration = clang.getTypeDeclaration(Unwrapped);
-                if (AliasDeclaration.Kind is CXCursor_TypeAliasDecl or CXCursor_TypedefDecl)
+                // 只有规范类型确认是 TDelegate/TMulticastDelegate 后才匹配外部委托，
+                // 避免同名 struct 或本地委托被上游元数据劫持。
+                var ExternalDelegate = External?.FindDelegate(AliasQualified, SourceSpelling, NativeType, ValueType);
+                if (ExternalDelegate != null)
                 {
-                    string AliasQualified = GetQualifiedName(AliasDeclaration, Origin, Diagnostics) ?? "";
-                    if (AliasQualified.Length == 0)
-                        return null;
+                    if (bPointer)
+                        return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                            $"pointer to delegate '{NativeType}' is not supported in TypeScript");
+                    if (bParameter && bReference && !bReadOnly)
+                        return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                            $"writable delegate reference '{NativeType}' is not supported; pass by value or const reference");
+                    string DelegateTS = bParameter && !string.IsNullOrEmpty(ExternalDelegate.FunctionLiteralTsType)
+                        ? ExternalDelegate.FunctionLiteralTsType
+                        : ExternalDelegate.Module + "." + ExternalDelegate.TSPath;
+                    var Imports = External!.ImportsForExpression(
+                        ExternalDelegate.FunctionLiteralTsType ?? DelegateTS, ExternalDelegate.Module,
+                        ExternalDelegate.ImportSpecifier);
+                    return new FSType(FTSTypeKind.Delegate, ExternalDelegate.NativeType, ExternalDelegate.NativeType,
+                        DelegateTS, bReference, false, bReadOnly, 0, ExternalDelegate.NativeName)
+                    {
+                        FunctionLiteral = bParameter,
+                        External = true,
+                        ImportSpecifier = ExternalDelegate.ImportSpecifier,
+                        ExternalModule = ExternalDelegate.Module,
+                        ExternalImports = Imports,
+                        Multicast = ExternalDelegate.Multicast,
+                        DelegateFunctionType = ParseDelegateFunctionType(ExternalDelegate.FunctionLiteralTsType),
+                    };
+                }
+                if (bHasAliasDeclaration && AliasQualified is { Length: > 0 })
+                {
+                    // 委托别名可能定义在另一份已登记的入口头中；这里保留限定别名，合并后再由 TypeScriptValidator 校验。
                     if (bPointer)
                         return ErrorTypeScript<FSType>(Diagnostics, Origin,
                             $"pointer to delegate '{NativeType}' is not supported in TypeScript");
@@ -185,6 +235,9 @@ namespace AgentEngine.ReflectionCodeGen
 
             if (ValueType == "std::monostate")
             {
+                if (!bAllowMonostate)
+                    return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                        $"std::monostate is only supported as a std::variant alternative");
                 if (bPointer)
                     return ErrorTypeScript<FSType>(Diagnostics, Origin,
                         $"pointer to non-class type '{NativeType}' is not supported in TypeScript");
@@ -204,6 +257,9 @@ namespace AgentEngine.ReflectionCodeGen
             }
             if (ValueType.StartsWith("std::span<const std::byte", StringComparison.Ordinal))
             {
+                if (HasTopLevelComma(ValueType))
+                    return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                        $"fixed-extent std::span<const std::byte, N> is not supported; use std::span<const std::byte>");
                 if (!bParameter)
                     return ErrorTypeScript<FSType>(Diagnostics, Origin,
                         $"std::span<const std::byte> is only supported as an input parameter");
@@ -229,7 +285,7 @@ namespace AgentEngine.ReflectionCodeGen
                 for (int Index = 0; Index < Count; ++Index)
                 {
                     var Alternative = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, (uint)Index),
-                        false, Origin, Types, Delegates, Diagnostics, false, External);
+                        false, Origin, Types, Delegates, Diagnostics, false, External, true, Reflected);
                     if (Alternative == null)
                         return null;
                     Alternatives.Add(Alternative);
@@ -278,7 +334,7 @@ namespace AgentEngine.ReflectionCodeGen
                 string ContainerKind = ContainerMatch.Success ? ContainerMatch.Groups[1].Value : "";
                 if (ContainerKind.Length == 0)
                 {
-                    var Element = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, 0), false, Origin, Types, Delegates, Diagnostics, false, External);
+                    var Element = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, 0), false, Origin, Types, Delegates, Diagnostics, false, External, false, Reflected);
                     if (Element == null)
                         return null;
                     return new FSType(FTSTypeKind.Optional, NativeType, ValueType, Element.TSType + " | undefined",
@@ -286,16 +342,16 @@ namespace AgentEngine.ReflectionCodeGen
                 }
                 if (ContainerKind is "map" or "unordered_map")
                 {
-                    var Key = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, 0), false, Origin, Types, Delegates, Diagnostics, false, External);
+                    var Key = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, 0), false, Origin, Types, Delegates, Diagnostics, false, External, false, Reflected);
                     if (Key == null)
                         return null;
-                    var Value = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, 1), false, Origin, Types, Delegates, Diagnostics, false, External);
+                    var Value = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, 1), false, Origin, Types, Delegates, Diagnostics, false, External, false, Reflected);
                     if (Value == null)
                         return null;
                     return new FSType(FTSTypeKind.Map, NativeType, ValueType,
                         $"Map<{Key.TSType}, {Value.TSType}>", bReference, false, bReadOnly, 0, Key: Key, Value: Value);
                 }
-                var ElementType = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, 0), false, Origin, Types, Delegates, Diagnostics, false, External);
+                var ElementType = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, 0), false, Origin, Types, Delegates, Diagnostics, false, External, false, Reflected);
                 if (ElementType == null)
                     return null;
                 if (ContainerKind == "array")
@@ -370,23 +426,28 @@ namespace AgentEngine.ReflectionCodeGen
                 EnumValues = Values.ToArray();
                 ExternalType = External?.FindType(NativeName);
                 var Export = Types.FirstOrDefault(Type => Type.NativeName == NativeName && Type.Kind == "Enum");
-                TSType = ExternalType?.TSPath ?? Export?.Name ?? NativeName.Split("::")[^1];
+                TSType = ExternalType != null
+                    ? ExternalType.Module + "." + ExternalType.TSPath
+                    : Export?.Name ?? NativeName.Split("::")[^1];
             }
             else if (ValueCursor.kind == CXTypeKind.CXType_Record)
             {
                 var Declaration = clang.getTypeDeclaration(ValueCursor);
-                bool bClass = Declaration.Kind == CXCursor_ClassDecl;
-                Kind = bClass ? FTSTypeKind.Class : FTSTypeKind.Struct;
                 NativeName = GetQualifiedName(Declaration, Origin, Diagnostics);
                 if (NativeName == null)
                     return null;
+                bool bClass = Declaration.Kind == CXCursor_ClassDecl ||
+                    (Declaration.Kind == CXCursor_StructDecl &&
+                     Reflected?.Any(Type => Type.Name == NativeName && Type.IsInterface) == true);
+                Kind = bClass ? FTSTypeKind.Class : FTSTypeKind.Struct;
                 ExternalType = External?.FindType(NativeName);
                 var Export = Types.FirstOrDefault(Type => Type.NativeName == NativeName && Type.Kind == (bClass ? "Class" : "Struct"));
                 if (ExternalType != null)
                 {
-                    TSType = bClass && bReadOnly && ExternalType.ReadOnlyTSPath != null
+                    string ExternalPath = bClass && bReadOnly && ExternalType.ReadOnlyTSPath != null
                         ? ExternalType.ReadOnlyTSPath
                         : ExternalType.TSPath;
+                    TSType = ExternalType.Module + "." + ExternalPath;
                 }
                 else
                     TSType = Export?.Name ?? NativeName.Split("::")[^1];
@@ -407,11 +468,16 @@ namespace AgentEngine.ReflectionCodeGen
             if (bParameter && bReference && !bReadOnly && Kind != FTSTypeKind.Class)
                 return ErrorTypeScript<FSType>(Diagnostics, Origin, $"writable non-class reference '{NativeType}' is not supported in TypeScript stage 2");
             return new(Kind, NativeType, ValueType, TSType, bReference, bPointer, bReadOnly, Bits, NativeName, EnumValues,
-                External: ExternalType != null, ImportSpecifier: ExternalType?.ImportSpecifier);
+                External: ExternalType != null, ImportSpecifier: ExternalType?.ImportSpecifier,
+                ExternalModule: ExternalType?.Module,
+                ExternalImports: ExternalType != null && External != null
+                    ? External.ImportsForExpression(TSType, ExternalType.Module, ExternalType.ImportSpecifier)
+                    : null);
         }
 
         private static List<FSTSParameter>? ReadTSParameters(CXCursor Function, string Origin, List<FSTSType> Types,
-            IReadOnlyList<FDelegateModel> Delegates, DiagnosticBag Diagnostics, FExternalMetadata? External = null)
+            IReadOnlyList<FDelegateModel> Delegates, DiagnosticBag Diagnostics, FExternalMetadata? External = null,
+            IReadOnlyList<FReflectedType>? Reflected = null)
         {
             var Parameters = new List<FSTSParameter>();
             for (uint Index = 0; Index < clang.Cursor_getNumArguments(Function); ++Index)
@@ -422,7 +488,7 @@ namespace AgentEngine.ReflectionCodeGen
                     Name = "arg" + Index;
                 if (!MacroAttributeParser.IsTSIdentifier(Name))
                     return ErrorTypeScript<List<FSTSParameter>>(Diagnostics, Origin, $"invalid TypeScript parameter name '{Name}'");
-                var Type = ClassifyTSType(clang.getCursorType(Argument), true, Origin, Types, Delegates, Diagnostics, false, External);
+                var Type = ClassifyTSType(clang.getCursorType(Argument), true, Origin, Types, Delegates, Diagnostics, false, External, false, Reflected);
                 if (Type == null)
                     return null;
                 Parameters.Add(new(Name, Type, false));
@@ -432,7 +498,7 @@ namespace AgentEngine.ReflectionCodeGen
 
         private static FSType? ReadTSReturn(CXCursor Function, string Origin, List<FSTSType> Types,
             IReadOnlyList<FDelegateModel> Delegates, DiagnosticBag Diagnostics, bool bAllowUniquePtr = true,
-            FExternalMetadata? External = null)
+            FExternalMetadata? External = null, IReadOnlyList<FReflectedType>? Reflected = null)
         {
             var Result = clang.getCursorResultType(Function);
             string ResultName = Canonical(Result);
@@ -443,42 +509,129 @@ namespace AgentEngine.ReflectionCodeGen
                     return ErrorTypeScript<FSType>(Diagnostics, Origin, $"only std::expected<T, std::string> is supported");
                 Result = clang.Type_getTemplateArgumentAsType(Result, 0);
             }
-            var Type = ClassifyTSType(Result, false, Origin, Types, Delegates, Diagnostics, bAllowUniquePtr, External);
+            var Type = ClassifyTSType(Result, false, Origin, Types, Delegates, Diagnostics, bAllowUniquePtr, External, false, Reflected);
             return Expected.Success && Type != null ? Type with { Expected = true } : Type;
         }
 
-        private static unsafe bool HasDeletedDestructor(CXCursor Type)
+        private static unsafe bool HasDeletedDestructor(CXCursor Type) =>
+            HasDeletedDestructor(Type, new HashSet<CXCursor>());
+
+        private static unsafe bool HasDeletedDestructor(CXCursor Type, HashSet<CXCursor> Visited)
         {
+            if (!Visited.Add(Type))
+                return false;
             bool bDeleted = false;
             Type.VisitChildren((Child, _, _) =>
             {
                 if (Child.Kind == CXCursor_Destructor && clang.CXXMethod_isDeleted(Child) != 0)
                     bDeleted = true;
+                else if (Child.Kind == CXCursor_CXXBaseSpecifier)
+                {
+                    var Base = clang.getTypeDeclaration(clang.getCursorType(Child));
+                    if (Base.Kind is CXCursor_ClassDecl or CXCursor_StructDecl &&
+                        HasDeletedDestructor(Base, Visited))
+                        bDeleted = true;
+                }
                 return CXChildVisit_Continue;
             }, default);
             return bDeleted;
         }
 
-        private static unsafe bool HasVirtualDestructor(CXCursor Type)
+        private static unsafe bool HasVirtualDestructor(CXCursor Type) =>
+            HasVirtualDestructor(Type, new HashSet<CXCursor>());
+
+        private static unsafe bool HasVirtualDestructor(CXCursor Type, HashSet<CXCursor> Visited)
         {
+            if (!Visited.Add(Type))
+                return false;
             bool bVirtual = false;
             Type.VisitChildren((Child, _, _) =>
             {
                 if (Child.Kind == CXCursor_Destructor && clang.CXXMethod_isVirtual(Child) != 0)
                     bVirtual = true;
+                else if (Child.Kind == CXCursor_CXXBaseSpecifier)
+                {
+                    var Base = clang.getTypeDeclaration(clang.getCursorType(Child));
+                    if (Base.Kind is CXCursor_ClassDecl or CXCursor_StructDecl &&
+                        HasVirtualDestructor(Base, Visited))
+                        bVirtual = true;
+                }
                 return CXChildVisit_Continue;
             }, default);
             return bVirtual;
         }
 
-        private static unsafe bool HasPrivateDestructor(CXCursor Type)
+        private static unsafe bool HasDeclaredConstructor(CXCursor Type)
         {
+            bool bDeclared = false;
+            Type.VisitChildren((Child, _, _) =>
+            {
+                if (Child.Kind == CXCursor_Constructor)
+                    bDeclared = true;
+                return CXChildVisit_Continue;
+            }, default);
+            return bDeclared;
+        }
+
+        private static unsafe bool HasUsableDefaultConstructor(CXCursor Type) =>
+            HasUsableDefaultConstructor(Type, new HashSet<CXCursor>());
+
+        private static unsafe bool HasUsableDefaultConstructor(CXCursor Type, HashSet<CXCursor> Visited)
+        {
+            if (!Visited.Add(Type))
+                return true;
+            var Constructors = new List<CXCursor>();
+            var Bases = new List<CXCursor>();
+            Type.VisitChildren((Child, _, _) =>
+            {
+                if (Child.Kind == CXCursor_Constructor)
+                    Constructors.Add(Child);
+                else if (Child.Kind == CXCursor_CXXBaseSpecifier)
+                    Bases.Add(clang.getTypeDeclaration(clang.getCursorType(Child)));
+                return CXChildVisit_Continue;
+            }, default);
+            if (Constructors.Count > 0)
+            {
+                foreach (var Constructor in Constructors)
+                {
+                    if (clang.Cursor_getNumArguments(Constructor) != 0 ||
+                        clang.CXXMethod_isDeleted(Constructor) != 0)
+                        continue;
+                    var Access = clang.getCXXAccessSpecifier(Constructor);
+                    if (Access != CX_CXXAccessSpecifier.CX_CXXPrivate)
+                        return true;
+                }
+                return false;
+            }
+            foreach (var Base in Bases)
+            {
+                if (Base.Kind is CXCursor_ClassDecl or CXCursor_StructDecl &&
+                    !HasUsableDefaultConstructor(Base, Visited))
+                    return false;
+            }
+            return true;
+        }
+
+        private static unsafe bool HasPrivateDestructor(CXCursor Type) =>
+            HasPrivateDestructor(Type, new HashSet<CXCursor>());
+
+        private static unsafe bool HasPrivateDestructor(CXCursor Type, HashSet<CXCursor> Visited)
+        {
+            if (!Visited.Add(Type))
+                return false;
             bool bPrivate = false;
             Type.VisitChildren((Child, _, _) =>
             {
                 if (Child.Kind == CXCursor_Destructor &&
                     clang.getCXXAccessSpecifier(Child) == CX_CXXAccessSpecifier.CX_CXXPrivate)
                     bPrivate = true;
+                else if (Child.Kind == CXCursor_CXXBaseSpecifier)
+                {
+                    var Base = clang.getTypeDeclaration(clang.getCursorType(Child));
+                    if (Base.Kind is CXCursor_ClassDecl or CXCursor_StructDecl &&
+                        HasPrivateDestructor(Base, Visited))
+                        bPrivate = true;
+                }
                 return CXChildVisit_Continue;
             }, default);
             return bPrivate;
@@ -557,24 +710,6 @@ namespace AgentEngine.ReflectionCodeGen
             return null;
         }
 
-        // 顶层 cv 不参与函数类型/虚覆盖匹配；引用与指针指向对象的 const/volatile 保留。
-        private static string NormalizeSignatureType(string Type)
-        {
-            Type = Regex.Replace(Type, @"\s+", " ").Trim();
-            if (Type.EndsWith("&", StringComparison.Ordinal))
-                return Type;
-            int Star = Type.LastIndexOf('*');
-            if (Star >= 0)
-            {
-                string Tail = Type[(Star + 1)..].Trim();
-                if (Tail.Length == 0 || Regex.IsMatch(Tail, @"^(?:(?:const|volatile)\s*)+$"))
-                    return Type[..(Star + 1)].TrimEnd();
-            }
-            Type = Regex.Replace(Type, @"^(?:(?:const|volatile)\s+)+", "");
-            Type = Regex.Replace(Type, @"(?:\s+(?:const|volatile))+$", "");
-            return Type.Trim();
-        }
-
         // 用于跨继承层匹配同名同签名的虚覆盖：参数按规范化类型比较，返回类型不参与。
         private static unsafe string MethodKey(CXCursor Method)
         {
@@ -582,7 +717,7 @@ namespace AgentEngine.ReflectionCodeGen
             for (uint Index = 0; Index < clang.Cursor_getNumArguments(Method); ++Index)
             {
                 var Argument = clang.Cursor_getArgument(Method, Index);
-                Parts.Add(NormalizeSignatureType(Canonical(clang.getCursorType(Argument))));
+                Parts.Add(FSTSSignatureKey.NormalizeSignatureType(Canonical(clang.getCursorType(Argument))));
             }
             Parts.Add(clang.CXXMethod_isConst(Method) != 0 ? "const" : "");
             var Ref = clang.Type_getCXXRefQualifier(clang.getCursorType(Method));
@@ -591,14 +726,9 @@ namespace AgentEngine.ReflectionCodeGen
             return string.Join("|", Parts);
         }
 
-        private static string MethodMetadataKey(FSTSMethod Method) =>
-            string.Join("|", new[] { Method.NativeName }
-                .Concat(Method.Parameters.Select(Parameter => NormalizeSignatureType(Parameter.Type.NativeType)))
-                .Concat(new[] { Method.Const ? "const" : "", Method.LValueQualified ? "&" : "" }));
-
         // 收集类自身与继承链中仍未覆盖的纯虚方法，返回需要由 TSOverride 显式覆盖的签名。
         private static unsafe void CollectPureVirtuals(CXCursor Type, HashSet<string> Overrides,
-            List<(string Key, string Name)> Pending)
+            List<FSTSPureVirtual> Pending)
         {
             var Declared = new List<CXCursor>();
             Type.VisitChildren((Child, _, _) =>
@@ -611,7 +741,7 @@ namespace AgentEngine.ReflectionCodeGen
             {
                 string Key = MethodKey(Method);
                 if (clang.CXXMethod_isPureVirtual(Method) != 0 && !Overrides.Contains(Key))
-                    Pending.Add((Key, GetSpelling(Method.Spelling)));
+                    Pending.Add(new FSTSPureVirtual(Key, GetSpelling(Method.Spelling)));
             }
             var Next = new HashSet<string>(Overrides, StringComparer.Ordinal);
             foreach (var Method in Declared)
@@ -630,7 +760,8 @@ namespace AgentEngine.ReflectionCodeGen
 
         private static unsafe FDelegateModel? ReadDelegate(CXCursor Alias, FAnnotationOptions Options,
             string Description, string Origin, List<FSTSType> Types, List<FDelegateModel> Delegates,
-            DiagnosticBag Diagnostics, FExternalMetadata? External = null)
+            DiagnosticBag Diagnostics, FExternalMetadata? External = null,
+            IReadOnlyList<FReflectedType>? Reflected = null)
         {
             string AliasName = GetQualifiedName(Alias, Origin, Diagnostics) ?? "";
             if (AliasName.Length == 0)
@@ -649,7 +780,7 @@ namespace AgentEngine.ReflectionCodeGen
             if (FunctionType.kind is not (CXTypeKind.CXType_FunctionProto or CXTypeKind.CXType_FunctionNoProto))
                 return ErrorTypeScript<FDelegateModel>(Diagnostics, Origin,
                     $"AGENT_DELEGATE alias '{AliasName}' must use a function type");
-            var ReturnType = ClassifyTSType(clang.getResultType(FunctionType), false, Origin, Types, Delegates, Diagnostics, false, External);
+            var ReturnType = ClassifyTSType(clang.getResultType(FunctionType), false, Origin, Types, Delegates, Diagnostics, false, External, false, Reflected);
             if (ReturnType == null)
                 return null;
             if (ReturnType.Kind == FTSTypeKind.Delegate)
@@ -669,7 +800,7 @@ namespace AgentEngine.ReflectionCodeGen
             for (int Index = 0; Index < Count; ++Index)
             {
                 var ParameterType = ClassifyTSType(clang.getArgType(FunctionType, (uint)Index), true, Origin, Types,
-                    Delegates, Diagnostics, false, External);
+                    Delegates, Diagnostics, false, External, false, Reflected);
                 if (ParameterType == null)
                     return null;
                 if (ParameterType.Kind == FTSTypeKind.Delegate)
@@ -725,13 +856,14 @@ namespace AgentEngine.ReflectionCodeGen
                 string Name = Options.TSName ?? NativeName.Split("::")[^1];
                 string Path = CombinePath(NativeNamespacePath(NativeName), Name);
                 string Description = DocCommentParser.Parse(Encoding.UTF8.GetString(Source, 0, (int)GetOffset(Marker.Location)));
-                var PureVirtuals = new List<(string Key, string Name)>();
+                var PureVirtuals = new List<FSTSPureVirtual>();
                 CollectPureVirtuals(NativeType, new HashSet<string>(StringComparer.Ordinal), PureVirtuals);
                 string? BaseNativeName = Reflected.Bases.FirstOrDefault();
                 var ExternalBase = BaseNativeName == null ? null : External?.FindType(BaseNativeName);
                 Types.Add(new(NativeName, Name, Path, Reflected.Kind,
                     Options.TSSubclassable || Annotation == "AGENT_INTERFACE", Description,
-                    HeaderPath(Marker), [], [], [], [], [.. Reflected.Values])
+                    HeaderPath(Marker), [], [], [], [], [.. Reflected.Values.Select(Value =>
+                        new FEnumValue(Value.Name, Value.Value))])
                 {
                     IsAggregate = IsAggregateType(NativeType),
                     HasDeletedDestructor = HasDeletedDestructor(NativeType),
@@ -742,8 +874,9 @@ namespace AgentEngine.ReflectionCodeGen
                     IsInterface = Annotation == "AGENT_INTERFACE",
                     HasVirtualDestructor = HasVirtualDestructor(NativeType),
                     BaseNativeName = BaseNativeName,
-                    BaseTSType = ExternalBase?.TSPath,
-                    BaseImportSpecifier = ExternalBase?.ImportSpecifier
+                    BaseTSType = ExternalBase == null ? null : ExternalBase.Module + "." + ExternalBase.TSPath,
+                    BaseImportSpecifier = ExternalBase?.ImportSpecifier,
+                    BaseExternalModule = ExternalBase?.Module
                 });
                 TypeCursors[NativeName] = NativeType;
                 Builders[NativeName] = new FSTSTypeBuilder(Types[^1]);
@@ -775,7 +908,8 @@ namespace AgentEngine.ReflectionCodeGen
                     }
                     string Description = DocCommentParser.Parse(
                         Encoding.UTF8.GetString(Source, 0, (int)GetOffset(Marker.Location)));
-                    var Model = ReadDelegate(Alias, Options, Description, Origin, Types, Delegates, Diagnostics, External);
+                    var Model = ReadDelegate(Alias, Options, Description, Origin, Types, Delegates, Diagnostics,
+                        External, ReflectedTypes);
                     if (Model != null)
                         Delegates.Add(Model);
                 }
@@ -824,7 +958,7 @@ namespace AgentEngine.ReflectionCodeGen
                     string NativePath = Type.NativeName + "::" + NativeMember;
                     if (Annotation == "AGENT_PROPERTY" && Target.Kind is CXCursor_FieldDecl or CXCursor_VarDecl)
                     {
-                        var PropertyType = ClassifyTSType(clang.getCursorType(Target), false, Origin, Types, Delegates, Diagnostics, false, External);
+                        var PropertyType = ClassifyTSType(clang.getCursorType(Target), false, Origin, Types, Delegates, Diagnostics, false, External, false, ReflectedTypes);
                         if (PropertyType == null)
                             return null;
                         bool bConstant = Regex.IsMatch(Encoding.UTF8.GetString(Source,
@@ -856,10 +990,10 @@ namespace AgentEngine.ReflectionCodeGen
                         string? Computed = Spec == CXCursor_ExceptionSpecificationKind.CXCursor_ExceptionSpecificationKind_ComputedNoexcept
                             ? ComputedNoexceptExpression(Target, Unit) : null;
                         var RefQualifier = clang.Type_getCXXRefQualifier(clang.getCursorType(Target));
-                        var Parameters = ReadTSParameters(Target, Origin, Types, Delegates, Diagnostics, External);
+                        var Parameters = ReadTSParameters(Target, Origin, Types, Delegates, Diagnostics, External, ReflectedTypes);
                         if (Parameters == null)
                             return null;
-                        var ReturnType = ReadTSReturn(Target, Origin, Types, Delegates, Diagnostics, true, External);
+                        var ReturnType = ReadTSReturn(Target, Origin, Types, Delegates, Diagnostics, true, External, ReflectedTypes);
                         if (ReturnType == null)
                             return null;
                         int Defaults = CountDefaults(Target, Source);
@@ -895,7 +1029,7 @@ namespace AgentEngine.ReflectionCodeGen
                         var Access = clang.getCXXAccessSpecifier(Target);
                         bool bProtected = Access == CX_CXXAccessSpecifier.CX_CXXProtected ||
                             (Type.Subclassable && bAbstract) || Type.IsInterface;
-                        var Parameters = ReadTSParameters(Target, Origin, Types, Delegates, Diagnostics, External);
+                        var Parameters = ReadTSParameters(Target, Origin, Types, Delegates, Diagnostics, External, ReflectedTypes);
                         if (Parameters == null)
                             return null;
                         int Defaults = CountDefaults(Target, Source);
@@ -951,10 +1085,10 @@ namespace AgentEngine.ReflectionCodeGen
                         return null;
                     string Name = Options.TSName ?? GetSpelling(Function.Spelling);
                     string Path = CombinePath(NamespacePath(Function), Name);
-                    var Parameters = ReadTSParameters(Function, Origin, Types, Delegates, Diagnostics, External);
+                    var Parameters = ReadTSParameters(Function, Origin, Types, Delegates, Diagnostics, External, ReflectedTypes);
                     if (Parameters == null)
                         return null;
-                    var ReturnType = ReadTSReturn(Function, Origin, Types, Delegates, Diagnostics, true, External);
+                    var ReturnType = ReadTSReturn(Function, Origin, Types, Delegates, Diagnostics, true, External, ReflectedTypes);
                     if (ReturnType == null)
                         return null;
                     int Defaults = CountDefaults(Function, Source);
@@ -991,7 +1125,7 @@ namespace AgentEngine.ReflectionCodeGen
                 string NativePath = GetQualifiedName(Variable, Origin, Diagnostics) ?? "";
                 if (NativePath.Length == 0)
                     return null;
-                var VariableType = ClassifyTSType(clang.getCursorType(Variable), false, Origin, Types, Delegates, Diagnostics, false, External);
+                var VariableType = ClassifyTSType(clang.getCursorType(Variable), false, Origin, Types, Delegates, Diagnostics, false, External, false, ReflectedTypes);
                 if (VariableType == null)
                     return null;
                 string NativeVariable = GetSpelling(Variable.Spelling);
@@ -1020,11 +1154,16 @@ namespace AgentEngine.ReflectionCodeGen
             for (int TypeIndex = 0; TypeIndex < Types.Count; ++TypeIndex)
             {
                 var Type = Builders[Types[TypeIndex].NativeName].Build();
-                if (Type.IsInterface && Type.Constructors.Length == 0)
+                if (Type.IsInterface && Type.Constructors.Length == 0 &&
+                    !HasDeclaredConstructor(TypeCursors[Type.NativeName]) &&
+                    HasUsableDefaultConstructor(TypeCursors[Type.NativeName]))
                 {
                     string Signature = Type.NativeName.Split("::")[^1] + "()";
                     Builders[Type.NativeName].AddConstructor(
-                        new FSTSConstructor(Signature, [], 0, Type.Origin, [], true));
+                        new FSTSConstructor(Signature, [], 0, Type.Origin, [], true)
+                        {
+                            Access = AccessKind.Protected
+                        });
                     Type = Builders[Type.NativeName].Build();
                 }
                 Types[TypeIndex] = Type;

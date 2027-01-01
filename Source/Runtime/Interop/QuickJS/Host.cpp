@@ -1,16 +1,20 @@
 #include "Host.h"
 
+#include <quickjs.h>
+
 #include <AgentEngine/Interop/NAPI.h>
 #include "Shim.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -18,6 +22,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -158,9 +163,14 @@ namespace AgentEngine::Interop::QuickJS
         {
             Pool = Options.ThreadPool ? Options.ThreadPool
                                       : std::make_shared<AgentEngine::FThreadPool>(Options.WorkerThreads);
-            Logger = Options.Logger ? Options.Logger : std::make_shared<AgentEngine::FLogger>();
-            if (Options.LogSink)
-                Logger->AddSink(Options.LogSink);
+            // 外部共享 Logger 不追加任何 sink：LogSink 由 Log() 按同一最低级别过滤后直接分发，
+            // 避免 Host 构造/析构永久改变调用方共享的日志器。
+            if (!Options.Logger)
+            {
+                Logger = std::make_shared<AgentEngine::FLogger>();
+                if (Options.LogSink)
+                    Logger->AddSink(Options.LogSink);
+            }
         }
 
         HostOptions Options;
@@ -184,7 +194,33 @@ namespace AgentEngine::Interop::QuickJS
 
         void Log(ELogLevel Level, std::string_view Category, std::string_view Message)
         {
-            Logger->Log(Level, Category, Message);
+            if (Options.Logger)
+            {
+                Options.Logger->Log(Level, Category, Message);
+                if (Options.LogSink &&
+                    static_cast<std::uint8_t>(Level) >=
+                        static_cast<std::uint8_t>(Options.Logger->MinimumLevel()))
+                {
+                    FLogRecord Record;
+                    Record.Level = Level;
+                    Record.Category.assign(Category);
+                    Record.Message.assign(Message);
+                    Record.Timestamp = std::chrono::system_clock::now();
+                    Record.Thread = std::this_thread::get_id();
+                    try
+                    {
+                        Options.LogSink(Record);
+                    }
+                    catch (...)
+                    {
+                        std::fprintf(stderr, "FLogger sink threw while handling level %s\n",
+                                     ToString(Level));
+                    }
+                }
+                return;
+            }
+            if (Logger)
+                Logger->Log(Level, Category, Message);
         }
 
         void CheckPendingModules()
@@ -220,9 +256,15 @@ namespace AgentEngine::Interop::QuickJS
         void SetValueError(JSValue Value, const char* Fallback)
         {
             const char* Text = JS_ToCString(Context, Value);
-            std::string Message = Text && Text[0] != '\0' ? std::string(Text) : std::string(Fallback);
+            std::string Message;
+            if (Text && Text[0] != '\0')
+                Message = Text;
+            else
+                Message = Fallback;
             if (Text)
                 JS_FreeCString(Context, Text);
+            else
+                JS_FreeValue(Context, JS_GetException(Context));
 
             if (!JS_IsObject(Value))
             {
@@ -293,13 +335,33 @@ namespace AgentEngine::Interop::QuickJS
             Timers.clear();
         }
 
+        std::uint32_t AllocateTimerId()
+        {
+            for (std::size_t Attempt = 0; Attempt <= Timers.size(); ++Attempt)
+            {
+                std::uint32_t Candidate = NextTimerId;
+                if (Candidate == 0)
+                    Candidate = 1;
+                NextTimerId = Candidate + 1;
+                if (NextTimerId == 0)
+                    NextTimerId = 1;
+                if (!Timers.contains(Candidate))
+                    return Candidate;
+            }
+            return 0;
+        }
+
         std::uint32_t SetTimer(JSContext* Ctx, JSValueConst Callback,
                                std::chrono::milliseconds Delay, bool bRepeat,
                                std::vector<JSValue> Args)
         {
-            std::uint32_t Id = NextTimerId++;
-            if (NextTimerId == 0)
-                NextTimerId = 1;
+            const std::uint32_t Id = AllocateTimerId();
+            if (Id == 0)
+            {
+                for (JSValue Arg : Args)
+                    JS_FreeValue(Ctx, Arg);
+                return 0;
+            }
             TimerEntry Entry;
             Entry.Id = Id;
             Entry.Callback = JS_DupValue(Ctx, Callback);
@@ -307,7 +369,21 @@ namespace AgentEngine::Interop::QuickJS
             Entry.Due = std::chrono::steady_clock::now() + Delay;
             Entry.Interval = Delay;
             Entry.bRepeat = bRepeat;
-            Timers.emplace(Id, std::move(Entry));
+            try
+            {
+                auto [It, bInserted] = Timers.try_emplace(Id);
+                if (!bInserted)
+                {
+                    FreeTimer(Ctx, Entry);
+                    return 0;
+                }
+                It->second = std::move(Entry);
+            }
+            catch (...)
+            {
+                FreeTimer(Ctx, Entry);
+                return 0;
+            }
             return Id;
         }
 
@@ -665,38 +741,56 @@ namespace AgentEngine::Interop::QuickJS
         JSValue TimerFunction(JSContext* Context, JSValueConst, int ArgCount,
                               JSValueConst* Args, int Magic, JSValue* FunctionData)
         {
-            Host::Impl* Owner = OwnerFromFunctionData(Context, FunctionData);
-            if (!Owner)
-                return JS_UNDEFINED;
-            if (Magic == 2 || Magic == 3)
-            {
-                if (ArgCount >= 1)
-                {
-                    std::uint32_t Id = 0;
-                    if (JS_ToUint32(Context, &Id, Args[0]) < 0)
-                        JS_FreeValue(Context, JS_GetException(Context));
-                    else
-                        Owner->ClearTimer(Context, Id);
-                }
-                return JS_UNDEFINED;
-            }
-            if (ArgCount < 1 || !JS_IsFunction(Context, Args[0]))
-            {
-                JS_ThrowTypeError(Context, "timer callback must be a function");
-                return JS_EXCEPTION;
-            }
-            std::int32_t Delay = 0;
-            if (ArgCount >= 2 && JS_ToInt32(Context, &Delay, Args[1]) < 0)
-                JS_FreeValue(Context, JS_GetException(Context));
-            if (Delay < 0)
-                Delay = 0;
             std::vector<JSValue> TimerArgs;
-            TimerArgs.reserve(static_cast<std::size_t>(std::max(0, ArgCount - 2)));
-            for (int Index = 2; Index < ArgCount; ++Index)
-                TimerArgs.push_back(JS_DupValue(Context, Args[Index]));
-            const std::uint32_t Id = Owner->SetTimer(
-                Context, Args[0], std::chrono::milliseconds(Delay), Magic == 1, std::move(TimerArgs));
-            return JS_NewUint32(Context, Id);
+            try
+            {
+                Host::Impl* Owner = OwnerFromFunctionData(Context, FunctionData);
+                if (!Owner)
+                    return JS_UNDEFINED;
+                if (Magic == 2 || Magic == 3)
+                {
+                    if (ArgCount >= 1)
+                    {
+                        std::uint32_t Id = 0;
+                        if (JS_ToUint32(Context, &Id, Args[0]) < 0)
+                            JS_FreeValue(Context, JS_GetException(Context));
+                        else
+                            Owner->ClearTimer(Context, Id);
+                    }
+                    return JS_UNDEFINED;
+                }
+                if (ArgCount < 1 || !JS_IsFunction(Context, Args[0]))
+                {
+                    JS_ThrowTypeError(Context, "timer callback must be a function");
+                    return JS_EXCEPTION;
+                }
+                double DelayMs = 0.0;
+                if (ArgCount >= 2 && JS_ToFloat64(Context, &DelayMs, Args[1]) < 0)
+                {
+                    JS_FreeValue(Context, JS_GetException(Context));
+                    DelayMs = 0.0;
+                }
+                if (!std::isfinite(DelayMs) || DelayMs < 0.0)
+                    DelayMs = 0.0;
+                constexpr double MaxTimerDelayMs =
+                    static_cast<double>(std::numeric_limits<std::int32_t>::max());
+                if (DelayMs > MaxTimerDelayMs)
+                    DelayMs = MaxTimerDelayMs;
+                TimerArgs.reserve(static_cast<std::size_t>(std::max(0, ArgCount - 2)));
+                for (int Index = 2; Index < ArgCount; ++Index)
+                    TimerArgs.push_back(JS_DupValue(Context, Args[Index]));
+                const std::uint32_t Id = Owner->SetTimer(
+                    Context, Args[0],
+                    std::chrono::milliseconds(static_cast<std::int64_t>(DelayMs)), Magic == 1,
+                    std::move(TimerArgs));
+                return JS_NewUint32(Context, Id);
+            }
+            catch (...)
+            {
+                for (JSValue Arg : TimerArgs)
+                    JS_FreeValue(Context, Arg);
+                return JS_ThrowInternalError(Context, "timer operation failed");
+            }
         }
     }
 
@@ -949,6 +1043,8 @@ namespace AgentEngine::Interop::QuickJS
 
     bool Host::ExecuteModule(std::string_view Source, std::string_view Name)
     {
+        if (!State || !State->Context)
+            return false;
         State->Error.clear();
         State->bError = false;
         std::string Code(Source);
@@ -985,6 +1081,8 @@ namespace AgentEngine::Interop::QuickJS
 
     bool Host::Tick()
     {
+        if (!State || !State->Context || !State->Runtime)
+            return false;
         bool bWork = State->FireDueTimers();
         for (napi_env Env : State->Envs)
             bWork = PumpEnv(Env) || bWork;
@@ -1014,7 +1112,7 @@ namespace AgentEngine::Interop::QuickJS
 
     void Host::CollectGarbage()
     {
-        if (State->Runtime)
+        if (State && State->Runtime)
             JS_RunGC(State->Runtime);
     }
 

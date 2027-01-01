@@ -7,7 +7,7 @@
 `<AgentEngine/Core/Async/Cancellation.h>` 提供 `FCancellationSource` 与 `FCancellationToken`。
 
 - 令牌是可复制的值语义对象，所有副本共享同一取消状态。
-- `Register(std::function<void()>)` 线程安全，返回 `FDelegateHandle`；令牌已取消时立即同步调用并返回无效句柄。
+- `Register(std::function<void()>)` 线程安全，返回 `FDelegateHandle`；令牌已取消时立即同步调用并返回无效句柄。`Unregister(FDelegateHandle)` 移除活动注册项并作废句柄，对默认令牌、无效句柄与已取消令牌安全幂等。
 - `Cancel()` 幂等，在锁外依次调用回调；单个回调抛出异常不会阻止后续回调。
 - 取消源析构时自动触发取消，令牌在取消源销毁后仍保持已取消状态。
 
@@ -16,8 +16,7 @@
 `<AgentEngine/Core/Async/ThreadPool.h>` 提供固定 worker 数量的 `FThreadPool`。
 
 - `Submit` 接受 `std::move_only_function<void()>`，停止后返回 `false`。
-- `Drain()` 等待队列为空且所有已开始任务完成；`Shutdown()` 排空队列并 join 全部可 join 的 worker，可重复调用。从 worker 内调用时当前线程无法 join 自身，会被 detach；共享状态保证其余 worker 正常 join，且即使宿主在 worker 内销毁线程池也不会触发 `std::terminate`。
-- worker 内任务抛出的异常被隔离并上报 stderr，不会终止线程池。
+- `Drain()` 等待队列为空且所有已开始任务完成；`Shutdown()` 排空队列并 join 全部可 join 的 worker，可重复调用。worker 标识在启动时记录为不可变集合，`Shutdown()` 在锁内把线程对象移出共享状态后再 join/detach，支持并发关闭与 worker 内关闭；启动部分失败会回收已创建 worker。worker 内任务抛出的异常被隔离并上报 stderr，不会终止线程池。
 
 ## 日志
 
@@ -31,7 +30,7 @@
 
 `<AgentEngine/Core/Memory/ByteBuffer.h>` 提供 `FByteBuffer` 与 `FByteSpan`。
 
-- `FByteBuffer` 是底层固定为 `std::vector<std::byte>` 的强类型容器，支持 span/vector 构造、追加、裁剪、清空和相等比较。
+- `FByteBuffer` 是底层固定为 `std::vector<std::byte>` 的强类型容器，支持 span/vector 构造、追加、裁剪、清空和相等比较；`Append` 检测源区间与底层存储重叠，自追加或追加自身 span 时先拷贝再扩容，避免 UAF。
 - `FByteSpan` 是 `std::span<const std::byte>` 别名，`Span()` 提供只读视图，`MutableSpan()` 提供可写视图。
 - 与 `std::vector<std::uint8_t>` 的数值序列语义分离，避免 TypeScript 映射混淆。
 
@@ -40,5 +39,5 @@
 `<AgentEngine/Core/Serialization/Json.h>` 提供零依赖 RFC 8259 `FJsonValue`。
 
 - `std::variant` DOM 区分 null、bool、int64、double、string、array、object；对象使用有序 map，序列化结果逐字节确定。
-- `Parse(std::string_view)` 返回 `std::expected<FJsonValue, std::string>`，校验完整输入、重复键、控制字符、代理对、数字范围与嵌套深度。
+- `Parse(std::string_view)` 返回 `std::expected<FJsonValue, std::string>`，校验完整输入、重复键、控制字符、原始 UTF-8 合法性、代理对、数字范围与嵌套深度；合法浮点下溢（如 `1e-400`）解析为 0，上溢仍报错。
 - `Serialize(bool bPretty = false)` 支持紧凑与两空格缩进输出；非有限浮点数拒绝序列化。

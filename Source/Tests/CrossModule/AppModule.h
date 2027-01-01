@@ -32,6 +32,16 @@ namespace AgentApp
     AGENT_FUNCTION(TSExport)
     AgentCore::CoreOptions EchoCoreOptions(AgentCore::CoreOptions Input);
 
+    AGENT_STRUCT(TSExport, TSName = "Config")
+    struct AppConfig
+    {
+        AGENT_PROPERTY(TSExport, TSReadWrite)
+        int Value{};
+    };
+
+    AGENT_FUNCTION(TSExport)
+    AppConfig EchoAppConfig(AppConfig Input);
+
     AGENT_FUNCTION(TSExport)
     std::variant<AgentEngine::FByteBuffer, std::string> ByteOrText(
         std::variant<AgentEngine::FByteBuffer, std::string> Input);

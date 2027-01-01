@@ -65,6 +65,7 @@ namespace AgentEngine::Interop::Detail
 
     napi_value ToJS(napi_env Env, Runtime& Runtime, const std::any& Value)
     {
+        Runtime.RefreshTypesSnapshot();
         if (!Value.has_value())
             return Undefined(Env);
         if (Runtime.FastScalars)
@@ -97,7 +98,7 @@ namespace AgentEngine::Interop::Detail
             if (Type == typeid(long double))
                 return Floating<long double>(Env, Value);
         }
-        if (const auto* Descriptor = Runtime.Types.FindDescriptor(Value.type()))
+        if (const auto* Descriptor = Runtime.Types().FindDescriptor(Value.type()))
         {
             switch (Descriptor->Kind)
             {
@@ -185,7 +186,7 @@ namespace AgentEngine::Interop::Detail
         {
             if (Info->Kind == TypeKind::Enum)
             {
-                auto Name = Runtime.Types.Types().EnumToString(Value);
+                auto Name = Runtime.Types().Types().EnumToString(Value);
                 if (!Name)
                     throw std::runtime_error(ReflectionMessage(Name.error()));
                 return String(Env, *Name);
@@ -339,7 +340,7 @@ namespace AgentEngine::Interop::Detail
         NativeObject Result = Record->Native;
         if (Result.Type != Type)
         {
-            auto Upcast = Runtime.Types.Types().Upcast(Result.Type, Result.Pointer, Result.ReadOnly, Type);
+            auto Upcast = Runtime.Types().Types().Upcast(Result.Type, Result.Pointer, Result.ReadOnly, Type);
             if (!Upcast)
                 throw Error("INVALID_VALUE", "Class object type mismatch");
             Result.Pointer = Upcast->Address();
@@ -568,9 +569,9 @@ namespace AgentEngine::Interop::Detail
                 return ToFloating<long double>(Env, Value);
         }
 
-        if (const auto* Delegate = Runtime.Types.FindDelegate(Type))
+        if (const auto* Delegate = Runtime.Types().FindDelegate(Type))
             return ToNativeDelegate(Env, Runtime, Value, *Delegate);
-        if (const auto* Descriptor = Runtime.Types.FindDescriptor(Type))
+        if (const auto* Descriptor = Runtime.Types().FindDescriptor(Type))
         {
             switch (Descriptor->Kind)
             {
@@ -661,11 +662,28 @@ namespace AgentEngine::Interop::Detail
                     void* Data = nullptr;
                     napi_value ArrayBuffer = nullptr;
                     std::size_t ByteOffset = 0;
-                    Check(napi_get_typedarray_info(Env, Value, &ArrayType, &Length, &Data, &ArrayBuffer,
-                                                   &ByteOffset),
-                          "napi_get_typedarray_info");
+                    const napi_status InfoStatus = napi_get_typedarray_info(
+                        Env, Value, &ArrayType, &Length, &Data, &ArrayBuffer, &ByteOffset);
+                    if (InfoStatus == napi_pending_exception)
+                    {
+                        // QuickJS 对 detached Uint8Array 抛 TypeError；统一按 INVALID_VALUE 处理。
+                        ClearPendingException(Env);
+                        throw Error("INVALID_VALUE",
+                                    "Byte buffer arguments must not use a detached ArrayBuffer");
+                    }
+                    Check(InfoStatus, "napi_get_typedarray_info");
                     if (ArrayType != napi_uint8_array)
                         throw std::runtime_error("Byte buffer arguments must be Uint8Array values");
+                    if (!ArrayBuffer)
+                        throw Error("INVALID_VALUE", "Byte buffer arguments must use an ArrayBuffer");
+                    bool bDetached = false;
+                    Check(napi_is_detached_arraybuffer(Env, ArrayBuffer, &bDetached),
+                          "napi_is_detached_arraybuffer");
+                    if (bDetached)
+                        throw Error("INVALID_VALUE",
+                                    "Byte buffer arguments must not use a detached ArrayBuffer");
+                    if (!Data && Length != 0)
+                        throw Error("INVALID_VALUE", "Byte buffer storage is unavailable");
                     std::span<const std::byte> Bytes(static_cast<const std::byte*>(Data), Length);
                     if (Descriptor->bBytesView && ByteLifetimes)
                     {
@@ -710,13 +728,16 @@ namespace AgentEngine::Interop::Detail
                         }
                         catch (const Error& ConversionError)
                         {
-                            if (ConversionError.Code != "INVALID_VALUE" &&
-                                ConversionError.Code != "DISPOSED_OBJECT")
+                            if (ConversionError.Code != "INVALID_VALUE")
                                 throw;
+                            if (HasPendingException(Env))
+                                throw JsErrorPending{};
                             LastError = ConversionError.what();
                         }
                         catch (const std::exception& ConversionError)
                         {
+                            if (HasPendingException(Env))
+                                throw JsErrorPending{};
                             LastError = ConversionError.what();
                         }
                         if (!bMatched)
@@ -755,7 +776,7 @@ namespace AgentEngine::Interop::Detail
             if (KindOf(Env, Value) != napi_string)
                 throw std::runtime_error("Enum arguments must be strings");
             const auto Name = GetString(Env, Value);
-            auto Result = Runtime.Types.Types().EnumFromString(Info->Name, Name);
+            auto Result = Runtime.Types().Types().EnumFromString(Info->Name, Name);
             if (!Result)
                 throw std::runtime_error("Unknown enum name '" + Name + "'");
             return std::move(*Result);
@@ -765,7 +786,7 @@ namespace AgentEngine::Interop::Detail
             const auto* Export = FindExport(Runtime, Info);
             if (!Export || !Export->Construct)
                 throw std::runtime_error("Struct '" + Info->Name + "' has no value factory");
-            if (KindOf(Env, Value) != napi_object || IsNull(Env, Value))
+            if (!IsPlainObject(Env, Value))
                 throw std::runtime_error("Struct arguments must be plain objects");
             auto Keys = OwnKeys(Env, Value);
             std::set<std::string, std::less<>> Known;
@@ -853,6 +874,7 @@ namespace AgentEngine::Interop::Detail
                       std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes,
                       std::vector<std::shared_ptr<AgentEngine::FByteBuffer>>* ByteLifetimes)
     {
+        Runtime.RefreshTypesSnapshot();
         try
         {
             return ToNativeImpl(Env, Runtime, Value, Type, Lifetimes, BorrowScopes, ByteLifetimes);
@@ -895,11 +917,12 @@ namespace AgentEngine::Interop::Detail
                                         std::span<const std::string> Names,
                                         bool bRetainLifetimes)
     {
+        Runtime.RefreshTypesSnapshot();
         ConvertedArguments Result;
         Result.Count = Count;
         auto* Lifetimes = bRetainLifetimes ? &Result.Lifetimes : nullptr;
         auto* BorrowScopes = bRetainLifetimes ? nullptr : &Result.BorrowScopes;
-        auto* ByteLifetimes = bRetainLifetimes ? &Result.ByteLifetimes : nullptr;
+        auto* ByteLifetimes = &Result.ByteLifetimes;
         if (Count <= ConvertedArguments::InlineCapacity)
         {
             for (std::size_t I = 0; I < Count; ++I)

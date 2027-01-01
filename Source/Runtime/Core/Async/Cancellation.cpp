@@ -75,6 +75,23 @@ namespace AgentEngine
         return Handle;
     }
 
+    bool FCancellationToken::Unregister(FDelegateHandle Handle)
+    {
+        if (!State)
+            return false;
+        std::lock_guard Lock(State->Mutex);
+        for (auto It = State->Entries.begin(); It != State->Entries.end(); ++It)
+        {
+            if (It->Handle.GetToken() != Handle.GetToken())
+                continue;
+            if (It->Handle.GetToken())
+                It->Handle.GetToken()->Valid.store(false, std::memory_order_release);
+            State->Entries.erase(It);
+            return true;
+        }
+        return false;
+    }
+
     FCancellationSource::FCancellationSource()
         : State(std::make_shared<FCancellationToken::FState>())
     {

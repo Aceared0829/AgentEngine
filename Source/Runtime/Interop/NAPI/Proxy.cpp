@@ -282,7 +282,7 @@ namespace AgentEngine::Interop::Detail
                 throw Error("INTERNAL_ERROR",
                             "TypeScript override invocation from another thread is not supported");
             std::string NameCopy(Name);
-            std::vector<std::any> ArgsSnapshot(Args.begin(), Args.end());
+            ArgumentSnapshot ArgsSnapshot = SnapshotArguments(Args);
             auto ActiveRef = Context.ActiveCounter.lock();
             auto ActiveHold = ActiveRef ? std::make_shared<ProxyActiveGuard>(std::move(ActiveRef))
                                         : std::shared_ptr<ProxyActiveGuard>{};
@@ -296,7 +296,7 @@ namespace AgentEngine::Interop::Detail
                         throw Error("DISPOSED_OBJECT", "Disposed class object");
                     ScopedBorrowScope ScopeGuard(Borrow);
                     ProxyInvokeOutcome Outcome;
-                    Outcome.Value = ProxyInvokeOnScriptThread(*ContextPtr, NameCopy, ArgsSnapshot,
+                    Outcome.Value = ProxyInvokeOnScriptThread(*ContextPtr, NameCopy, ArgsSnapshot.Values,
                                                               &Outcome.Invoked);
                     return std::any(std::move(Outcome));
                 });
@@ -363,6 +363,10 @@ namespace AgentEngine::Interop::Detail
             for (std::size_t Index = 0; Index < Args.size(); ++Index)
                 Values[Index] = ToJS(Env, *Owner, Args[Index]);
         }
+        catch (const JsErrorPending&)
+        {
+            throw;
+        }
         catch (...)
         {
             ClearPendingException(Env);
@@ -383,6 +387,10 @@ namespace AgentEngine::Interop::Detail
         {
             return ToNativeWithContext(Env, *Owner, Result, Entry->ReturnType,
                                        "result of TypeScript override '" + std::string(Name) + "'");
+        }
+        catch (const JsErrorPending&)
+        {
+            throw;
         }
         catch (...)
         {

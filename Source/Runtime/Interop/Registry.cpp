@@ -191,6 +191,11 @@ namespace AgentEngine::Interop
 
     RegistrationResult Registry::AddType(TypeExport Entry)
     {
+        return AddTypeInternal(std::move(Entry), true);
+    }
+
+    RegistrationResult Registry::AddTypeInternal(TypeExport Entry, bool bReserveExportName)
+    {
         if (!Entry.Describe)
             return std::unexpected("Type '" + Entry.Name + "' has no native description");
         const std::string_view ExportKind = Entry.Kind == AgentEngine::TypeKind::Class ? "class" :
@@ -198,8 +203,15 @@ namespace AgentEngine::Interop
         const auto RegisteringType = Entry.Kind == AgentEngine::TypeKind::Class ||
                                              Entry.Kind == AgentEngine::TypeKind::Struct
                                          ? Entry.Name : std::string_view{};
-        if (auto Result = ReserveName(Entry.Name, ExportKind, {}, RegisteringType); !Result)
-            return Result;
+        if (bReserveExportName)
+        {
+            if (auto Result = ReserveName(Entry.Name, ExportKind, {}, RegisteringType); !Result)
+                return Result;
+        }
+        else if (Entry.Name.empty())
+        {
+            return std::unexpected("Empty type export name");
+        }
         if (HasDuplicateNames(Entry.Properties))
             return std::unexpected("Type '" + Entry.Name + "' has duplicate property names");
         if (HasDuplicateNames(Entry.Methods))
@@ -308,7 +320,8 @@ namespace AgentEngine::Interop
         Entry.NativeType = NativeType;
         TypeEntries.push_back(std::move(Entry));
         NativeNames.emplace(NativeType, NativeName);
-        ExportNames.emplace(ExportName, std::string(ExportKind));
+        if (bReserveExportName)
+            ExportNames.emplace(ExportName, std::string(ExportKind));
         return {};
     }
 
@@ -336,18 +349,51 @@ namespace AgentEngine::Interop
 
     RegistrationResult Registry::MergeFrom(const Registry& Other)
     {
+        Registry Pending = *this;
+        if (auto Result = Pending.MergeFromInPlace(Other); !Result)
+            return Result;
+        *this = std::move(Pending);
+        return {};
+    }
+
+    RegistrationResult Registry::MergeFromInPlace(const Registry& Other)
+    {
+        if (this == &Other)
+            return {};
+        // 模块导出名只在单个模块内唯一；合并时按原生类型归一化，不把其他模块的 TS 名与当前模块冲突。
         for (const auto& Entry : Other.TypeEntries)
         {
-            if (const auto* Existing = FindNative(Entry.NativeType))
+            if (Entry.NativeName.empty() || Entry.NativeType == typeid(void))
+                return std::unexpected("Type export '" + Entry.Name + "' has no native description");
+            if (const auto* Existing = Reflection.Find(Entry.NativeName))
             {
-                if (Existing->Name != Entry.NativeName)
+                if (Existing->NativeType != Entry.NativeType)
                     return std::unexpected("Conflicting native type '" + Entry.NativeName +
                                            "' for module type '" + Entry.Name + "'");
+                if (const auto Mapped = NativeNames.find(Entry.NativeType);
+                    Mapped != NativeNames.end() && Mapped->second != Entry.NativeName)
+                    return std::unexpected("Conflicting native type '" + Entry.NativeName +
+                                           "' for module type '" + Entry.Name + "'");
+                NativeNames.emplace(Entry.NativeType, Entry.NativeName);
+                const bool bHasExport = std::any_of(
+                    TypeEntries.begin(), TypeEntries.end(),
+                    [&](const TypeExport& ExistingEntry)
+                    { return ExistingEntry.NativeType == Entry.NativeType; });
+                if (!bHasExport)
+                {
+                    TypeExport Copy = Entry;
+                    TypeEntries.push_back(std::move(Copy));
+                }
                 continue;
             }
-            if (auto Result = AddType(Entry); !Result)
+            if (NativeNames.contains(Entry.NativeType))
+                return std::unexpected("Conflicting native type '" + Entry.NativeName +
+                                       "' for module type '" + Entry.Name + "'");
+            if (auto Result = AddTypeInternal(Entry, false); !Result)
                 return Result;
         }
+        // 反射表中的未导出类型可以与导出类型以任意顺序出现：上面的循环已处理已存在反射类型，
+        // 这里只补入没有 TypeExport 的反射类型。
         if (auto Result = Reflection.MergeFrom(Other.Reflection); !Result)
             return Result;
         for (const auto& [Type, Descriptor] : Other.Descriptors)
@@ -364,7 +410,7 @@ namespace AgentEngine::Interop
                     return std::unexpected("Conflicting delegate native type '" + Delegate.NativeName + "'");
                 continue;
             }
-            if (auto Result = AddDelegate(Delegate); !Result)
+            if (auto Result = AddDelegateInternal(Delegate, false); !Result)
                 return Result;
         }
         Resolve();
@@ -475,6 +521,11 @@ namespace AgentEngine::Interop
 
     RegistrationResult Registry::AddDelegate(DelegateDescriptor Entry)
     {
+        return AddDelegateInternal(std::move(Entry), true);
+    }
+
+    RegistrationResult Registry::AddDelegateInternal(DelegateDescriptor Entry, bool bReserveExportName)
+    {
         if (Entry.Name.empty() || Entry.NativeName.empty())
             return std::unexpected("Delegate descriptor has an empty name");
         if (Entry.NativeType == typeid(void))
@@ -496,11 +547,15 @@ namespace AgentEngine::Interop
             return std::unexpected("Delegate '" + Entry.Name + "' has mismatched parameter names");
         if (DelegateIndex.find(Entry.NativeType) != DelegateIndex.end())
             return std::unexpected("Duplicate delegate native type '" + Entry.NativeName + "'");
-        if (auto Result = ReserveName(Entry.Name, "delegate"); !Result)
-            return Result;
+        if (bReserveExportName)
+        {
+            if (auto Result = ReserveName(Entry.Name, "delegate"); !Result)
+                return Result;
+        }
         DelegateIndex.emplace(Entry.NativeType, DelegateEntries.size());
         DelegateEntries.push_back(std::move(Entry));
-        ExportNames.emplace(DelegateEntries.back().Name, "delegate");
+        if (bReserveExportName)
+            ExportNames.emplace(DelegateEntries.back().Name, "delegate");
         return {};
     }
 

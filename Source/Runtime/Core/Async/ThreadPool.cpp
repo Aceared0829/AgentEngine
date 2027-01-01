@@ -15,9 +15,21 @@ namespace AgentEngine
             if (WorkerCount == 0)
                 WorkerCount = 1;
             Workers.reserve(WorkerCount);
+            WorkerIds.reserve(WorkerCount);
             auto Self = shared_from_this();
-            for (std::size_t Index = 0; Index < WorkerCount; ++Index)
-                Workers.emplace_back([Self] { Self->WorkerLoop(); });
+            try
+            {
+                for (std::size_t Index = 0; Index < WorkerCount; ++Index)
+                {
+                    Workers.emplace_back([Self] { Self->WorkerLoop(); });
+                    WorkerIds.push_back(Workers.back().get_id());
+                }
+            }
+            catch (...)
+            {
+                Shutdown();
+                throw;
+            }
         }
 
         bool Submit(std::move_only_function<void()> Task)
@@ -43,32 +55,36 @@ namespace AgentEngine
         bool IsWorkerThreadLocked() const
         {
             const auto Current = std::this_thread::get_id();
-            for (const auto& Worker : Workers)
-                if (Worker.joinable() && Worker.get_id() == Current)
+            for (const auto& WorkerId : WorkerIds)
+                if (WorkerId == Current)
                     return true;
             return false;
         }
 
         void Shutdown()
         {
-            std::unique_lock Lock(Mutex);
-            if (bShutdown)
-                return;
-            if (bShuttingDown)
+            std::vector<std::thread> LocalWorkers;
             {
-                // A worker cannot wait for a shutdown that may be joining it.
-                if (IsWorkerThreadLocked())
+                std::unique_lock Lock(Mutex);
+                if (bShutdown)
                     return;
-                ShutdownDone.wait(Lock, [this] { return bShutdown; });
-                return;
+                if (bShuttingDown)
+                {
+                    // A worker cannot wait for a shutdown that may be joining it.
+                    if (IsWorkerThreadLocked())
+                        return;
+                    ShutdownDone.wait(Lock, [this] { return bShutdown; });
+                    return;
+                }
+                bStopping = true;
+                bShuttingDown = true;
+                Available.notify_all();
+                // 先把线程对象移出共享状态，后续 join/detach 只触碰局部副本。
+                LocalWorkers.swap(Workers);
             }
-            bStopping = true;
-            bShuttingDown = true;
-            Available.notify_all();
-            Lock.unlock();
 
             const auto Current = std::this_thread::get_id();
-            for (auto& Worker : Workers)
+            for (auto& Worker : LocalWorkers)
             {
                 if (!Worker.joinable())
                     continue;
@@ -80,9 +96,11 @@ namespace AgentEngine
                 Worker.join();
             }
 
-            Lock.lock();
-            bShutdown = true;
-            bShuttingDown = false;
+            {
+                std::lock_guard Lock(Mutex);
+                bShutdown = true;
+                bShuttingDown = false;
+            }
             ShutdownDone.notify_all();
         }
 
@@ -95,39 +113,41 @@ namespace AgentEngine
         std::size_t WorkerCount() const noexcept
         {
             std::lock_guard Lock(Mutex);
-            return Workers.size();
+            return WorkerIds.size();
         }
 
         void WorkerLoop()
         {
             for (;;)
             {
-                std::move_only_function<void()> Task;
                 {
-                    std::unique_lock Lock(Mutex);
-                    Available.wait(Lock, [this] { return bStopping || !Queue.empty(); });
-                    if (Queue.empty())
+                    std::move_only_function<void()> Task;
                     {
-                        if (bStopping)
-                            break;
-                        continue;
+                        std::unique_lock Lock(Mutex);
+                        Available.wait(Lock, [this] { return bStopping || !Queue.empty(); });
+                        if (Queue.empty())
+                        {
+                            if (bStopping)
+                                break;
+                            continue;
+                        }
+                        Task = std::move(Queue.front());
+                        Queue.pop_front();
+                        ++Active;
                     }
-                    Task = std::move(Queue.front());
-                    Queue.pop_front();
-                    ++Active;
-                }
 
-                try
-                {
-                    Task();
-                }
-                catch (const std::exception& Exception)
-                {
-                    std::fprintf(stderr, "FThreadPool task threw: %s\n", Exception.what());
-                }
-                catch (...)
-                {
-                    std::fprintf(stderr, "FThreadPool task threw an unknown exception\n");
+                    try
+                    {
+                        Task();
+                    }
+                    catch (const std::exception& Exception)
+                    {
+                        std::fprintf(stderr, "FThreadPool task threw: %s\n", Exception.what());
+                    }
+                    catch (...)
+                    {
+                        std::fprintf(stderr, "FThreadPool task threw an unknown exception\n");
+                    }
                 }
 
                 {
@@ -145,6 +165,8 @@ namespace AgentEngine
         std::condition_variable ShutdownDone;
         std::deque<std::move_only_function<void()>> Queue;
         std::vector<std::thread> Workers;
+        // 线程启动后只读的 worker 标识；Shutdown 不再读写它，避免与 worker 竞争 std::thread。
+        std::vector<std::thread::id> WorkerIds;
         std::size_t Active = 0;
         bool bStopping = false;
         bool bShutdown = false;
@@ -165,28 +187,34 @@ namespace AgentEngine
 
     bool FThreadPool::Submit(std::move_only_function<void()> Task)
     {
-        return SharedState && SharedState->Submit(std::move(Task));
+        // 取本地引用，避免任务内部销毁 FThreadPool 后仍通过 this 访问共享状态。
+        auto State = SharedState;
+        return State && State->Submit(std::move(Task));
     }
 
     void FThreadPool::Drain()
     {
-        if (SharedState)
-            SharedState->Drain();
+        auto State = SharedState;
+        if (State)
+            State->Drain();
     }
 
     void FThreadPool::Shutdown()
     {
-        if (SharedState)
-            SharedState->Shutdown();
+        auto State = SharedState;
+        if (State)
+            State->Shutdown();
     }
 
     bool FThreadPool::IsStopped() const noexcept
     {
-        return SharedState && SharedState->IsStopped();
+        auto State = SharedState;
+        return State && State->IsStopped();
     }
 
     std::size_t FThreadPool::WorkerCount() const noexcept
     {
-        return SharedState ? SharedState->WorkerCount() : 0;
+        auto State = SharedState;
+        return State ? State->WorkerCount() : 0;
     }
 }

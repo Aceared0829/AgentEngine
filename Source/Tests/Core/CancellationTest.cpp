@@ -100,6 +100,20 @@ int main()
         Expect(!Default.IsCancelled(), "default token is never cancelled");
         auto Handle = Default.Register([] {});
         Expect(!Handle.IsValid(), "default token registration is invalid");
+        Expect(!Default.Unregister(Handle), "default token unregister is safe");
+    }
+
+    {
+        FCancellationSource Source;
+        auto Token = Source.Token();
+        int Calls = 0;
+        auto Handle = Token.Register([&] { ++Calls; });
+        Expect(Handle.IsValid(), "registered callback starts valid");
+        Expect(Token.Unregister(Handle), "unregister removes a live callback");
+        Expect(!Handle.IsValid(), "unregistered handle becomes invalid");
+        Source.Cancel();
+        Expect(Calls == 0, "unregistered callback is not invoked");
+        Expect(!Token.Unregister(Handle), "unregister is idempotent");
     }
 
     return Failures == 0 ? 0 : 1;

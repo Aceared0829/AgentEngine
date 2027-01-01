@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -52,25 +53,164 @@ namespace AgentEngine.ReflectionCodeGen
                 $"export type {Delegate.Name} = {DelegateClass(Delegate)}<{Signature}>;";
         }
 
-        private sealed record ExternalImport(string Specifier, string Name);
+        private sealed record ExternalImport(string Specifier, string Alias);
 
-        private static IEnumerable<string> ExternalTopLevelNames(string TSType)
+        private static string DeriveAlias(string Specifier)
         {
-            var First = Regex.Match(TSType, @"^\s*([A-Za-z_$][A-Za-z0-9_$]*)");
-            if (First.Success)
-                yield return First.Groups[1].Value;
-            // 委托的函数字面量会引用上游其他类型（例如 Types.Mode），这些命名空间也必须导入。
-            foreach (Match Match in Regex.Matches(TSType,
-                @"(?<![A-Za-z0-9_$])([A-Za-z_$][A-Za-z0-9_$]*)\.[A-Za-z_$]"))
-                yield return Match.Groups[1].Value;
+            string Name = Path.GetFileName(Specifier);
+            int Dot = Name.LastIndexOf('.');
+            if (Dot > 0)
+                Name = Name[..Dot];
+            Name = Regex.Replace(Name, @"[^A-Za-z0-9_]", "_");
+            if (Name.Length == 0 || char.IsDigit(Name[0]))
+                Name = "_" + Name;
+            return Name;
         }
+
+        private static FSType NormalizeExternal(FSType Type)
+        {
+            bool bChanged = false;
+            FSType New = Type;
+            if (Type.Element != null)
+            {
+                var Child = NormalizeExternal(Type.Element);
+                if (!ReferenceEquals(Child, Type.Element))
+                {
+                    New = New with { Element = Child };
+                    bChanged = true;
+                }
+            }
+            if (Type.Key != null)
+            {
+                var Child = NormalizeExternal(Type.Key);
+                if (!ReferenceEquals(Child, Type.Key))
+                {
+                    New = New with { Key = Child };
+                    bChanged = true;
+                }
+            }
+            if (Type.Value != null)
+            {
+                var Child = NormalizeExternal(Type.Value);
+                if (!ReferenceEquals(Child, Type.Value))
+                {
+                    New = New with { Value = Child };
+                    bChanged = true;
+                }
+            }
+            if (Type.Alternatives != null)
+            {
+                var Alternatives = Type.Alternatives.Select(NormalizeExternal).ToArray();
+                if (!Alternatives.SequenceEqual(Type.Alternatives))
+                {
+                    New = New with { Alternatives = Alternatives };
+                    bChanged = true;
+                }
+            }
+            if (New.External && (New.ExternalImports == null || New.ExternalImports.Length == 0) &&
+                !string.IsNullOrEmpty(New.ImportSpecifier))
+            {
+                string Alias = !string.IsNullOrEmpty(New.ExternalModule)
+                    ? New.ExternalModule
+                    : DeriveAlias(New.ImportSpecifier);
+                string TSType = New.TSType;
+                if (!TSType.StartsWith(Alias + ".", StringComparison.Ordinal))
+                    TSType = Alias + "." + TSType;
+                New = New with
+                {
+                    TSType = TSType,
+                    ExternalModule = Alias,
+                    ExternalImports = [new FExternalImport(Alias, New.ImportSpecifier)]
+                };
+                bChanged = true;
+            }
+            if (bChanged)
+            {
+                string Array(string Element) =>
+                    (Element.Contains(" | ", StringComparison.Ordinal) ? "(" + Element + ")" : Element) + "[]";
+                switch (New.Kind)
+                {
+                    case FTSTypeKind.Optional when New.Element != null:
+                        New = New with { TSType = New.Element.TSType + " | undefined" };
+                        break;
+                    case FTSTypeKind.Sequence:
+                    case FTSTypeKind.FixedArray when New.Element != null:
+                        New = New with { TSType = Array(New.Element!.TSType) };
+                        break;
+                    case FTSTypeKind.Map when New.Key != null && New.Value != null:
+                        New = New with { TSType = $"Map<{New.Key!.TSType}, {New.Value!.TSType}>" };
+                        break;
+                    case FTSTypeKind.Set when New.Element != null:
+                        New = New with { TSType = $"Set<{New.Element!.TSType}>" };
+                        break;
+                    case FTSTypeKind.Variant when New.Alternatives != null:
+                        New = New with { TSType = string.Join(" | ",
+                            New.Alternatives.Select(Alternative => Alternative.TSType)) };
+                        break;
+                }
+            }
+            return New;
+        }
+
+        private static FSTSType NormalizeType(FSTSType Type)
+        {
+            string? BaseTSType = Type.BaseTSType;
+            if (!string.IsNullOrEmpty(Type.BaseImportSpecifier) && !string.IsNullOrEmpty(BaseTSType))
+            {
+                string Alias = !string.IsNullOrEmpty(Type.BaseExternalModule)
+                    ? Type.BaseExternalModule
+                    : DeriveAlias(Type.BaseImportSpecifier);
+                if (!BaseTSType.StartsWith(Alias + ".", StringComparison.Ordinal))
+                    BaseTSType = Alias + "." + BaseTSType;
+            }
+            return Type with
+            {
+                BaseTSType = BaseTSType,
+                Properties = Type.Properties.Select(Property =>
+                    Property with { Type = NormalizeExternal(Property.Type) }).ToImmutableArray(),
+                Methods = Type.Methods.Select(Method => Method with
+                {
+                    ReturnType = NormalizeExternal(Method.ReturnType),
+                    Parameters = Method.Parameters.Select(Parameter =>
+                        Parameter with { Type = NormalizeExternal(Parameter.Type) }).ToImmutableArray()
+                }).ToImmutableArray(),
+                Constructors = Type.Constructors.Select(Constructor => Constructor with
+                {
+                    Parameters = Constructor.Parameters.Select(Parameter =>
+                        Parameter with { Type = NormalizeExternal(Parameter.Type) }).ToImmutableArray()
+                }).ToImmutableArray(),
+                StaticValues = Type.StaticValues.Select(Value =>
+                    Value with { Type = NormalizeExternal(Value.Type) }).ToImmutableArray()
+            };
+        }
+
+        private static FSTSFunction NormalizeFunction(FSTSFunction Function) => Function with
+        {
+            ReturnType = NormalizeExternal(Function.ReturnType),
+            Parameters = Function.Parameters.Select(Parameter =>
+                Parameter with { Type = NormalizeExternal(Parameter.Type) }).ToImmutableArray()
+        };
+
+        private static FSTypeScriptModule NormalizeModule(FSTypeScriptModule Data) => Data with
+        {
+            Types = Data.Types.Select(NormalizeType).ToImmutableArray(),
+            Functions = Data.Functions.Select(NormalizeFunction).ToImmutableArray(),
+            StaticValues = Data.StaticValues.Select(Value =>
+                Value with { Type = NormalizeExternal(Value.Type) }).ToImmutableArray(),
+            Delegates = Data.Delegates.Select(Delegate => Delegate with
+            {
+                ReturnType = NormalizeExternal(Delegate.ReturnType),
+                Parameters = Delegate.Parameters.Select(Parameter =>
+                    Parameter with { Type = NormalizeExternal(Parameter.Type) }).ToImmutableArray()
+            }).ToImmutableArray()
+        };
 
         private static void CollectExternalImports(FSType Type, HashSet<ExternalImport> Imports)
         {
-            if (Type.External && !string.IsNullOrEmpty(Type.ImportSpecifier))
+            if (Type.External && Type.ExternalImports != null)
             {
-                foreach (string Name in ExternalTopLevelNames(Type.TSType))
-                    Imports.Add(new ExternalImport(Type.ImportSpecifier, Name));
+                foreach (var Import in Type.ExternalImports)
+                    Imports.Add(new ExternalImport(Import.Specifier, Import.Module));
             }
             if (Type.Element != null)
                 CollectExternalImports(Type.Element, Imports);
@@ -89,8 +229,11 @@ namespace AgentEngine.ReflectionCodeGen
             foreach (var Type in Data.Types)
             {
                 if (!string.IsNullOrEmpty(Type.BaseImportSpecifier) && !string.IsNullOrEmpty(Type.BaseTSType))
-                    foreach (string Name in ExternalTopLevelNames(Type.BaseTSType))
-                        Imports.Add(new ExternalImport(Type.BaseImportSpecifier, Name));
+                {
+                    int Dot = Type.BaseTSType.IndexOf('.');
+                    string Alias = Dot > 0 ? Type.BaseTSType[..Dot] : Type.BaseTSType;
+                    Imports.Add(new ExternalImport(Type.BaseImportSpecifier, Alias));
+                }
                 foreach (var Property in Type.Properties)
                     CollectExternalImports(Property.Type, Imports);
                 foreach (var Method in Type.Methods)
@@ -102,6 +245,8 @@ namespace AgentEngine.ReflectionCodeGen
                 foreach (var Constructor in Type.Constructors)
                     foreach (var Parameter in Constructor.Parameters)
                         CollectExternalImports(Parameter.Type, Imports);
+                foreach (var Value in Type.StaticValues)
+                    CollectExternalImports(Value.Type, Imports);
             }
             foreach (var Function in Functions)
             {
@@ -121,6 +266,8 @@ namespace AgentEngine.ReflectionCodeGen
 
         public static TsDeclarationOutput Emit(FSTypeScriptModule Data, IReadOnlyList<FSTSFunction> Functions)
         {
+            Data = NormalizeModule(Data);
+            Functions = Functions.Select(NormalizeFunction).ToImmutableArray();
             var Declaration = new DeclarationNode();
             AddDeclaration(Declaration, "DelegateHandle",
                 "export class DelegateHandle implements Disposable {\n" +
@@ -167,12 +314,11 @@ namespace AgentEngine.ReflectionCodeGen
             var Dts = new StringBuilder("// Generated by AgentHeaderTool. Do not edit.\n\n");
             var Imports = new HashSet<ExternalImport>();
             CollectExternalImports(Data, Functions, Imports);
-            foreach (var Group in Imports.GroupBy(Import => Import.Specifier, StringComparer.Ordinal)
-                         .OrderBy(Group => Group.Key, StringComparer.Ordinal))
+            foreach (var Import in Imports
+                         .OrderBy(Import => Import.Specifier, StringComparer.Ordinal)
+                         .ThenBy(Import => Import.Alias, StringComparer.Ordinal))
             {
-                string Names = string.Join(", ", Group.Select(Import => Import.Name)
-                    .Distinct(StringComparer.Ordinal).OrderBy(Name => Name, StringComparer.Ordinal));
-                Dts.AppendLine($"import type {{ {Names} }} from {Literal(Group.Key)};");
+                Dts.AppendLine($"import type * as {Import.Alias} from {Literal(Import.Specifier)};");
             }
             if (Imports.Count > 0)
                 Dts.AppendLine();
@@ -181,6 +327,14 @@ namespace AgentEngine.ReflectionCodeGen
                 .Select(Line => Regex.Match(Line, @"export (?:declare )?(?:abstract )?(?:class|const|let|function) ([A-Za-z_$][A-Za-z0-9_$]*)").Groups[1].Value)
                 .Where(Name => Name.Length > 0)).Distinct(StringComparer.Ordinal).ToArray();
             return new(Dts.ToString(), TopLevel);
+        }
+
+        private static string ReadOnlyViewName(string TypePath)
+        {
+            int Dot = TypePath.LastIndexOf('.');
+            string Prefix = Dot < 0 ? "" : TypePath[..Dot];
+            string Name = Dot < 0 ? TypePath : TypePath[(Dot + 1)..];
+            return (Prefix.Length == 0 ? "" : Prefix + ".") + "ReadOnly" + Name;
         }
 
         private static string GenerateTypeDeclaration(FSTSType Type, FSTypeScriptModule Data)
@@ -216,6 +370,9 @@ namespace AgentEngine.ReflectionCodeGen
             }
 
             string BaseClause = string.IsNullOrEmpty(Type.BaseTSType) ? "" : $" extends {Type.BaseTSType}";
+            string ReadOnlyBaseClause = string.IsNullOrEmpty(Type.BaseTSType)
+                ? ""
+                : $" extends {ReadOnlyViewName(Type.BaseTSType)}";
             Result.AppendLine($"export {(Type.IsInterface ? "abstract " : "")}class {Type.Name}{BaseClause} {{");
             if (Type.Constructors.Length == 0)
                 Result.AppendLine(Type.IsInterface ? "    protected constructor();" : "    private constructor();");
@@ -262,7 +419,7 @@ namespace AgentEngine.ReflectionCodeGen
             Result.AppendLine("    [Symbol.dispose](): void;");
             Result.AppendLine("}");
             Result.AppendLine();
-            Result.AppendLine($"export interface ReadOnly{Type.Name} {{");
+            Result.AppendLine($"export interface ReadOnly{Type.Name}{ReadOnlyBaseClause} {{");
             foreach (var Property in Type.Properties.Where(Property => !Property.Static))
                 Result.AppendLine($"    readonly {Property.Name}: {Property.Type.TSType};");
             foreach (var Method in Type.Methods.Where(Method => Method.Const))

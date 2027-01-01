@@ -46,6 +46,11 @@ namespace TsFixture
         NativeCounter* Counter{};
     };
 
+    AGENT_STRUCT(TSExport, TSName = "Empty")
+    struct NativeEmpty
+    {
+    };
+
     AGENT_STRUCT(TSExport, TSName = "Bag")
     struct NativeBag
     {
@@ -439,6 +444,15 @@ namespace TsFixture
 
     AGENT_FUNCTION(TSExport)
     NativeBag EchoBag(NativeBag Input);
+
+    AGENT_FUNCTION(TSExport)
+    int EmptyStructId(NativeEmpty Input);
+
+    AGENT_FUNCTION(TSExport)
+    int SumBytesThenOptions(std::span<const std::byte> Input, NativeOptions Options);
+
+    AGENT_FUNCTION(TSExport)
+    std::variant<NativeOptions, int> OptionsOrNumber(std::variant<NativeOptions, int> Input);
 
     AGENT_FUNCTION(TSExport)
     std::vector<int> DoubleAll(std::vector<int> Values);

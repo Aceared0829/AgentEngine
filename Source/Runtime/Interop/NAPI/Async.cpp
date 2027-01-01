@@ -14,6 +14,7 @@ namespace AgentEngine::Interop::Detail
         struct AsyncState
         {
             std::shared_ptr<Runtime> Owner;
+            std::shared_ptr<const Registry> Types;
             const AsyncFunction* Function = nullptr;
             const Method* MethodEntry = nullptr;
             const TypeExport* TypeEntry = nullptr;
@@ -36,7 +37,9 @@ namespace AgentEngine::Interop::Detail
                 {
                     if (!State->MethodEntry || !State->MethodEntry->InvokeObject)
                         throw std::runtime_error("Missing async method adapter");
-                    State->Result = State->MethodEntry->InvokeObject(State->Owner->Types, State->Receiver,
+                    if (!State->Types)
+                        throw std::runtime_error("Missing async type snapshot");
+                    State->Result = State->MethodEntry->InvokeObject(*State->Types, State->Receiver,
                                                                      State->Args.View());
                 }
                 else
@@ -176,6 +179,7 @@ namespace AgentEngine::Interop::Detail
                                               Function.ParameterNames, /*bRetainLifetimes=*/true);
             auto* State = new AsyncState;
             State->Owner = Runtime;
+            State->Types = Runtime->SnapshotTypes();
             State->Function = &Function;
             State->Args = std::move(Converted);
             State->bMethod = false;
@@ -200,6 +204,7 @@ namespace AgentEngine::Interop::Detail
                                               Data.NativeType);
             auto* State = new AsyncState;
             State->Owner = Runtime;
+            State->Types = Runtime->SnapshotTypes();
             State->MethodEntry = Data.MethodEntry;
             State->TypeEntry = Data.TypeEntry;
             State->Args = std::move(Prepared.Args);

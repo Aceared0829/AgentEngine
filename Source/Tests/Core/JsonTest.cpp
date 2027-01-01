@@ -87,6 +87,20 @@ int main()
     ExpectParseError("\"bad\\x\"", "unknown escape rejected");
     ExpectParseError("\"line\nbreak\"", "unescaped control character rejected");
     ExpectParseError("1e9999", "out-of-range number rejected");
+    {
+        auto Underflow = FJsonValue::Parse("1e-400");
+        Expect(Underflow && Underflow->IsNumber() && Underflow->AsNumber() == 0.0,
+               "legal underflow parses to zero");
+        auto NegativeUnderflow = FJsonValue::Parse("-1e-400");
+        Expect(NegativeUnderflow && NegativeUnderflow->IsNumber() &&
+               NegativeUnderflow->AsNumber() == 0.0, "negative legal underflow parses to zero");
+    }
+    ExpectParseError("\"\xC3\x28\"", "invalid raw UTF-8 rejected");
+    ExpectParseError("\"\xFF\"", "truncated UTF-8 lead byte rejected");
+    {
+        auto ValidUtf8 = FJsonValue::Parse("\"\xE4\xB8\xAD\"");
+        Expect(ValidUtf8 && ValidUtf8->AsString() == "中", "valid raw UTF-8 accepted");
+    }
     ExpectParseError("nul", "bad literal rejected");
     ExpectParseError("\"\\ud800\"", "unpaired high surrogate rejected");
     ExpectParseError(std::string(600, '[') + std::string(600, ']'), "excessive nesting rejected");

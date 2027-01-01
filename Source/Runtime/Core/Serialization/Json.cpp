@@ -282,6 +282,17 @@ namespace AgentEngine
                 }
             }
 
+            static std::size_t Utf8SequenceLength(unsigned char Lead) noexcept
+            {
+                if (Lead >= 0xc2 && Lead <= 0xdf)
+                    return 2;
+                if (Lead >= 0xe0 && Lead <= 0xef)
+                    return 3;
+                if (Lead >= 0xf0 && Lead <= 0xf4)
+                    return 4;
+                return 0;
+            }
+
             std::expected<std::string, std::string> ParseStringText()
             {
                 if (Peek() != '"')
@@ -297,7 +308,56 @@ namespace AgentEngine
                         return Fail("unescaped control character in string");
                     if (Character != '\\')
                     {
-                        Result.push_back(static_cast<char>(Character));
+                        if (Character < 0x80)
+                        {
+                            Result.push_back(static_cast<char>(Character));
+                            continue;
+                        }
+                        // 原始字符串中的非 ASCII 字节必须是合法的 UTF-8 序列，拒绝过长编码、
+                        // 代理区与超范围码点。
+                        const std::size_t LeadPos = Pos - 1;
+                        const std::size_t Length = Utf8SequenceLength(Character);
+                        if (Length == 0 || Pos + (Length - 1) > Text.size())
+                        {
+                            Pos = LeadPos;
+                            return Fail("invalid UTF-8 sequence in string");
+                        }
+                        bool bValid = true;
+                        for (std::size_t Index = 1; Index < Length; ++Index)
+                        {
+                            const unsigned char Byte =
+                                static_cast<unsigned char>(Text[LeadPos + Index]);
+                            if (Index == 1)
+                            {
+                                unsigned char Minimum = 0x80;
+                                unsigned char Maximum = 0xbf;
+                                if (Character == 0xe0)
+                                    Minimum = 0xa0;
+                                else if (Character == 0xed)
+                                    Maximum = 0x9f;
+                                else if (Character == 0xf0)
+                                    Minimum = 0x90;
+                                else if (Character == 0xf4)
+                                    Maximum = 0x8f;
+                                if (Byte < Minimum || Byte > Maximum)
+                                {
+                                    bValid = false;
+                                    break;
+                                }
+                            }
+                            else if (Byte < 0x80 || Byte > 0xbf)
+                            {
+                                bValid = false;
+                                break;
+                            }
+                        }
+                        if (!bValid)
+                        {
+                            Pos = LeadPos;
+                            return Fail("invalid UTF-8 sequence in string");
+                        }
+                        Result.append(Text.data() + LeadPos, Length);
+                        Pos = LeadPos + Length;
                         continue;
                     }
                     if (AtEnd())
@@ -348,6 +408,73 @@ namespace AgentEngine
                 if (!TextResult)
                     return std::unexpected(TextResult.error());
                 return FJsonValue(std::move(*TextResult));
+            }
+
+            static bool IsDigit(char Character) noexcept
+            {
+                return Character >= '0' && Character <= '9';
+            }
+
+            // 仅用于 from_chars 报告 out_of_range 时区分下溢与上溢：合法 JSON 数字若十进制
+            // 数量级为负（绝对值 < 1），越界只可能是下溢到 0，而非溢出为无穷。
+            static bool IsUnderflowOrZeroNumber(std::string_view NumberText) noexcept
+            {
+                std::size_t Index = 0;
+                if (Index < NumberText.size() && NumberText[Index] == '-')
+                    ++Index;
+                const std::size_t IntegerStart = Index;
+                while (Index < NumberText.size() && IsDigit(NumberText[Index]))
+                    ++Index;
+                const std::size_t IntegerLength = Index - IntegerStart;
+
+                bool bHasNonZeroDigit = false;
+                std::int64_t MagnitudeExponent = 0;
+                if (IntegerLength > 0 && NumberText[IntegerStart] != '0')
+                {
+                    bHasNonZeroDigit = true;
+                    MagnitudeExponent = static_cast<std::int64_t>(IntegerLength) - 1;
+                }
+                if (Index < NumberText.size() && NumberText[Index] == '.')
+                {
+                    ++Index;
+                    std::int64_t FractionIndex = 0;
+                    while (Index < NumberText.size() && IsDigit(NumberText[Index]))
+                    {
+                        if (!bHasNonZeroDigit && NumberText[Index] != '0')
+                        {
+                            bHasNonZeroDigit = true;
+                            MagnitudeExponent = -FractionIndex - 1;
+                        }
+                        ++FractionIndex;
+                        ++Index;
+                    }
+                }
+                if (!bHasNonZeroDigit)
+                    return true;
+
+                std::int64_t ExplicitExponent = 0;
+                if (Index < NumberText.size() &&
+                    (NumberText[Index] == 'e' || NumberText[Index] == 'E'))
+                {
+                    ++Index;
+                    bool bNegative = false;
+                    if (Index < NumberText.size() &&
+                        (NumberText[Index] == '+' || NumberText[Index] == '-'))
+                    {
+                        bNegative = NumberText[Index] == '-';
+                        ++Index;
+                    }
+                    constexpr std::int64_t ExponentCap = 1'000'000;
+                    while (Index < NumberText.size() && IsDigit(NumberText[Index]))
+                    {
+                        if (ExplicitExponent < ExponentCap)
+                            ExplicitExponent = ExplicitExponent * 10 + (NumberText[Index] - '0');
+                        ++Index;
+                    }
+                    if (bNegative)
+                        ExplicitExponent = -ExplicitExponent;
+                }
+                return MagnitudeExponent + ExplicitExponent < 0;
             }
 
             std::expected<FJsonValue, std::string> ParseNumber()
@@ -403,10 +530,17 @@ namespace AgentEngine
                 const auto [End, Error] = std::from_chars(NumberText.data(),
                                                           NumberText.data() + NumberText.size(), Number,
                                                           std::chars_format::general);
-                if (Error != std::errc{} || End != NumberText.data() + NumberText.size() ||
-                    !std::isfinite(Number))
-                    return Fail("number is out of range");
-                return FJsonValue(Number);
+                if (Error == std::errc{})
+                {
+                    if (End != NumberText.data() + NumberText.size() || !std::isfinite(Number))
+                        return Fail("number is out of range");
+                    return FJsonValue(Number);
+                }
+                if (Error == std::errc::result_out_of_range &&
+                    End == NumberText.data() + NumberText.size() &&
+                    IsUnderflowOrZeroNumber(NumberText))
+                    return FJsonValue(0.0);
+                return Fail("number is out of range");
             }
 
             std::expected<FJsonValue, std::string> ParseArray(int Depth)

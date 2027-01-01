@@ -6,12 +6,45 @@ namespace AgentEngine.ReflectionCodeGen
     {
         private static string CombinePath(string Prefix, string Name) => Prefix.Length == 0 ? Name : Prefix + "." + Name;
 
-        public static FSTypeScriptModule Resolve(FSTypeScriptModule Data)
+        public static FSTypeScriptModule Resolve(FSTypeScriptModule Data) =>
+            ResolveCore(Data, null, true);
+
+        /// <summary>
+        /// 元数据模式保留完整 TS 路径并为模块内类型加上自身模块别名，供下游把 functionLiteralTsType
+        /// 直接当作模块限定类型表达式使用。
+        /// </summary>
+        public static FSTypeScriptModule ResolveForMetadata(FSTypeScriptModule Data, string Module) =>
+            ResolveCore(Data, Module, false);
+
+        private static string? FunctionTypeFromLiteral(string? Literal)
+        {
+            if (string.IsNullOrEmpty(Literal))
+                return null;
+            int Separator = Literal.IndexOf(" | ", StringComparison.Ordinal);
+            if (Separator < 0)
+                return null;
+            string Function = Literal[(Separator + 3)..].Trim();
+            if (Function.Length >= 2 && Function[0] == '(' && Function[^1] == ')' &&
+                Function.Contains("=>", StringComparison.Ordinal))
+                return Function[1..^1].Trim();
+            return Function;
+        }
+
+        private static FSTypeScriptModule ResolveCore(FSTypeScriptModule Data, string? ModulePrefix, bool bStripNamespace)
         {
             string NamespaceOf(string Path)
             {
                 int Dot = Path.LastIndexOf('.');
                 return Dot < 0 ? "" : Path[..Dot];
+            }
+            string Qualify(string Path, string CurrentNamespace)
+            {
+                if (ModulePrefix != null)
+                    return CombinePath(ModulePrefix, Path);
+                if (bStripNamespace && CurrentNamespace.Length > 0 &&
+                    Path.StartsWith(CurrentNamespace + ".", StringComparison.Ordinal))
+                    return Path[(CurrentNamespace.Length + 1)..];
+                return Path;
             }
             FSType Resolve(FSType Type, string CurrentNamespace, bool bEventOnly = false)
             {
@@ -46,7 +79,17 @@ namespace AgentEngine.ReflectionCodeGen
                         return Resolved with { TSType = string.Join(" | ",
                             Resolved.Alternatives!.Select(Alternative => Alternative.TSType)) };
                 }
-                if (Type.NativeName == null || Type.External)
+                if (Type.External)
+                {
+                    if (Type.Kind == FTSTypeKind.Delegate && bEventOnly)
+                    {
+                        string? FunctionType = Type.DelegateFunctionType ?? FunctionTypeFromLiteral(Type.TSType);
+                        if (!string.IsNullOrEmpty(FunctionType))
+                            return Resolved with { TSType = $"EventDelegate<{FunctionType}>" };
+                    }
+                    return Resolved;
+                }
+                if (Type.NativeName == null)
                     return Resolved;
                 if (Type.Kind == FTSTypeKind.Delegate)
                 {
@@ -60,9 +103,7 @@ namespace AgentEngine.ReflectionCodeGen
                         string ReturnTS = Resolve(Delegate.ReturnType, CurrentNamespace).TSType;
                         return Resolved with { TSType = $"EventDelegate<({ParametersTS}) => {ReturnTS}>" };
                     }
-                    string DelegatePath = Delegate.TSPath;
-                    if (CurrentNamespace.Length > 0 && DelegatePath.StartsWith(CurrentNamespace + ".", StringComparison.Ordinal))
-                        DelegatePath = DelegatePath[(CurrentNamespace.Length + 1)..];
+                    string DelegatePath = Qualify(Delegate.TSPath, CurrentNamespace);
                     if (Type.FunctionLiteral)
                     {
                         string ParametersTS = string.Join(", ", Delegate.Parameters.Select(Parameter =>
@@ -82,8 +123,7 @@ namespace AgentEngine.ReflectionCodeGen
                     string Name = Export.Name;
                     ExportPath = CombinePath(NamespaceOf(ExportPath), "ReadOnly" + Name);
                 }
-                if (CurrentNamespace.Length > 0 && ExportPath.StartsWith(CurrentNamespace + ".", StringComparison.Ordinal))
-                    ExportPath = ExportPath[(CurrentNamespace.Length + 1)..];
+                ExportPath = Qualify(ExportPath, CurrentNamespace);
                 return Resolved with { TSType = ExportPath + (Type.IsPointer ? " | null" : "") };
             }
             ImmutableArray<FSTSParameter> Parameters(IReadOnlyList<FSTSParameter> Items, string CurrentNamespace) => Items
@@ -107,12 +147,7 @@ namespace AgentEngine.ReflectionCodeGen
                 {
                     var Base = Data.Types.FirstOrDefault(Candidate => Candidate.NativeName == Type.BaseNativeName);
                     if (Base != null)
-                    {
-                        string BasePath = Base.TSPath;
-                        if (CurrentNamespace.Length > 0 && BasePath.StartsWith(CurrentNamespace + ".", StringComparison.Ordinal))
-                            BasePath = BasePath[(CurrentNamespace.Length + 1)..];
-                        ResolvedType = ResolvedType with { BaseTSType = BasePath };
-                    }
+                        ResolvedType = ResolvedType with { BaseTSType = Qualify(Base.TSPath, CurrentNamespace) };
                 }
                 return ResolvedType;
             }).ToImmutableArray();
@@ -138,6 +173,5 @@ namespace AgentEngine.ReflectionCodeGen
             }).ToImmutableArray();
             return Data with { Types = Types, Functions = Functions, StaticValues = StaticValues, Delegates = Delegates };
         }
-
     }
 }

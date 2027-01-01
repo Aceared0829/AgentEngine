@@ -27,6 +27,12 @@ namespace AgentEngine
          */
         [[nodiscard]] FDelegateHandle Register(std::function<void()> Callback) const;
 
+        /**
+         * 注销由本令牌注册的回调并作废句柄。返回是否移除了活动注册项；
+         * 对默认令牌、无效/已作废句柄或已取消令牌调用均安全且幂等。
+         */
+        bool Unregister(FDelegateHandle Handle);
+
     private:
         struct FState;
         explicit FCancellationToken(std::shared_ptr<FState> InState) noexcept;

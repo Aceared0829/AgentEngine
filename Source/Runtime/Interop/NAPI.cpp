@@ -2,6 +2,7 @@
 
 #include "NAPI/Internal.h"
 
+#include <deque>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -63,12 +64,12 @@ namespace AgentEngine::Interop
                                                   *Data.MethodEntry, *NativeMethod, false, Data.NativeType);
                 if (NativeMethod->bStatic)
                     return ToJS(Env, *Runtime,
-                                Data.MethodEntry->InvokeObject(Runtime->Types, NativeObject{}, Prepared.Args.View()));
+                                Data.MethodEntry->InvokeObject(Runtime->Types(), NativeObject{}, Prepared.Args.View()));
                 if (Prepared.Instance->ScriptProxy && Data.MethodEntry->InvokeBaseObject)
                     return ToJS(Env, *Runtime,
-                                Data.MethodEntry->InvokeBaseObject(Runtime->Types, Prepared.Receiver, Prepared.Args.View()));
+                                Data.MethodEntry->InvokeBaseObject(Runtime->Types(), Prepared.Receiver, Prepared.Args.View()));
                 return ToJS(Env, *Runtime,
-                            Data.MethodEntry->InvokeObject(Runtime->Types, Prepared.Receiver, Prepared.Args.View()));
+                            Data.MethodEntry->InvokeObject(Runtime->Types(), Prepared.Receiver, Prepared.Args.View()));
             });
         }
 
@@ -84,23 +85,26 @@ namespace AgentEngine::Interop
                 const auto* NativeProperty = Data.NativeProperty;
                 if (!NativeProperty)
                     throw std::runtime_error("Missing native property description");
+                Runtime->RefreshTypesSnapshot();
                 if (NativeProperty->bStatic)
-                    return ToJS(Env, *Runtime, Data.PropertyEntry->ReadObject(Runtime->Types, NativeObject{}));
+                    return ToJS(Env, *Runtime, Data.PropertyEntry->ReadObject(Runtime->Types(), NativeObject{}));
                 auto& Record = GetObject(Env, CallArgs.This);
                 auto BorrowGuard = EnterBorrowScope(Env, Record.Borrow);
-                if (Record.Native.Type != Data.TypeEntry->NativeType)
-                    throw Error("INVALID_VALUE", "Class object type mismatch");
                 NativeObject Receiver = Record.Native;
-                if (Data.NativeType && Receiver.Type != Data.NativeType->NativeType)
+                Receiver.Owned.reset();
+                Receiver.Lifetime = Record.Owned;
+                const std::type_index TargetType = Data.NativeType ? Data.NativeType->NativeType
+                                                                   : Data.TypeEntry->NativeType;
+                if (Receiver.Type != TargetType)
                 {
-                    auto Upcast = Runtime->Types.Types().Upcast(
-                        Receiver.Type, Receiver.Pointer, Receiver.ReadOnly, Data.NativeType->NativeType);
+                    auto Upcast = Runtime->Types().Types().Upcast(
+                        Receiver.Type, Receiver.Pointer, Receiver.ReadOnly, TargetType);
                     if (!Upcast)
                         throw Error("INVALID_VALUE", "Class object type mismatch");
                     Receiver.Pointer = Upcast->Address();
-                    Receiver.Type = Data.NativeType->NativeType;
+                    Receiver.Type = TargetType;
                 }
-                return ToJS(Env, *Runtime, Data.PropertyEntry->ReadObject(Runtime->Types, Receiver));
+                return ToJS(Env, *Runtime, Data.PropertyEntry->ReadObject(Runtime->Types(), Receiver));
             });
         }
 
@@ -118,9 +122,8 @@ namespace AgentEngine::Interop
                     throw std::runtime_error("Missing native property description");
                 if (Data.PropertyEntry->ReadOnly)
                     throw std::runtime_error("Property '" + Data.PropertyEntry->Name + "' is read-only");
+                Runtime->RefreshTypesSnapshot();
                 ObjectRecord* Instance = NativeProperty->bStatic ? nullptr : &GetObject(Env, CallArgs.This);
-                if (Instance && Instance->Native.Type != Data.TypeEntry->NativeType)
-                    throw Error("INVALID_VALUE", "Class object type mismatch");
                 if (Instance && Instance->Native.ReadOnly)
                     throw std::runtime_error("Property '" + Data.PropertyEntry->Name + "' is read-only");
                 NativeObject Receiver{};
@@ -129,46 +132,44 @@ namespace AgentEngine::Interop
                     Receiver = Instance->Native;
                     Receiver.Owned.reset();
                     Receiver.Lifetime = Instance->Owned;
-                    if (Data.NativeType && Receiver.Type != Data.NativeType->NativeType)
+                    const std::type_index TargetType = Data.NativeType ? Data.NativeType->NativeType
+                                                                       : Data.TypeEntry->NativeType;
+                    if (Receiver.Type != TargetType)
                     {
-                        auto Upcast = Runtime->Types.Types().Upcast(
-                            Receiver.Type, Receiver.Pointer, Receiver.ReadOnly, Data.NativeType->NativeType);
+                        auto Upcast = Runtime->Types().Types().Upcast(
+                            Receiver.Type, Receiver.Pointer, Receiver.ReadOnly, TargetType);
                         if (!Upcast)
                             throw Error("INVALID_VALUE", "Class object type mismatch");
                         Receiver.Pointer = Upcast->Address();
-                        Receiver.Type = Data.NativeType->NativeType;
+                        Receiver.Type = TargetType;
                     }
                 }
                 if (CallArgs.Count != 1)
                     throw std::runtime_error("Property setter requires one value");
                 std::vector<std::shared_ptr<BorrowScope>> ValueBorrows;
+                std::vector<std::shared_ptr<AgentEngine::FByteBuffer>> ValueBytes;
                 auto Converted = ToNativeWithContext(Env, *Runtime, CallArgs.Values[0], NativeProperty->ValueType,
                                                      "property " + Data.PropertyEntry->Name,
-                                                     nullptr, &ValueBorrows);
+                                                     nullptr, &ValueBorrows, &ValueBytes);
                 if (NativeProperty->bStatic)
                 {
-                    std::vector<BorrowCallGuard> ValueGuards;
-                    ValueGuards.reserve(ValueBorrows.size());
-                    for (const auto& Scope : ValueBorrows)
-                        if (Scope)
-                            ValueGuards.push_back(EnterBorrowScope(Env, Scope));
-                    Data.PropertyEntry->WriteObject(Runtime->Types, NativeObject{}, Converted);
+                    auto ValueGuards = EnterBorrows(Env, ValueBorrows);
+                    Data.PropertyEntry->WriteObject(Runtime->Types(), NativeObject{}, Converted);
                 }
                 else
                 {
                     if (Instance->Disposed || !Instance->Native.Pointer)
                         DisposedError(Env);
-                    if (Instance->Native.Type != Data.TypeEntry->NativeType)
-                        throw Error("INVALID_VALUE", "Class object type mismatch");
                     if (Instance->Native.ReadOnly)
                         throw std::runtime_error("Property '" + Data.PropertyEntry->Name + "' is read-only");
                     auto ReceiverGuard = EnterBorrowScope(Env, Instance->Borrow);
-                    std::vector<BorrowCallGuard> ValueGuards;
-                    ValueGuards.reserve(ValueBorrows.size());
+                    std::vector<std::shared_ptr<BorrowScope>> OtherBorrows;
+                    OtherBorrows.reserve(ValueBorrows.size());
                     for (const auto& Scope : ValueBorrows)
                         if (Scope && Scope != Instance->Borrow)
-                            ValueGuards.push_back(EnterBorrowScope(Env, Scope));
-                    Data.PropertyEntry->WriteObject(Runtime->Types, Receiver, Converted);
+                            OtherBorrows.push_back(Scope);
+                    auto ValueGuards = EnterBorrows(Env, OtherBorrows);
+                    Data.PropertyEntry->WriteObject(Runtime->Types(), Receiver, Converted);
                 }
                 return Undefined(Env);
             });
@@ -180,7 +181,8 @@ namespace AgentEngine::Interop
                 auto& Data = GetCallbackData(Env, Info);
                 if (!Data.StaticEntry)
                     throw std::runtime_error("Missing static value description");
-                return ToJS(Env, *Data.Owner, Data.StaticEntry->Get(Data.Owner->Types));
+                Data.Owner->RefreshTypesSnapshot();
+                return ToJS(Env, *Data.Owner, Data.StaticEntry->Get(Data.Owner->Types()));
             });
         }
 
@@ -199,9 +201,14 @@ namespace AgentEngine::Interop
                 std::vector<napi_value> Values(Count);
                 Check(napi_get_cb_info(Env, Info, &Count, Values.data(), nullptr, nullptr),
                       "napi_get_cb_info arguments");
+                Data.Owner->RefreshTypesSnapshot();
+                std::vector<std::shared_ptr<BorrowScope>> ValueBorrows;
+                std::vector<std::shared_ptr<AgentEngine::FByteBuffer>> ValueBytes;
                 auto Converted = ToNativeWithContext(Env, *Data.Owner, Values[0], Data.StaticEntry->Type,
-                                                     "static value " + Data.StaticEntry->Name);
-                Data.StaticEntry->Set(Data.Owner->Types, Converted);
+                                                     "static value " + Data.StaticEntry->Name,
+                                                     nullptr, &ValueBorrows, &ValueBytes);
+                auto ValueGuards = EnterBorrows(Env, ValueBorrows);
+                Data.StaticEntry->Set(Data.Owner->Types(), Converted);
                 return Undefined(Env);
             });
         }
@@ -292,6 +299,41 @@ namespace AgentEngine::Interop
             DefineAccessor(Env, Object, Name, Getter, Setter);
         }
 
+        bool HasConcreteMethodOverride(Runtime& Runtime, const TypeInfo* Derived,
+                                       const TypeInfo* DeclaringBase, const Method& BaseMethod)
+        {
+            if (!Derived || !DeclaringBase || Derived == DeclaringBase)
+                return false;
+            std::deque<const TypeInfo*> Pending;
+            std::unordered_set<const TypeInfo*> Visited;
+            Pending.push_back(Derived);
+            while (!Pending.empty())
+            {
+                const TypeInfo* Type = Pending.front();
+                Pending.pop_front();
+                if (!Type || Type == DeclaringBase || !Visited.insert(Type).second)
+                    continue;
+                for (const auto& NativeMethod : Type->Methods)
+                {
+                    if (NativeMethod.Name != BaseMethod.NativeName ||
+                        NativeMethod.Type != BaseMethod.Signature)
+                        continue;
+                    if (const TypeExport* TypeExport = FindExport(Runtime, Type))
+                    {
+                        for (const auto& Method : TypeExport->Methods)
+                            if (Method.NativeName == BaseMethod.NativeName &&
+                                Method.Signature == BaseMethod.Signature)
+                                return !Method.PureVirtual;
+                    }
+                    return true;
+                }
+                for (const auto& Base : Type->Bases)
+                    if (const TypeInfo* BaseType = Runtime.Types().Find(Base.Name))
+                        Pending.push_back(BaseType);
+            }
+            return false;
+        }
+
         napi_value InstallType(napi_env Env, const std::shared_ptr<Runtime>& Runtime, const TypeExport& Export)
         {
             const auto* Native = RequireType(*Runtime, Export.NativeType);
@@ -378,60 +420,81 @@ namespace AgentEngine::Interop
             }
 
             // 基类成员直接安装到派生原型，调用时把接收者向上转换到声明成员的原生类型。
-            std::unordered_set<std::string> InstanceProperties, StaticProperties;
-            std::unordered_set<std::string> InstanceMethods, StaticMethods;
+            // 属性与方法共享同名遮蔽集（实例/静态分开），按由近到远的基类顺序安装。
+            std::unordered_set<std::string> InstanceNames, StaticNames;
             for (const auto& Property : Export.Properties)
             {
                 const auto* NativeProperty = FindProperty(*Runtime, Native, Property.NativeName);
                 if (NativeProperty && NativeProperty->bStatic)
-                    StaticProperties.insert(Property.Name);
+                    StaticNames.insert(Property.Name);
                 else
-                    InstanceProperties.insert(Property.Name);
+                    InstanceNames.insert(Property.Name);
             }
             for (const auto& Method : Export.Methods)
             {
                 const auto* NativeMethod = FindMethod(*Runtime, Native, Method.NativeName, Method.Signature);
                 if (NativeMethod && NativeMethod->bStatic)
-                    StaticMethods.insert(Method.Name);
+                    StaticNames.insert(Method.Name);
                 else
-                    InstanceMethods.insert(Method.Name);
+                    InstanceNames.insert(Method.Name);
             }
+            std::deque<const TypeInfo*> PendingBases;
             std::unordered_set<const TypeInfo*> VisitedBases;
-            std::function<void(const TypeInfo*)> InheritMembers = [&](const TypeInfo* Base)
+            const auto EnqueueBase = [&](const TypeInfo* Base)
             {
-                if (!Base || !VisitedBases.insert(Base).second)
-                    return;
-                const TypeExport* BaseExport = FindExport(*Runtime, Base);
-                if (!BaseExport)
-                    return;
-                for (const auto& BaseProperty : BaseExport->Properties)
-                {
-                    const auto* NativeProperty = FindProperty(*Runtime, Base, BaseProperty.NativeName);
-                    if (!NativeProperty)
-                        continue;
-                    auto& Names = NativeProperty->bStatic ? StaticProperties : InstanceProperties;
-                    if (!Names.insert(BaseProperty.Name).second)
-                        continue;
-                    DefineProperty(Env, NativeProperty->bStatic ? Constructor : Prototype,
-                                   BaseProperty.Name, Runtime, &Export, &BaseProperty, Base, NativeProperty);
-                }
-                for (const auto& BaseMethod : BaseExport->Methods)
-                {
-                    const auto* NativeMethod = FindMethod(*Runtime, Base, BaseMethod.NativeName,
-                                                          BaseMethod.Signature);
-                    if (!NativeMethod)
-                        continue;
-                    auto& Names = NativeMethod->bStatic ? StaticMethods : InstanceMethods;
-                    if (!Names.insert(BaseMethod.Name).second)
-                        continue;
-                    DefineMethod(Env, NativeMethod->bStatic ? Constructor : Prototype, BaseMethod.Name,
-                                 Runtime, &Export, &BaseMethod, Base, NativeMethod);
-                }
-                for (const auto& BaseOfBase : Base->Bases)
-                    InheritMembers(Runtime->Types.Find(BaseOfBase.Name));
+                if (Base && VisitedBases.insert(Base).second)
+                    PendingBases.push_back(Base);
             };
             for (const auto& Base : Native->Bases)
-                InheritMembers(Runtime->Types.Find(Base.Name));
+                EnqueueBase(Runtime->Types().Find(Base.Name));
+            while (!PendingBases.empty())
+            {
+                const TypeInfo* Base = PendingBases.front();
+                PendingBases.pop_front();
+                if (const TypeExport* BaseExport = FindExport(*Runtime, Base))
+                {
+                    for (const auto& BaseProperty : BaseExport->Properties)
+                    {
+                        const auto* NativeProperty = FindProperty(*Runtime, Base, BaseProperty.NativeName);
+                        if (!NativeProperty)
+                            continue;
+                        auto& Names = NativeProperty->bStatic ? StaticNames : InstanceNames;
+                        if (!Names.insert(BaseProperty.Name).second)
+                            continue;
+                        DefineProperty(Env, NativeProperty->bStatic ? Constructor : Prototype,
+                                       BaseProperty.Name, Runtime, &Export, &BaseProperty, Base,
+                                       NativeProperty);
+                    }
+                    for (const auto& BaseMethod : BaseExport->Methods)
+                    {
+                        const auto* NativeMethod = FindMethod(*Runtime, Base, BaseMethod.NativeName,
+                                                              BaseMethod.Signature);
+                        if (!NativeMethod)
+                            continue;
+                        auto& Names = NativeMethod->bStatic ? StaticNames : InstanceNames;
+                        if (!Names.insert(BaseMethod.Name).second)
+                            continue;
+                        if (BaseMethod.PureVirtual &&
+                            HasConcreteMethodOverride(*Runtime, Native, Base, BaseMethod))
+                        {
+                            Runtime->InheritedMethods.push_back(BaseMethod);
+                            Method& Inherited = Runtime->InheritedMethods.back();
+                            Inherited.PureVirtual = false;
+                            Inherited.InvokeBaseObject = nullptr;
+                            DefineMethod(Env, NativeMethod->bStatic ? Constructor : Prototype,
+                                         BaseMethod.Name, Runtime, &Export, &Inherited, Base, NativeMethod);
+                        }
+                        else
+                        {
+                            DefineMethod(Env, NativeMethod->bStatic ? Constructor : Prototype,
+                                         BaseMethod.Name, Runtime, &Export, &BaseMethod, Base, NativeMethod);
+                        }
+                    }
+                }
+                // 未导出的中间基类仍要继续向上遍历其基类成员。
+                for (const auto& BaseOfBase : Base->Bases)
+                    EnqueueBase(Runtime->Types().Find(BaseOfBase.Name));
+            }
 
             SetProperty(Env, Constructor, "prototype", Prototype);
             Check(napi_create_reference(Env, Constructor, 0, &Runtime->Constructors[Native->Name]),
@@ -490,14 +553,14 @@ namespace AgentEngine::Interop
             auto Hub = GetOrCreateEnvTypeHub(Env);
             if (!Hub)
                 throw std::runtime_error("Failed to create EnvTypeHub");
-            if (auto Merged = Hub->Merge(Source); !Merged)
-                throw std::runtime_error("Failed to merge module types: " + Merged.error());
-            auto RuntimeState = std::make_shared<Runtime>(Source, Hub);
+            std::shared_ptr<const Registry> Snapshot;
+            if (auto Prepared = Hub->PrepareTypes(Source, Snapshot); !Prepared)
+                throw std::runtime_error("Failed to merge module types: " + Prepared.error());
+            auto RuntimeState = std::make_shared<Runtime>(Source, Hub, Snapshot);
             RuntimeState->Env = Env;
             RuntimeState->Thread = std::this_thread::get_id();
             RuntimeState->RegisterEnvironmentCleanup();
             RuntimeState->Dispatcher = CreateScriptDispatcher(Env);
-            Hub->AddRuntime(RuntimeState);
             WrapTyped(Env, *Exports, new ModuleData(RuntimeState), FinalizeModule,
                       "napi_wrap exports");
             ExportDelegateClasses(Env, Exports, RuntimeState);
@@ -511,7 +574,7 @@ namespace AgentEngine::Interop
                 const TypeInfo* Native = RequireType(*RuntimeState, Type.NativeType);
                 if (!Native || Native->Bases.empty())
                     continue;
-                const TypeInfo* Base = RuntimeState->Types.Find(Native->Bases[0].Name);
+                const TypeInfo* Base = RuntimeState->Types().Find(Native->Bases[0].Name);
                 if (!Base)
                     continue;
                 NapiReference BaseConstructor;
@@ -524,9 +587,16 @@ namespace AgentEngine::Interop
                 napi_value BaseFunction = nullptr;
                 Check(napi_get_reference_value(BaseConstructor.Env, BaseConstructor.Reference, &BaseFunction),
                       "napi_get_reference_value base constructor");
+                if (!BaseFunction)
+                    continue;
+                const auto DerivedConstructor = RuntimeState->Constructors.find(Native->Name);
+                if (DerivedConstructor == RuntimeState->Constructors.end() || !DerivedConstructor->second)
+                    continue;
                 napi_value DerivedFunction = nullptr;
-                Check(napi_get_reference_value(Env, RuntimeState->Constructors[Native->Name], &DerivedFunction),
+                Check(napi_get_reference_value(Env, DerivedConstructor->second, &DerivedFunction),
                       "napi_get_reference_value derived constructor");
+                if (!DerivedFunction)
+                    continue;
                 napi_value BasePrototype = GetProperty(Env, BaseFunction, "prototype");
                 napi_value DerivedPrototype = GetProperty(Env, DerivedFunction, "prototype");
                 SetPrototypeOf(Env, DerivedFunction, BaseFunction);
@@ -581,7 +651,13 @@ namespace AgentEngine::Interop
                     throw std::runtime_error("Duplicate JS static export '" + Value.Name + "'");
                 DefineStatic(Env, Parent, Value, RuntimeState);
             }
+            Hub->CommitTypes(std::move(Snapshot));
+            Hub->AddRuntime(RuntimeState);
             return {};
+        }
+        catch (const JsErrorPending&)
+        {
+            return std::unexpected("JavaScript exception during Interop export");
         }
         catch (const Error& StructuredError)
         {

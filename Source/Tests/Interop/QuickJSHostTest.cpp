@@ -456,6 +456,84 @@ const interval = setInterval(() => {
             return false;
         return true;
     }
+
+    bool RunErrorValueTests(std::string& Error)
+    {
+        using namespace AgentEngine::Interop::QuickJS;
+        Host Host;
+        if (!Require(!Host.ExecuteModule("throw Object.create(null);", "throw-null.mjs"), Error,
+                     "throwing a null-prototype object should fail"))
+            return false;
+        if (!Require(Host.HasError(), Error, "unprintable throw records an error"))
+            return false;
+        if (!Require(Host.LastError().find("QuickJS") != std::string::npos, Error,
+                     "unprintable throw uses a QuickJS fallback message: " + Host.LastError()))
+            return false;
+        if (!Require(!Host.ExecuteModule("throw Symbol();", "throw-symbol.mjs"), Error,
+                     "throwing a Symbol should fail"))
+            return false;
+        if (!Require(!Host.ExecuteModule(
+                         "throw { toString() { throw new Error('nested toString'); } };",
+                         "throw-nested.mjs"),
+                     Error, "throwing an object with a throwing toString should fail"))
+            return false;
+        if (!Require(Host.ExecuteModule("globalThis.__afterThrow = 1;", "after-throw.mjs"), Error,
+                     "environment remains usable after unprintable throws: " + Host.LastError()))
+            return false;
+        if (!Require(Host.ReadGlobalBool("__afterThrow"), Error,
+                     "script executes after unprintable throws"))
+            return false;
+        return true;
+    }
+
+    bool RunTimerEdgeTests(std::string& Error)
+    {
+        using namespace AgentEngine::Interop::QuickJS;
+        Host Host;
+        if (!Require(Host.ExecuteModule(
+                         "globalThis.__longTimer = setTimeout(() => {}, 4294967296);",
+                         "long-timer.mjs"),
+                     Error, "schedule oversized timer: " + Host.LastError()))
+            return false;
+        const auto Delay = Host.NextTimerDelay();
+        if (!Require(Delay.has_value() && Delay->count() > 1000, Error,
+                     "oversized timer delay is clamped instead of wrapping to zero"))
+            return false;
+        if (!Require(Host.ExecuteModule("clearTimeout(globalThis.__longTimer);", "clear-long.mjs"),
+                     Error, "clear oversized timer"))
+            return false;
+        if (!Require(!Host.NextTimerDelay().has_value(), Error,
+                     "cleared oversized timer leaves no delay"))
+            return false;
+        return true;
+    }
+
+    bool RunLoggerTests(std::string& Error)
+    {
+        using namespace AgentEngine;
+        using namespace AgentEngine::Interop::QuickJS;
+        auto Logger = std::make_shared<FLogger>();
+        Logger->ClearSinks();
+        Logger->SetMinimumLevel(ELogLevel::Debug);
+        int LoggerCalls = 0;
+        Logger->AddSink([&](const FLogRecord&) { ++LoggerCalls; });
+        int HostSinkCalls = 0;
+        HostOptions Options;
+        Options.Logger = Logger;
+        Options.LogSink = [&](const FLogRecord&) { ++HostSinkCalls; };
+        Host Host(Options);
+        Logger->Log(ELogLevel::Info, "external", "direct");
+        if (!Require(LoggerCalls == 1 && HostSinkCalls == 0, Error,
+                     "Host must not mutate an externally shared logger"))
+            return false;
+        if (!Require(Host.ExecuteModule("console.log('through-host');", "logger.mjs"), Error,
+                     "execute console log: " + Host.LastError()))
+            return false;
+        if (!Require(LoggerCalls == 2 && HostSinkCalls == 1, Error,
+                     "Host console reaches the shared logger and configured sink once"))
+            return false;
+        return true;
+    }
 }
 
 int main()
@@ -566,7 +644,8 @@ throw new Error('delayed module boom');
         std::string Error;
         if (!RunLoaderTests(Error) || !RunConsoleTests(Error) || !RunTimerTests(Error) ||
             !RunResetTests(Error) || !RunMultiHostTests(Error) || !RunAsyncStressTests(Error) ||
-            !RunErrorStackTests(Error))
+            !RunErrorStackTests(Error) || !RunErrorValueTests(Error) ||
+            !RunTimerEdgeTests(Error) || !RunLoggerTests(Error))
             return Fail(Error);
 
         std::cout << "QuickJS shared acceptance passed: " << Json << '\n';

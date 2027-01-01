@@ -20,6 +20,8 @@ const readonly: AgentCore.ReadOnlyByteStore | null = AgentCore.AsReadOnlyStore(s
 const sameReadonly: AgentCore.ReadOnlyByteStore | null = AgentApp.EchoReadOnlyStore(readonly);
 const readonlySum: number = AgentApp.ReadOnlyStoreSum(readonly);
 const appOptions: AgentCore.Options = AgentApp.EchoCoreOptions(options);
+const coreConfig: AgentCore.Config = AgentCore.EchoCoreConfig({ Value: 1 });
+const appConfig: AgentApp.Config = AgentApp.EchoAppConfig({ Value: 2 });
 const byteOrText: Uint8Array | string = AgentApp.ByteOrText(bytes);
 const appMode: AgentCore.Mode = AgentApp.NextMode(mode);
 const appCallback: number = AgentApp.InvokeCoreCallback(value => value * 2, 6);
@@ -45,6 +47,8 @@ appStore.dispose();
 const derivedStore = new AgentApp.DerivedByteStore();
 const derivedAsBase: AgentCore.ByteStore = derivedStore;
 const derivedBytes: Uint8Array = derivedStore.Data;
+declare const readonlyDerived: AgentApp.ReadOnlyDerivedByteStore;
+const readonlyDerivedBase: AgentCore.ReadOnlyByteStore = readonlyDerived;
 derivedStore.dispose();
 const derivedWorker = new AgentApp.AppWorker();
 const workerAsInterface: AgentCore.Worker = derivedWorker;
@@ -57,5 +61,6 @@ new AgentCore.Worker();
 AgentApp.ByteOrText(true);
 
 void [sum, variant, list, mode, callbackResult, storeSum, split, echoed, asyncSum, sameStore,
-    sameReadonly, readonlySum, appOptions, byteOrText, appMode, appCallback, workerResult,
-    appStoreValue, appStoreBytes, derivedAsBase, derivedBytes, workerAsInterface];
+    sameReadonly, readonlySum, appOptions, coreConfig, appConfig, byteOrText, appMode, appCallback,
+    workerResult, appStoreValue, appStoreBytes, derivedAsBase, derivedBytes, readonlyDerivedBase,
+    workerAsInterface];

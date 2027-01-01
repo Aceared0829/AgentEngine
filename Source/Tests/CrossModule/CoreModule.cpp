@@ -81,6 +81,11 @@ namespace AgentCore
         return Input;
     }
 
+    CoreConfig EchoCoreConfig(CoreConfig Input)
+    {
+        return Input;
+    }
+
     CoreMode NextCoreMode(CoreMode Mode)
     {
         return Mode == CoreMode::Fast ? CoreMode::Slow : CoreMode::Fast;
