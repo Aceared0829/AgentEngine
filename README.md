@@ -36,7 +36,7 @@ ctest --preset asan --output-on-failure
 dotnet test Programs/ReflectionCodeGen.Tests/ReflectionCodeGen.Tests.csproj -c Release --nologo
 ```
 
-Clang 23.1.7 的干净构建已验证。C# 生成器单测共 59 项；启用 Node 头文件与 QuickJS 时 Debug/Release 共 33 项 CTest 通过（含 5 项 Core 原语单测、Node 与 QuickJS 双后端共享验收及跨模块双装配模式验收）；仅启用 Node 时 31 项，仅启用 QuickJS 时 22 项，两者均未启用时 20 项。干净警告构建（`AGENT_ENABLE_WARNINGS=ON`）无 `warning:`，Stage 1 起作为常态门槛。CI 的 prepare action 固定并缓存 QuickJS-NG 源码提交，Debug / Release / ASan+UBSan 均显式启用 QuickJS 后端。
+Clang 23.1.7 的干净构建已验证。C# 生成器单测共 75 项；启用 Node 头文件与 QuickJS 时 Debug/Release 共 33 项 CTest 通过（含 5 项 Core 原语单测、Node 与 QuickJS 双后端共享验收及跨模块双装配模式验收）；仅启用 Node 时 31 项，仅启用 QuickJS 时 22 项，两者均未启用时 20 项。干净警告构建（`AGENT_ENABLE_WARNINGS=ON`）无 `warning:`，Stage 1 起作为常态门槛。CI 的 prepare action 固定并缓存 QuickJS-NG 源码提交，Debug / Release / ASan+UBSan 均显式启用 QuickJS 后端。
 
 ## 集成
 
@@ -93,7 +93,7 @@ build/debug/Source/Programs/AgentCLI/AgentCLI asset name --asset textures/brick 
 
 阶段一、二、三支持通过 Node.js N-API 从 TypeScript 调用已导出的函数、public 构造、类实例/静态成员、枚举、结构体，以及标量、字符串、类句柄、STL 容器、`std::optional` 和返回 `std::unique_ptr` 的所有权转移；阶段三支持 `TSSubclassable` 类、`TSOverride` 虚函数回派、`super` 基类调用、纯虚检查与 JS 异常映射；D1 增加 UE 风格委托/事件（支持别名级与属性级 `TSEvent`，禁止外部 `broadcast`/`clear`）、TS 订阅和函数字面量隐式委托参数；D2 增加 `TSAsync` Promise（保活容器/`optional`/结构体中的 JS 持有对象，拒绝跨线程临时借用对象逃逸）、`ScriptDispatcher` 跨线程调度（`Post` 支持只可移动任务，`InvokeSync` 维持 5 秒超时并保护 `ActiveGuard` 与 `BorrowScope`）和 `TSThreadSafe` 同步回派；D3 增加可选的 QuickJS-NG 内嵌后端与双后端共享验收（含顶层 `await` 延迟异常追踪与环境清理钩子）。Stage 7 增加 `Uint8Array` 二进制缓冲区（`Core::FByteBuffer`/`std::vector<std::byte>`/`std::span<const std::byte>`）、`std::variant` 联合类型（含严格运行时类别重叠诊断）、`AGENT_INTERFACE` 纯虚抽象契约与单头增量扫描缓存（`--cache-dir`，v3 条目包含 Overlay 指纹、`__has_include` 探测点且不缓存失败结果）；Stage 8 增加跨模块反射元数据（`<Module>.reflection-meta.json`）、`--import-meta`/`--ts-import` 与 CMake `DEPENDS`/`TS_IMPORT_MAP`/`TS_EXPORT_DIR`，并在 N-API 层以类型标记 external 句柄共享 `EnvTypeHub`，支持统一 `Registry` 聚合和同环境多模块独立挂载两种装配模式。运行时引用清理跟随 JS 环境生命周期，导出对象被 GC 不会失效仍存活的绑定；`EnvTypeHub` 使用不可变类型快照并在释放拥有型对象时失效同地址只读/基类视图。`TSOverride` 方法暂不支持 non-throwing 异常规范、`std::expected`、`std::unique_ptr` 签名；跨线程回派需显式 `TSThreadSafe`。完整契约见 [TypeScript 绑定设计](Docs/SystemDesign/ReflectionTypeScript.md)。
 
-在反射目标上开启 `TS`，再用 `agent_add_typescript_module` 构建 addon。Release 构建后可用 `taskset -c 13 node --expose-gc Source/Tests/TypeScript/benchmark.mjs <ts目录>` 复测标量、成员调用、构造、容器和虚回派路径；基准不参与 CTest。Stage 1 在 Node v24.22.3、Release、三次运行中位数上的实测：scalar 104.9→86.6ns、method 202.9→188.7ns、constructDispose 818.5→808.1ns、callNative 205.7→198.4ns、callProxyFallback 534.0→322.8ns、callProxyOverride 677.1→467.8ns、vector16 2429.0→2167.7ns、vector256 33463.8→29168.8ns、map16 8908.2→7810.1ns；property 98.5→99.2ns 处于噪声范围。数据来自本机 `build/bench/stage1-before-*.json` 与 `stage1-after-*.json`。
+在反射目标上开启 `TS`，再用 `agent_add_typescript_module` 构建 addon。Release 构建后可用 `node --expose-gc Source/Tests/TypeScript/benchmark.mjs <ts目录>` 复测标量、成员调用、构造、容器和虚回派路径；基准不参与 CTest，仓库不以本机历史日志作为验收依据。
 
 ```cmake
 add_library(AssetTools STATIC Assets.cpp)
@@ -171,11 +171,11 @@ public:
 启用 QuickJS：
 
 ```sh
-cmake -S . -B build/quickjs-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-  -DAGENT_ENABLE_WARNINGS=ON -DAGENT_ENABLE_QUICKJS=ON \
+cmake --preset debug \
+  -DAGENT_ENABLE_QUICKJS=ON \
   -DAGENT_QUICKJS_SOURCE_DIR=/path/to/quickjs
-cmake --build build/quickjs-debug
-ctest --test-dir build/quickjs-debug -R '^AgentEngine\.InteropQuickJS$' --output-on-failure
+cmake --build --preset debug
+ctest --preset debug -R '^AgentEngine\.InteropQuickJS$' --output-on-failure
 ```
 
 不设置 `AGENT_QUICKJS_SOURCE_DIR` 时，CMake 从 `https://github.com/quickjs-ng/quickjs.git` 的固定提交 `56499f410f593162fe2b64c782ca684fe0a3617d` 获取源码。QuickJS 只构建 `qjs` 静态库并启用 `QJS_ENABLE_NAPI`。`Scripts/ci.sh` 在设置 `AGENT_ENABLE_QUICKJS=ON` 或 `AGENT_QUICKJS_SOURCE_DIR` 时把选项传入 Debug/Release 配置；GitHub Actions 的 prepare action 按同一固定提交下载并缓存源码，Debug / Release / ASan+UBSan 作业均启用 QuickJS。
@@ -241,7 +241,7 @@ auto Chosen = Types.InvokeExact(Vault, "Choose", "int (const int &)", Args);
 
 ### 静态方法、默认参数和引用写回
 
-C# 工具入口位于 `Programs/AgentHeaderTool/`，扫描和生成模块位于 `Programs/ReflectionCodeGen/`。生成器按 `Diagnostics`（统一诊断和稳定码）、`Frontend`（注释/宏解析、libclang 扫描）、`Model`（只读 IR）、`Validation`（纯内存语义校验）和 `Emission`（各类产物发射）分层；`AgentHeaderTool` 通过 `GenerationPipeline` 按入口头并发扫描并按输入序归并，输出保持确定性。诊断格式为 `file:line:col: severity [AHTxxxx]: message`，单次扫描会收集全部独立错误；`--timing` 把各阶段耗时写到 stderr，不影响生成产物。测试位于 `Programs/ReflectionCodeGen.Tests/`，不依赖 libclang。生成代码也随警告门槛调整：`Required == 0` 时不再生成 `std::size_t < 0` 的恒假比较，没有对象参数的 CLI 回调不命名未使用的 `Context` 形参。运行时的 `InvokeStatic` 接受限定类型名、方法名、参数和可选的精确签名。实例方法使用 `Invoke`。两者均可省略尾部默认实参，生成的适配器会在调用时通过原生声明求值。重载存在时生成器只接受能够安全补入的简单字面量默认值。默认实参必须在扫描的头文件中可见。若省略参数导致调用歧义，请传齐实参。
+C# 工具入口位于 `Programs/AgentHeaderTool/`，扫描和生成模块位于 `Programs/ReflectionCodeGen/`。生成器按 `Diagnostics`（统一诊断和稳定码）、`Frontend`（注释/宏解析、libclang 扫描）、`Model`（只读 IR）、`Validation`（纯内存语义校验）和 `Emission`（各类产物发射）分层；`CppHeaderScanner.TypeScript.*`、`TypeScriptValidator.*` 与 `TsAdapterEmitter.*` 再按签名解析/语义查询、基础与声明校验、描述符/委托/代理发射拆分，均保持 partial 类型的内部边界。`AgentHeaderTool` 通过 `GenerationPipeline` 按入口头并发扫描并按输入序归并，输出保持确定性。诊断格式为 `file:line:col: severity [AHTxxxx]: message`，单次扫描会收集全部独立错误；`--timing` 把各阶段耗时写到 stderr，不影响生成产物。测试位于 `Programs/ReflectionCodeGen.Tests/`，不依赖 libclang。生成代码也随警告门槛调整：`Required == 0` 时不再生成 `std::size_t < 0` 的恒假比较，没有对象参数的 CLI 回调不命名未使用的 `Context` 形参。运行时的 `InvokeStatic` 接受限定类型名、方法名、参数和可选的精确签名。实例方法使用 `Invoke`。两者均可省略尾部默认实参，生成的适配器会在调用时通过原生声明求值。重载存在时生成器只接受能够安全补入的简单字面量默认值。默认实参必须在扫描的头文件中可见。若省略参数导致调用歧义，请传齐实参。
 
 ```cpp
 int Number = 10;
