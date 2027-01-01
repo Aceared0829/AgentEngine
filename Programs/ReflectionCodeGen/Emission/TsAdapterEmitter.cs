@@ -116,6 +116,12 @@ namespace AgentEngine.ReflectionCodeGen
             }
             foreach (var Value in Data.StaticValues)
                 Visit(Value.Type);
+            foreach (var Delegate in Data.Delegates)
+            {
+                Visit(Delegate.ReturnType);
+                foreach (var Parameter in Delegate.Parameters)
+                    Visit(Parameter.Type);
+            }
             return Ordered;
         }
 

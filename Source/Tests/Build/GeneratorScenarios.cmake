@@ -60,6 +60,32 @@ if(CacheCount LESS 2)
     message(FATAL_ERROR "Expected cached scan results for both headers, got ${CacheCount}")
 endif()
 
+# __has_include 探测到的缺失头出现后，热缓存必须失效并重新扫描。
+file(WRITE "${TEST_ROOT}/Probe.h"
+    "#include <AgentEngine/Reflection/Annotations.h>\n"
+    "#if __has_include(\"Optional.h\")\n"
+    "#include \"Optional.h\"\n"
+    "#else\n"
+    "using Result = int;\n"
+    "#endif\n"
+    "AGENT_FUNCTION(TSExport) Result ReadValue();\n")
+run_scan(0 Out Err
+    "${DOTNET}" "${TOOL}" --header "${TEST_ROOT}/Probe.h" --source-root "${TEST_ROOT}"
+    --module CacheProbe --cache-dir "${TEST_ROOT}/probe-cache"
+    --out "${TEST_ROOT}/probe-before/CacheProbe.reflection.generated.cpp"
+    --ts-dir "${TEST_ROOT}/probe-before/ts" -- "-resource-dir=${RESOURCE}" "-I${INCLUDE}")
+file(READ "${TEST_ROOT}/probe-before/ts/CacheProbe.d.mts" ProbeBefore)
+file(WRITE "${TEST_ROOT}/Optional.h" "using Result = bool;\n")
+run_scan(0 Out Err
+    "${DOTNET}" "${TOOL}" --header "${TEST_ROOT}/Probe.h" --source-root "${TEST_ROOT}"
+    --module CacheProbe --cache-dir "${TEST_ROOT}/probe-cache"
+    --out "${TEST_ROOT}/probe-after/CacheProbe.reflection.generated.cpp"
+    --ts-dir "${TEST_ROOT}/probe-after/ts" -- "-resource-dir=${RESOURCE}" "-I${INCLUDE}")
+file(READ "${TEST_ROOT}/probe-after/ts/CacheProbe.d.mts" ProbeAfter)
+if(ProbeBefore STREQUAL ProbeAfter OR NOT ProbeAfter MATCHES "function ReadValue\\(\\): boolean")
+    message(FATAL_ERROR "Cache did not invalidate after __has_include candidate appeared")
+endif()
+
 file(WRITE "${TEST_ROOT}/Multi.h"
     "#include <AgentEngine/Reflection/Annotations.h>\n"
     "AGENT_FUNCTION(TSExport, TSName=\"not-valid\") int BadName();\n"

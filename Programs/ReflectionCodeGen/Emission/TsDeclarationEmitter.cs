@@ -54,18 +54,22 @@ namespace AgentEngine.ReflectionCodeGen
 
         private sealed record ExternalImport(string Specifier, string Name);
 
-        private static string ExternalTopLevelName(string TSType)
+        private static IEnumerable<string> ExternalTopLevelNames(string TSType)
         {
-            var Match = Regex.Match(TSType, @"^\s*([A-Za-z_$][A-Za-z0-9_$]*)");
-            return Match.Success ? Match.Groups[1].Value : "";
+            var First = Regex.Match(TSType, @"^\s*([A-Za-z_$][A-Za-z0-9_$]*)");
+            if (First.Success)
+                yield return First.Groups[1].Value;
+            // 委托的函数字面量会引用上游其他类型（例如 Types.Mode），这些命名空间也必须导入。
+            foreach (Match Match in Regex.Matches(TSType,
+                @"(?<![A-Za-z0-9_$])([A-Za-z_$][A-Za-z0-9_$]*)\.[A-Za-z_$]"))
+                yield return Match.Groups[1].Value;
         }
 
         private static void CollectExternalImports(FSType Type, HashSet<ExternalImport> Imports)
         {
             if (Type.External && !string.IsNullOrEmpty(Type.ImportSpecifier))
             {
-                string Name = ExternalTopLevelName(Type.TSType);
-                if (Name.Length > 0)
+                foreach (string Name in ExternalTopLevelNames(Type.TSType))
                     Imports.Add(new ExternalImport(Type.ImportSpecifier, Name));
             }
             if (Type.Element != null)
@@ -84,6 +88,9 @@ namespace AgentEngine.ReflectionCodeGen
         {
             foreach (var Type in Data.Types)
             {
+                if (!string.IsNullOrEmpty(Type.BaseImportSpecifier) && !string.IsNullOrEmpty(Type.BaseTSType))
+                    foreach (string Name in ExternalTopLevelNames(Type.BaseTSType))
+                        Imports.Add(new ExternalImport(Type.BaseImportSpecifier, Name));
                 foreach (var Property in Type.Properties)
                     CollectExternalImports(Property.Type, Imports);
                 foreach (var Method in Type.Methods)
@@ -208,7 +215,8 @@ namespace AgentEngine.ReflectionCodeGen
                 return Result.ToString();
             }
 
-            Result.AppendLine($"export {(Type.IsInterface ? "abstract " : "")}class {Type.Name} {{");
+            string BaseClause = string.IsNullOrEmpty(Type.BaseTSType) ? "" : $" extends {Type.BaseTSType}";
+            Result.AppendLine($"export {(Type.IsInterface ? "abstract " : "")}class {Type.Name}{BaseClause} {{");
             if (Type.Constructors.Length == 0)
                 Result.AppendLine(Type.IsInterface ? "    protected constructor();" : "    private constructor();");
             var ConstructorSignatures = new List<(string Key, string Signature, bool Optional, bool Protected)>();

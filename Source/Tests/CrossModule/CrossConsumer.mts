@@ -41,6 +41,14 @@ appStore.Store = store;
 const appStoreValue: AgentCore.ByteStore | null = appStore.Store;
 const appStoreBytes: Uint8Array = appStore.ReadStore();
 appStore.dispose();
+
+const derivedStore = new AgentApp.DerivedByteStore();
+const derivedAsBase: AgentCore.ByteStore = derivedStore;
+const derivedBytes: Uint8Array = derivedStore.Data;
+derivedStore.dispose();
+const derivedWorker = new AgentApp.AppWorker();
+const workerAsInterface: AgentCore.Worker = derivedWorker;
+derivedWorker.dispose();
 store.dispose();
 
 // @ts-expect-error upstream interface is abstract and cannot be constructed directly
@@ -50,4 +58,4 @@ AgentApp.ByteOrText(true);
 
 void [sum, variant, list, mode, callbackResult, storeSum, split, echoed, asyncSum, sameStore,
     sameReadonly, readonlySum, appOptions, byteOrText, appMode, appCallback, workerResult,
-    appStoreValue, appStoreBytes];
+    appStoreValue, appStoreBytes, derivedAsBase, derivedBytes, workerAsInterface];

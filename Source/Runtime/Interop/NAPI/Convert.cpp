@@ -310,7 +310,7 @@ namespace AgentEngine::Interop::Detail
                                  std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes,
                                  std::vector<std::shared_ptr<AgentEngine::FByteBuffer>>* ByteLifetimes);
 
-    std::any ToNativeClass(napi_env Env, napi_value Value, std::type_index Type,
+    std::any ToNativeClass(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type,
                            std::vector<std::shared_ptr<DynamicObject>>* Lifetimes,
                            std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes)
     {
@@ -336,9 +336,15 @@ namespace AgentEngine::Interop::Detail
             if (BorrowScopes)
                 BorrowScopes->push_back(Record->Borrow);
         }
-        if (Record->Native.Type != Type)
-            throw Error("INVALID_VALUE", "Class object type mismatch");
         NativeObject Result = Record->Native;
+        if (Result.Type != Type)
+        {
+            auto Upcast = Runtime.Types.Types().Upcast(Result.Type, Result.Pointer, Result.ReadOnly, Type);
+            if (!Upcast)
+                throw Error("INVALID_VALUE", "Class object type mismatch");
+            Result.Pointer = Upcast->Address();
+            Result.Type = Type;
+        }
         Result.Owned.reset();
         Result.Lifetime = Record->Owned;
         if (Lifetimes && Record->Owned)
@@ -352,7 +358,7 @@ namespace AgentEngine::Interop::Detail
                          std::vector<std::shared_ptr<AgentEngine::FByteBuffer>>* ByteLifetimes)
     {
         if (Ref.ClassHandle)
-            return ToNativeClass(Env, Value, Ref.Type, Lifetimes, BorrowScopes);
+            return ToNativeClass(Env, Runtime, Value, Ref.Type, Lifetimes, BorrowScopes);
         return ToNative(Env, Runtime, Value, Ref.Type, Lifetimes, BorrowScopes, ByteLifetimes);
     }
 
@@ -734,7 +740,7 @@ namespace AgentEngine::Interop::Detail
         // Function/Method descriptions erase pointer/reference spellings to typeid(T).
         // Constructor descriptions retain storage spellings; both arrive here as NativeObject.
         if (const auto* Info = FindType(Runtime, Type); Info && Info->Kind == TypeKind::Class)
-            return ToNativeClass(Env, Value, Type, Lifetimes, BorrowScopes);
+            return ToNativeClass(Env, Runtime, Value, Type, Lifetimes, BorrowScopes);
         if (Type == typeid(bool))
         {
             bool Result = false;

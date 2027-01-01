@@ -218,6 +218,11 @@ namespace TsFixture
         return Filter.ExecuteIfBound(Value).value_or(-1);
     }
 
+    int InvokeBytesCallback(FOnBytes Callback, std::span<const std::byte> Input)
+    {
+        return Callback.ExecuteIfBound(Input).value_or(-1);
+    }
+
     int ComputeAsync(int Value)
     {
         return Value * 2;

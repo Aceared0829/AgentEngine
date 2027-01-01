@@ -122,6 +122,11 @@ namespace AgentEngine
         /** 接受原生枚举或 GetProperty 返回的 any，精确匹配已注册的枚举类型。 */
         [[nodiscard]] std::expected<std::string, ReflectionError> EnumToString(const std::any& Value) const;
 
+        /** 将已登记类型的完整对象视图沿继承关系转换为指定基类；多路径歧义返回 AmbiguousMember。 */
+        [[nodiscard]] std::expected<ObjectView, ReflectionError> Upcast(
+            std::type_index ActualType, const void* Address, bool bReadOnly,
+            std::type_index TargetType) const;
+
         /** 按属性名直接访问原生容器。序列使用索引，映射与集合使用键。 */
         template<class T>
         [[nodiscard]] ReflectionResult AccessContainer(T& Object, std::string_view Name, ContainerOperation Op,

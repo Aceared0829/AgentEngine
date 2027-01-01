@@ -219,7 +219,7 @@ export type AssetKind = (typeof AssetKind)[keyof typeof AssetKind];
 
 ### AGENT_INTERFACE 抽象契约
 
-`AGENT_INTERFACE(TSExport[, TSName="..."])` 作为严格纯虚抽象契约基类：静态校验禁止非静态数据成员、要求可访问虚析构、要求所有非静态方法为纯虚，并拒绝直接 `new`。导出纯虚方法自动具备 `TSOverride` 语义；TS 声明生成 `export abstract class`，构造统一为 protected，派生类通过 `extends` 实现。
+`AGENT_INTERFACE(TSExport[, TSName="..."])` 作为严格纯虚抽象契约基类：静态校验禁止非静态数据成员、要求可访问虚析构、要求所有非静态方法为纯虚，并拒绝直接 `new`。导出纯虚方法自动具备 `TSOverride` 语义；TS 声明生成 `export abstract class`，构造统一为 protected，派生类通过 `extends` 实现。接口显式导出的 protected 构造会原样保留；只有没有任何显式构造时才合成受保护默认构造，代理也只调用实际存在的构造。
 
 接口复用现有 `TSSubclassable`/`ProxyState`/`ActiveGuard`/`BorrowScope` 生命周期防护：TS 派生对象关联原生代理，C++ 虚调用回派到 JS 实现；未实现纯虚方法在构造前拒绝；回派期间 dispose 被拒绝，释放后访问抛 `DISPOSED_OBJECT`。没有显式构造的接口生成受保护默认构造供 `super()` 使用，但原生工厂保持不可构造。
 
@@ -235,7 +235,7 @@ TS 创建的实例可以作为指针或引用参数传回 C++，与 C++ 实例�
 
 同一原生对象在同一注册表内按地址、类型和访问视图保持一个 JS 包装，因此同视图的 `===` 反映对象身份。可变与只读视图使用不同包装，避免常量引用绕过只读约束；包装释放后移除对应条目。`dispose()` 可重复调用，释放后访问属性或方法会抛错。
 
-通过跨线程 `TSThreadSafe` 回派传入的类指针/引用参数使用独立的临时借用包装（不写入共享身份表），绑定 `BorrowScope` 有效期。该临时包装仅在本次回派有效，超时或回派结束后自动失效（后续访问抛 `DISPOSED_OBJECT`）；为防止悬空访问，临时借用包装禁止作为 `TSAsync` 接收者或参数（含容器、`optional` 与结构体字段），违反时抛 `INVALID_VALUE`。模块运行时的构造器、身份表与委托回调引用跟随 JS 环境清理钩子（`napi_add_env_cleanup_hook`）释放，导出对象 `exports` 被 GC 回收不会提前失效仍存活的函数或实例；原生包装在 `napi_unwrap` 与读取内部头前均先通过 `napi_type_tag` 校验归属。
+通过跨线程 `TSThreadSafe` 回派传入的类指针/引用参数使用独立的临时借用包装（不写入共享身份表），绑定 `BorrowScope` 有效期。该临时包装仅在本次回派有效，超时或回派结束后自动失效（后续访问抛 `DISPOSED_OBJECT`）；为防止悬空访问，临时借用包装禁止作为 `TSAsync` 接收者或参数（含容器、`optional` 与结构体字段），违反时抛 `INVALID_VALUE`。模块运行时的构造器、身份表与委托回调引用跟随 JS 环境清理钩子（`napi_add_env_cleanup_hook`）释放，导出对象 `exports` 被 GC 回收不会提前失效仍存活的函数或实例；原生包装在 `napi_unwrap` 与读取内部头前均先通过 `napi_type_tag` 校验归属。共享的 `EnvTypeHub` 以符号键保存带类型标签的 N-API external 句柄，不向脚本暴露 C++ 地址；读取前校验类型标签，最后参与环境释放时清除句柄。
 
 ## 调用与线程模型
 
@@ -310,20 +310,20 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 
 ## 跨模块反射与类型引用（Stage 8）
 
-每个反射目标生成确定性的 `<Module>.reflection-meta.json`，列出导出的枚举/结构体/类/接口/委托、原生名、TS 路径、只读视图路径与委托函数字面量类型。下游通过 `AgentHeaderTool --import-meta <Path>` 与 `--ts-import <Module>=<Specifier>` 识别上游类型/委托为外部引用：扫描器使用上游 TS 路径与函数字面量联合类型，不重复生成上游定义，`.d.ts`/`.d.mts` 顶部按确定顺序生成 `import type { ... } from "..."`。`CMake/Reflection.cmake` 的 `agent_enable_reflection(... DEPENDS <UpstreamTarget>...)` 自动传递上游 metadata 与依赖，并在未提供 `TS_IMPORT_MAP` 时计算相对上游 `.mjs` 的导入路径。
+每个反射目标生成确定性的 `<Module>.reflection-meta.json`，列出导出的枚举/结构体/类/接口/委托、原生名、TS 路径、只读视图路径与委托函数字面量类型。下游通过 `AgentHeaderTool --import-meta <Path>` 与 `--ts-import <Module>=<Specifier>` 识别上游类型/委托为外部引用：扫描器使用上游 TS 路径与函数字面量联合类型，不重复生成上游定义，`.d.ts`/`.d.mts` 顶部按确定顺序生成 `import type { ... } from "..."`，并收集委托函数字面量中引用的其他上游命名空间。`CMake/Reflection.cmake` 的 `agent_enable_reflection(... DEPENDS <UpstreamTarget>...)` 自动传递上游 metadata 与依赖，并在未提供 `TS_IMPORT_MAP` 时计算相对上游 `.mjs` 的导入路径；可用 `TS_EXPORT_DIR` 指定最终导出目录，上游 `agent_add_typescript_module(... EXPORT_DIR ...)` 会登记导出 `.mjs` 供下游计算。
 
 运行时支持两种装配模式：
 
 - **统一 Registry 聚合**：按依赖顺序对同一个 `Registry` 调用多个 `Register<Module>TS`，再统一 `Export`；类型解析、值描述符、委托描述符与对象身份表共享。
-- **同环境多模块独立挂载**：同一 `napi_env`（Node 同一 JS 环境中的多个 `.node` 扩展，或 QuickJS 同一 `Host` 的多个 `MountModule`）由 N-API 内部层按 JS 环境建立 `EnvTypeHub`，合并各模块类型/描述符/委托并共享对象身份表；`WrapObject` 使用创建包装的 env 读取弱引用，构造器与只读视图跨模块保持一致。每个参与的 env 注册 cleanup hook，最后一个 env 释放时清理共享引用。
+- **同环境多模块独立挂载**：同一 JS 环境（Node 同一环境中的多个 `.node` 扩展，或 QuickJS 同一 `Host` 的多个 `MountModule`）由 N-API 内部层通过带类型标签的 external 句柄共享 `EnvTypeHub`，合并各模块类型/描述符/委托并共享对象身份表；`WrapObject` 使用创建包装的 env 读取弱引用，构造器与只读视图跨模块保持一致。每个参与的 env 注册 cleanup hook，最后一个 env 释放时清理共享引用和句柄。
 
-`Source/Tests/CrossModule/` 以上游 `AgentCoreModule`（导出 `FByteBuffer`/`FCancellationSource` 封装、接口、枚举、结构体、委托）和下游 `AgentAppModule`（通过 `DEPENDS` 引用上游函数/方法/`TSAsync`/容器/`variant`/`AGENT_INTERFACE`/继承）验证两种装配模式、`===` 身份、只读视图与 NodeNext 声明编译。
+`Source/Tests/CrossModule/` 以上游 `AgentCoreModule`（导出 `FByteBuffer`/`FCancellationSource` 封装、接口、枚举、结构体、委托）和下游 `AgentAppModule`（通过 `DEPENDS` 引用上游函数/方法/`TSAsync`/容器/`variant`/`AGENT_INTERFACE`/继承）验证两种装配模式、`===` 身份、只读视图、原生派生类/接口、下游容器与 NodeNext 声明编译。
 
 ## 后端抽象与 QuickJS-NG（D3）
 
 - 三个目标：`AgentEngine::Interop`（后端无关核心）、`AgentEngine::InteropNAPI`（Node 后端）、`AgentEngine::InteropQuickJS`（QuickJS-NG 后端）。生成代码只链接核心目标，`Registry.h` 与 `*.ts.generated.cpp` 不包含 `<node_api.h>` 或 QuickJS 头文件。
 - QuickJS 后端复用 N-API 适配源码，编译时包含 QuickJS 的 `node_api.h`；`Interop/QuickJS/Shim.h/.cpp` 补齐 QuickJS 缺失的 `napi_threadsafe_function` 与 `napi_async_work`，事件循环按 `napi_env` 隔离，`napi_async_work` 由 `Core::FThreadPool` 执行，关闭时等待任务并以 `napi_cancelled` 完成回调。每次回调前打开 N-API handle scope，保证 `napi_resolve_deferred` 等接口可以创建 `napi_value`。
-- 内嵌宿主 `AgentEngine::Interop::QuickJS::Host`：`HostOptions` 可注入线程池、日志器/Sink、worker 数与内存/栈上限；`MountModule(name, Registry)` 把 `Interop::Export` 的结果注册为 C 模块和 `globalThis[name]`，同一 Host 可挂载多个模块；模块加载器优先原生模块，其次 `RegisterVirtualModule` 的内存 VFS，最后 `AddSearchRoot` 的沙箱根目录，规范化 `./`/`../` 并拒绝越界。`ExecuteModule(source, name)` 以 ESM 执行源码；`Tick`/`Pump` 处理定时器、shim 事件与 `JS_ExecutePendingJob`；`NextTimerDelay()` 查询下一个定时器；`Reset()` 清理上下文并重新挂载模块；`ReadGlobalString`/`ReadGlobalBool` 读取结果；`CollectGarbage`、`HasError`、`LastError` 提供诊断。
+- 内嵌宿主 `AgentEngine::Interop::QuickJS::Host`：`HostOptions` 可注入线程池、日志器/Sink、worker 数与内存/栈上限；`MountModule(name, Registry)` 把 `Interop::Export` 的结果注册为 C 模块和 `globalThis[name]`，同一 Host 可挂载多个模块；模块加载器优先原生模块，其次 `RegisterVirtualModule` 的内存 VFS，最后 `AddSearchRoot` 的沙箱根目录，规范化 `./`/`../` 并拒绝越界。`ExecuteModule(source, name)` 以 ESM 执行源码；`Tick`/`Pump` 处理定时器、shim 事件与 `JS_ExecutePendingJob`；`NextTimerDelay()` 查询下一个定时器；`Reset()` 销毁并重建 `JSRuntime`/上下文后重新挂载模块，旧会话 job 不会泄漏到新会话；`ReadGlobalString`/`ReadGlobalBool` 读取结果；`CollectGarbage`、`HasError`、`LastError` 提供诊断。
 - 内嵌 `console.{debug,log,info,warn,error}` 桥接到 `Core::FLogger`/`FLogSink`；`setTimeout`/`clearTimeout`/`setInterval`/`clearInterval` 使用单调时钟并由 `Tick`/`Pump` 推进，宿主销毁或 `Reset()` 时释放全部定时器回调引用。
 - 共享验收 `Source/Tests/Interop/shared-acceptance.mjs` 不依赖 Node 模块或定时器，Node 与 QuickJS 后端执行同一套函数、结构体、容器、类句柄、继承、委托/事件、`TSAsync`、跨线程多播、`TSThreadSafe`、`Uint8Array`、`std::variant` 与 `AGENT_INTERFACE` 用例。QuickJS 测试由 C++ 宿主导入挂载模块并循环 `Pump`，不启动 Node；另覆盖多 Host 隔离/并发、异步压力、VFS/沙箱与越界拒绝、`console`、定时器、热重载和异常栈。
 - 边界：宿主销毁前仍须让持有原生回调的外部线程停止进入脚本；关闭后 `napi_call_threadsafe_function` 返回 `napi_closing`。QuickJS 的 N-API 不是 Node 的完整实现，Node 特有 API 不在承诺范围。
@@ -342,7 +342,7 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 
 7. **Stage 6：QuickJS-NG 生产化（已实现）。** `Shim` 事件循环按 `napi_env` 隔离，异步工作由 `Core::FThreadPool` 执行；`HostOptions` 支持线程池/日志/资源上限注入；模块加载器支持原生模块、内存 VFS 与沙箱搜索根并拒绝路径穿越；注入 `console` 与单调时钟定时器；支持 `NextTimerDelay()`、`Reset()` 热重载、`LastError()` 完整异常栈以及多 Host 隔离/并发测试。
 
-8. **Stage 7：数据类型与语言能力（已实现）。** 新增 `Uint8Array` 二进制缓冲区（`FByteBuffer`/`std::vector<std::byte>`/`std::span<const std::byte>`）、`std::variant` 联合类型与运行时类别重叠诊断、`AGENT_INTERFACE` 纯虚抽象契约，以及按入口头/编译器参数/依赖内容哈希/工具指纹的单头增量扫描缓存（`--cache-dir`）。
+8. **Stage 7：数据类型与语言能力（已实现）。** 新增 `Uint8Array` 二进制缓冲区（`FByteBuffer`/`std::vector<std::byte>`/`std::span<const std::byte>`）、`std::variant` 联合类型与运行时类别重叠诊断、`AGENT_INTERFACE` 纯虚抽象契约，以及按入口头/编译器参数/依赖内容哈希/工具指纹/`__has_include` 探测点的单头增量扫描缓存（`--cache-dir`），失败结果不缓存。
 
 9. **Stage 8：跨模块反射与 TS 类型引用（已实现）。** 生成 `<Module>.reflection-meta.json`，支持 `--import-meta`/`--ts-import` 外部引用与自动 `import type`；CMake `DEPENDS`/`TS_IMPORT_MAP` 串联上游元数据与路径；N-API `EnvTypeHub` 支持统一 `Registry` 聚合与同环境多模块独立挂载，共享类型解析、对象身份与只读视图；Core/App 跨模块双后端与 NodeNext 验收通过。
 

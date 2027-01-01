@@ -91,7 +91,7 @@ namespace AgentEngine.ReflectionCodeGen
             var Types = Data.Types.Select(Type =>
             {
                 string CurrentNamespace = NamespaceOf(Type.TSPath);
-                return Type with
+                var ResolvedType = Type with
                 {
                     Properties = Type.Properties.Select(Property =>
                         Property with { Type = Resolve(Property.Type, CurrentNamespace, Property.EventOnly) }).ToImmutableArray(),
@@ -103,6 +103,18 @@ namespace AgentEngine.ReflectionCodeGen
                     Constructors = Type.Constructors.Select(Constructor =>
                         Constructor with { Parameters = Parameters(Constructor.Parameters, CurrentNamespace) }).ToImmutableArray()
                 };
+                if (!string.IsNullOrEmpty(Type.BaseNativeName) && string.IsNullOrEmpty(Type.BaseTSType))
+                {
+                    var Base = Data.Types.FirstOrDefault(Candidate => Candidate.NativeName == Type.BaseNativeName);
+                    if (Base != null)
+                    {
+                        string BasePath = Base.TSPath;
+                        if (CurrentNamespace.Length > 0 && BasePath.StartsWith(CurrentNamespace + ".", StringComparison.Ordinal))
+                            BasePath = BasePath[(CurrentNamespace.Length + 1)..];
+                        ResolvedType = ResolvedType with { BaseTSType = BasePath };
+                    }
+                }
+                return ResolvedType;
             }).ToImmutableArray();
             var Functions = Data.Functions.Select(Function =>
             {

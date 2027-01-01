@@ -16,7 +16,7 @@
 `<AgentEngine/Core/Async/ThreadPool.h>` 提供固定 worker 数量的 `FThreadPool`。
 
 - `Submit` 接受 `std::move_only_function<void()>`，停止后返回 `false`。
-- `Drain()` 等待队列为空且所有已开始任务完成；`Shutdown()` 排空队列并 join worker，可重复调用。
+- `Drain()` 等待队列为空且所有已开始任务完成；`Shutdown()` 排空队列并 join 全部可 join 的 worker，可重复调用。从 worker 内调用时当前线程无法 join 自身，会被 detach；共享状态保证其余 worker 正常 join，且即使宿主在 worker 内销毁线程池也不会触发 `std::terminate`。
 - worker 内任务抛出的异常被隔离并上报 stderr，不会终止线程池。
 
 ## 日志

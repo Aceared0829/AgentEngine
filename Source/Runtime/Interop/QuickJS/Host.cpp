@@ -44,6 +44,9 @@ namespace AgentEngine::Interop::QuickJS
         };
 
         extern "C" napi_value HostEnvInit(napi_env Env, napi_value Exports);
+        extern "C" char* NormalizeModule(JSContext* Ctx, const char* BaseName,
+                                         const char* Name, void* Opaque);
+        JSModuleDef* LoadModule(JSContext* Ctx, const char* Name, void* Opaque);
 
         bool NormalizeModuleName(std::string_view Base, std::string_view Spec, std::string& Out)
         {
@@ -432,6 +435,65 @@ namespace AgentEngine::Interop::QuickJS
             JS_FreeValue(Ctx, Global);
         }
 
+        bool InitializeRuntime()
+        {
+            Runtime = JS_NewRuntime();
+            if (!Runtime)
+            {
+                SetError("JS_NewRuntime failed");
+                return false;
+            }
+            if (Options.MemoryLimitBytes)
+                JS_SetMemoryLimit(Runtime, Options.MemoryLimitBytes);
+            if (Options.MaxStackSizeBytes)
+                JS_SetMaxStackSize(Runtime, Options.MaxStackSizeBytes);
+            JS_SetModuleLoaderFunc(Runtime, &NormalizeModule, &LoadModule, this);
+            Context = JS_NewContext(Runtime);
+            if (!Context)
+            {
+                SetError("JS_NewContext failed");
+                JS_FreeRuntime(Runtime);
+                Runtime = nullptr;
+                return false;
+            }
+            if (!InstallGlobals())
+            {
+                JS_FreeContext(Context);
+                Context = nullptr;
+                JS_FreeRuntime(Runtime);
+                Runtime = nullptr;
+                return false;
+            }
+            return true;
+        }
+
+        void DestroyRuntimeState()
+        {
+            if (Context)
+            {
+                ClearTimers(Context);
+                for (napi_env BoundEnv : Envs)
+                    ShutdownEnv(BoundEnv);
+                Envs.clear();
+                Env = nullptr;
+                for (JSValue Pending : PendingModules)
+                    JS_FreeValue(Context, Pending);
+                PendingModules.clear();
+                for (auto& [Name, Entry] : Modules)
+                    if (Entry)
+                        JS_FreeValue(Context, Entry->Exports);
+                Modules.clear();
+                ByModule.clear();
+                JS_FreeContext(Context);
+                Context = nullptr;
+            }
+            if (Runtime)
+            {
+                JS_FreeRuntime(Runtime);
+                Runtime = nullptr;
+            }
+        }
+
         bool InstallGlobals()
         {
             const char* Setup =
@@ -794,34 +856,11 @@ namespace AgentEngine::Interop::QuickJS
     {
         Error.clear();
         bError = false;
-        ClearTimers(Context);
-        for (napi_env BoundEnv : Envs)
-            ShutdownEnv(BoundEnv);
-        Envs.clear();
-        Env = nullptr;
-        if (Context)
-        {
-            for (JSValue Pending : PendingModules)
-                JS_FreeValue(Context, Pending);
-            PendingModules.clear();
-            for (auto& [Name, Entry] : Modules)
-                if (Entry)
-                    JS_FreeValue(Context, Entry->Exports);
-        }
-        Modules.clear();
-        ByModule.clear();
-        if (Context)
-        {
-            JS_FreeContext(Context);
-            Context = nullptr;
-        }
-        Context = JS_NewContext(Runtime);
-        if (!Context)
-        {
-            SetError("JS_NewContext failed");
-            return false;
-        }
-        if (!InstallGlobals())
+        // 重建 Runtime，避免旧 Context 遗留的 job 在下一次 Tick 中被执行。
+        DestroyRuntimeState();
+        NextTimerId = 1;
+        NextTempId = 1;
+        if (!InitializeRuntime())
             return false;
         for (auto& [Name, Source] : Mounted)
         {
@@ -839,59 +878,18 @@ namespace AgentEngine::Interop::QuickJS
     Host::Host(HostOptions Options)
         : State(std::make_unique<Impl>(std::move(Options)))
     {
-        State->Runtime = JS_NewRuntime();
-        if (!State->Runtime)
-            throw std::runtime_error("JS_NewRuntime failed");
-        if (State->Options.MemoryLimitBytes)
-            JS_SetMemoryLimit(State->Runtime, State->Options.MemoryLimitBytes);
-        if (State->Options.MaxStackSizeBytes)
-            JS_SetMaxStackSize(State->Runtime, State->Options.MaxStackSizeBytes);
-        JS_SetModuleLoaderFunc(State->Runtime, &NormalizeModule, &LoadModule, State.get());
-        State->Context = JS_NewContext(State->Runtime);
-        if (!State->Context)
-        {
-            JS_FreeRuntime(State->Runtime);
-            State->Runtime = nullptr;
-            throw std::runtime_error("JS_NewContext failed");
-        }
-        if (!State->InstallGlobals())
+        if (!State->InitializeRuntime())
         {
             const std::string Error = State->Error;
-            JS_FreeContext(State->Context);
-            JS_FreeRuntime(State->Runtime);
-            State->Context = nullptr;
-            State->Runtime = nullptr;
-            throw std::runtime_error(Error.empty() ? "QuickJS global setup failed" : Error);
+            State.reset();
+            throw std::runtime_error(Error.empty() ? "QuickJS initialization failed" : Error);
         }
     }
 
     Host::~Host()
     {
-        if (!State)
-            return;
-        if (State->Context)
-        {
-            State->ClearTimers(State->Context);
-            for (napi_env BoundEnv : State->Envs)
-                ShutdownEnv(BoundEnv);
-            State->Envs.clear();
-            State->Env = nullptr;
-            for (JSValue Pending : State->PendingModules)
-                JS_FreeValue(State->Context, Pending);
-            State->PendingModules.clear();
-            for (auto& [Name, Entry] : State->Modules)
-                if (Entry)
-                    JS_FreeValue(State->Context, Entry->Exports);
-            State->Modules.clear();
-            State->ByModule.clear();
-            JS_FreeContext(State->Context);
-            State->Context = nullptr;
-        }
-        if (State->Runtime)
-        {
-            JS_FreeRuntime(State->Runtime);
-            State->Runtime = nullptr;
-        }
+        if (State)
+            State->DestroyRuntimeState();
     }
 
     bool Host::MountModule(std::string Name, Registry Source)

@@ -256,7 +256,21 @@ const interval = setInterval(() => {
         if (!Require(Host.ReadGlobalString("__before") == "object,object", Error,
                      "same host mounts multiple modules"))
             return false;
+        if (!Require(Host.ExecuteModule(
+                         "import { TsFixture } from 'AgentTsFixture'; "
+                         "globalThis.__oldPending = TsFixture.WaitAsync(100).catch(() => { "
+                         "globalThis.__oldRejected = true; });",
+                         "reset-pending.mjs"),
+                     Error, "execute pending async before reset: " + Host.LastError()))
+            return false;
         if (!Require(Host.Reset(), Error, "reset host: " + Host.LastError()))
+            return false;
+        if (!Require(Host.ExecuteModule("globalThis.__newSession = true;", "reset-new.mjs"), Error,
+                     "execute after reset: " + Host.LastError()))
+            return false;
+        bool bOldRejected = false;
+        (void)Host.ReadGlobalString("__oldRejected", &bOldRejected);
+        if (!Require(!bOldRejected, Error, "reset must not run old-session microtasks"))
             return false;
         bool bFound = true;
         (void)Host.ReadGlobalString("__before", &bFound);

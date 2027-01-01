@@ -118,6 +118,18 @@ test('downstream App references upstream types, delegates and interfaces', async
     equal(core.CallCoreWorker(worker, 4), 9);
     worker.dispose();
 
+    class ParameterizedWorkerImpl extends core.ParameterizedWorker {
+        constructor() {
+            super(1);
+        }
+        RunParameterized(input) {
+            return input + 3;
+        }
+    }
+    const parameterized = new ParameterizedWorkerImpl();
+    equal(parameterized.RunParameterized(2), 5);
+    parameterized.dispose();
+
     equal(app.InvokeCoreCallback(value => value * 2, 6), 12);
     equal(app.NextMode('Fast'), 'Slow');
 
@@ -126,7 +138,37 @@ test('downstream App references upstream types, delegates and interfaces', async
     equal(appStore.Store, store);
     deepEqual([...appStore.ReadStore()], [5, 6]);
     appStore.dispose();
+
+    const derived = new app.DerivedByteStore();
+    derived.Data = new Uint8Array([2, 3, 4]);
+    assert(derived instanceof core.ByteStore, 'native derived class must be instanceof upstream base');
+    equal(derived.Extra(), 4);
+    deepEqual([...derived.Echo(new Uint8Array([7, 8]))], [7, 8]);
+    equal(app.StoreByteCount(derived), 3);
+    const readonlyDerived = core.AsReadOnlyStore(derived);
+    equal(readonlyDerived.Data.length, 3);
+    throws(() => {
+        readonlyDerived.Data = new Uint8Array([1]);
+    }, error => /read|const/i.test(error.message));
+    readonlyDerived.dispose();
+    const derivedStores = app.EchoCoreStores([derived, store]);
+    equal(derivedStores.length, 2);
+    equal(derivedStores[0].Data[0], 2);
+    equal(app.SumCoreStoreBytes([derived, store]), 5);
+    derivedStores[0].dispose();
+    derivedStores[1].dispose();
+    const appWorker = new app.AppWorker();
+    assert(appWorker instanceof core.Worker, 'native derived interface must be instanceof upstream contract');
+    equal(core.CallCoreWorker(appWorker, 4), 14);
+    equal(app.CallAppWorker(appWorker, 5), 15);
+    appWorker.dispose();
+    derived.dispose();
     store.dispose();
+});
+
+test('the internal type hub is not exposed to script', () => {
+    assert(typeof globalThis.__AgentEngineEnvTypeHub === 'undefined',
+        'EnvTypeHub must not be published on globalThis');
 });
 
 export async function run(core, app) {

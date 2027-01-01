@@ -137,6 +137,9 @@ namespace AgentEngine.ReflectionCodeGen
         public ImmutableArray<(string Key, string Name)> PureVirtuals { get; init; } = [];
         public bool IsInterface { get; init; }
         public bool HasVirtualDestructor { get; init; }
+        public string? BaseNativeName { get; init; }
+        public string? BaseTSType { get; init; }
+        public string? BaseImportSpecifier { get; init; }
 
         internal IEnumerable<FSTSStaticValue> AllStaticValues =>
             StaticValues.Concat(Properties.Where(Property => Property.Static).Select(Property =>

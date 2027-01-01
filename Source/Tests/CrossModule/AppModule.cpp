@@ -69,4 +69,39 @@ namespace AgentApp
     {
         return Store ? Store->Data : AgentEngine::FByteBuffer{};
     }
+
+    int NativeDerivedByteStore::Extra() const
+    {
+        return static_cast<int>(Data.Size()) + 1;
+    }
+
+    int NativeAppWorker::RunCore(int Input)
+    {
+        return Input + 10;
+    }
+
+    int StoreByteCount(const AgentCore::NativeByteStore* Store)
+    {
+        return Store ? static_cast<int>(Store->Data.Size()) : -1;
+    }
+
+    std::vector<AgentCore::NativeByteStore*> EchoCoreStores(
+        std::vector<AgentCore::NativeByteStore*> Stores)
+    {
+        return Stores;
+    }
+
+    int SumCoreStoreBytes(const std::vector<AgentCore::NativeByteStore*>& Stores)
+    {
+        int Sum = 0;
+        for (const AgentCore::NativeByteStore* Store : Stores)
+            if (Store)
+                Sum += static_cast<int>(Store->Data.Size());
+        return Sum;
+    }
+
+    int CallAppWorker(AgentCore::ICoreWorker& Worker, int Input)
+    {
+        return Worker.RunCore(Input);
+    }
 }

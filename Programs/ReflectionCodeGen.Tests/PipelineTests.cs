@@ -14,6 +14,7 @@ namespace ReflectionCodeGen.Tests
             public bool IncludeDiagnostics;
             public int Calls;
             public string? Dependency;
+            public string? Probe;
 
             public HeaderScanResult Scan(HeaderScanRequest Request)
             {
@@ -40,7 +41,8 @@ namespace ReflectionCodeGen.Tests
                     "int", ImmutableArray<FParameter>.Empty,
                     new FResult("int", FValueKind.Integer, ImmutableArray<string>.Empty, false));
                 return new HeaderScanResult(Request.Header, [Command], [], [], [], [], [],
-                    Dependency == null ? [] : [Dependency], Diagnostics);
+                    Dependency == null ? [] : [Dependency], Diagnostics,
+                    Probe == null ? null : [Probe]);
             }
         }
 
@@ -90,6 +92,47 @@ namespace ReflectionCodeGen.Tests
 
             Assert.IsTrue(Result.Diagnostics.Any(Diagnostic => Diagnostic.Severity == DiagnosticSeverity.Error));
             Assert.AreEqual(0, Result.Outputs.Count);
+        }
+
+        [TestMethod]
+        public void CachesScansUntilProbeAppearsAndDoesNotCacheErrors()
+        {
+            string Root = Path.Combine(Path.GetTempPath(), "agentengine-probe-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Root);
+            try
+            {
+                string Header = Path.Combine(Root, "Header.h");
+                string Probe = Path.Combine(Root, "Optional.h");
+                string CacheDirectory = Path.Combine(Root, "cache");
+                File.WriteAllText(Header, "header");
+                var Scanner = new FakeScanner { Probe = Probe };
+                var Pipeline = new GenerationPipeline(Scanner);
+                var Request = new GenerationRequest("Test", Root, [new HeaderInput(Header, null)], null, null,
+                    CacheDirectory, "-std=c++23");
+
+                Pipeline.Run(Request);
+                Assert.AreEqual(1, Scanner.Calls);
+                Pipeline.Run(Request);
+                Assert.AreEqual(1, Scanner.Calls, "missing probe must still hit the cache");
+
+                File.WriteAllText(Probe, "new header");
+                Pipeline.Run(Request);
+                Assert.AreEqual(2, Scanner.Calls, "new probe file must invalidate the cache");
+
+                string ErrorHeader = Path.Combine(Root, "Error.h");
+                File.WriteAllText(ErrorHeader, "error");
+                var ErrorScanner = new FakeScanner { IncludeDiagnostics = true };
+                var ErrorPipeline = new GenerationPipeline(ErrorScanner);
+                var ErrorRequest = new GenerationRequest("Test", Root, [new HeaderInput(ErrorHeader, null)], null,
+                    null, CacheDirectory, "-std=c++23");
+                ErrorPipeline.Run(ErrorRequest);
+                ErrorPipeline.Run(ErrorRequest);
+                Assert.AreEqual(2, ErrorScanner.Calls, "diagnostic failures must not be cached");
+            }
+            finally
+            {
+                Directory.Delete(Root, true);
+            }
         }
 
         [TestMethod]

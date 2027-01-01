@@ -441,7 +441,8 @@ namespace AgentEngine::Interop::Detail
     PreparedMethodCall PrepareMethodCall(napi_env Env, Runtime& Runtime, const CallbackArgs& CallArgs,
                                          const TypeExport& TypeEntry, const Method& MethodEntry,
                                          const MethodInfo& NativeMethod,
-                                         bool bRetainLifetimes = false);
+                                         bool bRetainLifetimes = false,
+                                         const TypeInfo* ExpectedType = nullptr);
     [[noreturn]] void DisposedError(napi_env Env);
     ObjectRecord& GetObject(napi_env Env, napi_value Object);
     napi_value ConstructCallback(napi_env Env, napi_callback_info Info);

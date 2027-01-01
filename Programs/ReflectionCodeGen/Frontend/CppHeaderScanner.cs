@@ -376,13 +376,84 @@ namespace AgentEngine.ReflectionCodeGen
             return Name;
         }
 
+        private static readonly Regex IncludeProbePattern = new(
+            @"__has_include(?:_next)?\s*\(\s*(?<quote>[""<])(?<name>[^"">]+)(?:["">])",
+            RegexOptions.Compiled);
+
+        private static void CollectCacheProbes(string Header, string[] Flags,
+            IEnumerable<string> Dependencies, HashSet<string> Probes)
+        {
+            var IncludeDirectories = new List<string>();
+            for (int Index = 0; Index < Flags.Length; ++Index)
+            {
+                string Flag = Flags[Index];
+                string? Directory = null;
+                if (Flag == "-I" || Flag == "-isystem" || Flag == "-iquote" || Flag == "-idirafter")
+                {
+                    if (Index + 1 < Flags.Length)
+                        Directory = Flags[++Index];
+                }
+                else if (Flag.StartsWith("-I", StringComparison.Ordinal) && Flag.Length > 2)
+                    Directory = Flag[2..];
+                else if (Flag.StartsWith("-isystem", StringComparison.Ordinal) && Flag.Length > 8)
+                    Directory = Flag[8..];
+                else if (Flag.StartsWith("-iquote", StringComparison.Ordinal) && Flag.Length > 7)
+                    Directory = Flag[7..];
+                if (!string.IsNullOrEmpty(Directory))
+                    IncludeDirectories.Add(Path.GetFullPath(Directory));
+            }
+
+            var Files = new HashSet<string>(Dependencies, StringComparer.Ordinal) { Header };
+            foreach (string File in Files)
+            {
+                if (!System.IO.File.Exists(File))
+                    continue;
+                string Text;
+                try
+                {
+                    Text = System.IO.File.ReadAllText(File);
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+                foreach (Match Match in IncludeProbePattern.Matches(Text))
+                {
+                    string Name = Match.Groups["name"].Value.Trim();
+                    if (Name.Length == 0)
+                        continue;
+                    bool bQuoted = Match.Groups["quote"].Value == "\"";
+                    var Candidates = new List<string>();
+                    if (bQuoted)
+                    {
+                        string? Directory = Path.GetDirectoryName(File);
+                        if (!string.IsNullOrEmpty(Directory))
+                            Candidates.Add(Path.Combine(Directory, Name));
+                    }
+                    foreach (string Directory in IncludeDirectories)
+                        Candidates.Add(Path.Combine(Directory, Name));
+                    foreach (string Candidate in Candidates)
+                    {
+                        try
+                        {
+                            Probes.Add(Path.GetFullPath(Candidate));
+                        }
+                        catch (Exception)
+                        {
+                            // 非法路径不参与缓存探测，扫描结果本身仍保持不变。
+                        }
+                    }
+                }
+            }
+        }
+
         /// <summary>在同一个翻译单元中关联活动分支的宏和 AST，依赖头只用于解析。</summary>
         public static unsafe List<FCommand>? Scan(
             string Header, string[] Flags, CXUnsavedFile[] Overlay,
             DiagnosticBag Diagnostics, HashSet<string> Dependencies, List<FReflectedType> Types, string? Body,
             out List<FSTSType> TypeScriptTypes, out List<FSTSFunction> TypeScriptFunctions,
             out List<FSTSStaticValue> TypeScriptStaticValues, out List<FDelegateModel> TypeScriptDelegates,
-            FExternalMetadata? External = null)
+            FExternalMetadata? External = null, HashSet<string>? CacheProbes = null)
         {
             TypeScriptTypes = [];
             TypeScriptFunctions = [];
@@ -457,6 +528,9 @@ namespace AgentEngine.ReflectionCodeGen
 
                 return Cursor.Kind is CXCursor_Namespace or CXCursor_StructDecl or CXCursor_ClassDecl ? CXChildVisit_Recurse : CXChildVisit_Continue;
             }, default);
+
+            if (CacheProbes != null)
+                CollectCacheProbes(Header, Flags, Dependencies, CacheProbes);
 
             if (Body != null && (Includes.Count == 0 ||
                 !Body.Replace('\\', '/').EndsWith("/" + Includes[^1], StringComparison.Ordinal)))

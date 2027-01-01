@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <future>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -79,6 +80,32 @@ int main()
     {
         FThreadPool DefaultPool;
         Expect(DefaultPool.WorkerCount() >= 1, "default worker count is at least one");
+    }
+
+    {
+        auto Pool = std::make_shared<FThreadPool>(2);
+        std::promise<void> Finished;
+        auto Future = Finished.get_future();
+        Expect(Pool->Submit([Pool = std::move(Pool), &Finished]() mutable
+        {
+            Pool->Shutdown();
+            Pool.reset();
+            Finished.set_value();
+        }), "submit self-destroying shutdown task");
+        Future.wait();
+    }
+
+    {
+        FThreadPool Pool(4);
+        std::atomic<int> Completed{0};
+        for (int Index = 0; Index < 16; ++Index)
+            Pool.Submit([&] { Completed.fetch_add(1, std::memory_order_relaxed); });
+        std::thread First([&] { Pool.Shutdown(); });
+        std::thread Second([&] { Pool.Shutdown(); });
+        First.join();
+        Second.join();
+        Expect(Pool.IsStopped(), "concurrent shutdown leaves the pool stopped");
+        Expect(Completed.load() == 16, "concurrent shutdown drains submitted tasks");
     }
 
     return Failures == 0 ? 0 : 1;

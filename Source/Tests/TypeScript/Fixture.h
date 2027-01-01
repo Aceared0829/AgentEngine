@@ -263,6 +263,9 @@ namespace TsFixture
     AGENT_DELEGATE(TSExport, TSThreadSafe)
     using FTransformThreadSafe = AgentEngine::TDelegate<int(int, int)>;
 
+    AGENT_DELEGATE(TSExport)
+    using FOnBytes = AgentEngine::TDelegate<int(std::span<const std::byte>)>;
+
     AGENT_CLASS(TSExport, TSName = "EventSource")
     class NativeEventSource
     {
@@ -319,6 +322,9 @@ namespace TsFixture
 
     AGENT_FUNCTION(TSExport, TSName = "invokeTransform")
     int InvokeTransform(FTransform Filter, int Value);
+
+    AGENT_FUNCTION(TSExport)
+    int InvokeBytesCallback(FOnBytes Callback, std::span<const std::byte> Input);
 
     AGENT_FUNCTION(TSExport, TSAsync)
     int ComputeAsync(int Value);

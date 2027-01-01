@@ -68,6 +68,9 @@ namespace AgentEngine
             return bMutable ? const_cast<T*>(Read<T>()) : nullptr;
         }
 
+        [[nodiscard]] const void* Address() const noexcept { return Identity; }
+        [[nodiscard]] std::type_index NativeType() const noexcept { return Type; }
+
     private:
         friend class TypeRegistry;
         ObjectView() = default;

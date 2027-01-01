@@ -60,7 +60,7 @@ namespace AgentEngine::Interop
                 if (!NativeMethod)
                     throw std::runtime_error("Missing native method description");
                 auto Prepared = PrepareMethodCall(Env, *Runtime, CallArgs, *Data.TypeEntry,
-                                                  *Data.MethodEntry, *NativeMethod);
+                                                  *Data.MethodEntry, *NativeMethod, false, Data.NativeType);
                 if (NativeMethod->bStatic)
                     return ToJS(Env, *Runtime,
                                 Data.MethodEntry->InvokeObject(Runtime->Types, NativeObject{}, Prepared.Args.View()));
@@ -90,7 +90,17 @@ namespace AgentEngine::Interop
                 auto BorrowGuard = EnterBorrowScope(Env, Record.Borrow);
                 if (Record.Native.Type != Data.TypeEntry->NativeType)
                     throw Error("INVALID_VALUE", "Class object type mismatch");
-                return ToJS(Env, *Runtime, Data.PropertyEntry->ReadObject(Runtime->Types, Record.Native));
+                NativeObject Receiver = Record.Native;
+                if (Data.NativeType && Receiver.Type != Data.NativeType->NativeType)
+                {
+                    auto Upcast = Runtime->Types.Types().Upcast(
+                        Receiver.Type, Receiver.Pointer, Receiver.ReadOnly, Data.NativeType->NativeType);
+                    if (!Upcast)
+                        throw Error("INVALID_VALUE", "Class object type mismatch");
+                    Receiver.Pointer = Upcast->Address();
+                    Receiver.Type = Data.NativeType->NativeType;
+                }
+                return ToJS(Env, *Runtime, Data.PropertyEntry->ReadObject(Runtime->Types, Receiver));
             });
         }
 
@@ -119,6 +129,15 @@ namespace AgentEngine::Interop
                     Receiver = Instance->Native;
                     Receiver.Owned.reset();
                     Receiver.Lifetime = Instance->Owned;
+                    if (Data.NativeType && Receiver.Type != Data.NativeType->NativeType)
+                    {
+                        auto Upcast = Runtime->Types.Types().Upcast(
+                            Receiver.Type, Receiver.Pointer, Receiver.ReadOnly, Data.NativeType->NativeType);
+                        if (!Upcast)
+                            throw Error("INVALID_VALUE", "Class object type mismatch");
+                        Receiver.Pointer = Upcast->Address();
+                        Receiver.Type = Data.NativeType->NativeType;
+                    }
                 }
                 if (CallArgs.Count != 1)
                     throw std::runtime_error("Property setter requires one value");
@@ -357,10 +376,78 @@ namespace AgentEngine::Interop
                 else
                     DefineProperty(Env, Prototype, Property.Name, Runtime, &Export, &Property, Native, NativeProperty);
             }
+
+            // 基类成员直接安装到派生原型，调用时把接收者向上转换到声明成员的原生类型。
+            std::unordered_set<std::string> InstanceProperties, StaticProperties;
+            std::unordered_set<std::string> InstanceMethods, StaticMethods;
+            for (const auto& Property : Export.Properties)
+            {
+                const auto* NativeProperty = FindProperty(*Runtime, Native, Property.NativeName);
+                if (NativeProperty && NativeProperty->bStatic)
+                    StaticProperties.insert(Property.Name);
+                else
+                    InstanceProperties.insert(Property.Name);
+            }
+            for (const auto& Method : Export.Methods)
+            {
+                const auto* NativeMethod = FindMethod(*Runtime, Native, Method.NativeName, Method.Signature);
+                if (NativeMethod && NativeMethod->bStatic)
+                    StaticMethods.insert(Method.Name);
+                else
+                    InstanceMethods.insert(Method.Name);
+            }
+            std::unordered_set<const TypeInfo*> VisitedBases;
+            std::function<void(const TypeInfo*)> InheritMembers = [&](const TypeInfo* Base)
+            {
+                if (!Base || !VisitedBases.insert(Base).second)
+                    return;
+                const TypeExport* BaseExport = FindExport(*Runtime, Base);
+                if (!BaseExport)
+                    return;
+                for (const auto& BaseProperty : BaseExport->Properties)
+                {
+                    const auto* NativeProperty = FindProperty(*Runtime, Base, BaseProperty.NativeName);
+                    if (!NativeProperty)
+                        continue;
+                    auto& Names = NativeProperty->bStatic ? StaticProperties : InstanceProperties;
+                    if (!Names.insert(BaseProperty.Name).second)
+                        continue;
+                    DefineProperty(Env, NativeProperty->bStatic ? Constructor : Prototype,
+                                   BaseProperty.Name, Runtime, &Export, &BaseProperty, Base, NativeProperty);
+                }
+                for (const auto& BaseMethod : BaseExport->Methods)
+                {
+                    const auto* NativeMethod = FindMethod(*Runtime, Base, BaseMethod.NativeName,
+                                                          BaseMethod.Signature);
+                    if (!NativeMethod)
+                        continue;
+                    auto& Names = NativeMethod->bStatic ? StaticMethods : InstanceMethods;
+                    if (!Names.insert(BaseMethod.Name).second)
+                        continue;
+                    DefineMethod(Env, NativeMethod->bStatic ? Constructor : Prototype, BaseMethod.Name,
+                                 Runtime, &Export, &BaseMethod, Base, NativeMethod);
+                }
+                for (const auto& BaseOfBase : Base->Bases)
+                    InheritMembers(Runtime->Types.Find(BaseOfBase.Name));
+            };
+            for (const auto& Base : Native->Bases)
+                InheritMembers(Runtime->Types.Find(Base.Name));
+
             SetProperty(Env, Constructor, "prototype", Prototype);
             Check(napi_create_reference(Env, Constructor, 0, &Runtime->Constructors[Native->Name]),
                   "napi_create_reference type");
             return Constructor;
+        }
+
+        void SetPrototypeOf(napi_env Env, napi_value Object, napi_value Prototype)
+        {
+            napi_value Global = nullptr;
+            Check(napi_get_global(Env, &Global), "napi_get_global");
+            napi_value ObjectConstructor = GetProperty(Env, Global, "Object");
+            napi_value SetPrototype = GetProperty(Env, ObjectConstructor, "setPrototypeOf");
+            napi_value Args[2] = {Object, Prototype};
+            Check(napi_call_function(Env, ObjectConstructor, SetPrototype, 2, Args, nullptr),
+                  "Object.setPrototypeOf");
         }
 
         void SetExport(napi_env Env, napi_value Exports, const std::string& Name, napi_value Value)
@@ -416,6 +503,35 @@ namespace AgentEngine::Interop
             ExportDelegateClasses(Env, Exports, RuntimeState);
             for (const auto& Type : RuntimeState->ModuleTypes.TypeExports())
                 SetExport(Env, *Exports, Type.Name, InstallType(Env, RuntimeState, Type));
+            // 所有类型安装完成后补上构造器/原型的继承链，支持跨模块 instanceof 与静态成员查找。
+            for (const auto& Type : RuntimeState->ModuleTypes.TypeExports())
+            {
+                if (Type.Kind != TypeKind::Class)
+                    continue;
+                const TypeInfo* Native = RequireType(*RuntimeState, Type.NativeType);
+                if (!Native || Native->Bases.empty())
+                    continue;
+                const TypeInfo* Base = RuntimeState->Types.Find(Native->Bases[0].Name);
+                if (!Base)
+                    continue;
+                NapiReference BaseConstructor;
+                if (auto It = RuntimeState->Constructors.find(Base->Name); It != RuntimeState->Constructors.end())
+                    BaseConstructor = NapiReference{Env, It->second};
+                else
+                    BaseConstructor = Hub->FindConstructor(Base->Name);
+                if (!BaseConstructor)
+                    continue;
+                napi_value BaseFunction = nullptr;
+                Check(napi_get_reference_value(BaseConstructor.Env, BaseConstructor.Reference, &BaseFunction),
+                      "napi_get_reference_value base constructor");
+                napi_value DerivedFunction = nullptr;
+                Check(napi_get_reference_value(Env, RuntimeState->Constructors[Native->Name], &DerivedFunction),
+                      "napi_get_reference_value derived constructor");
+                napi_value BasePrototype = GetProperty(Env, BaseFunction, "prototype");
+                napi_value DerivedPrototype = GetProperty(Env, DerivedFunction, "prototype");
+                SetPrototypeOf(Env, DerivedFunction, BaseFunction);
+                SetPrototypeOf(Env, DerivedPrototype, BasePrototype);
+            }
             for (const auto& Function : RuntimeState->ModuleTypes.Functions())
             {
                 ExternalData* Data = MakeData(RuntimeState, &Function);

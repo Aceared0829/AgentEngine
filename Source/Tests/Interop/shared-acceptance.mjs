@@ -371,6 +371,20 @@ test('std::variant unions, nested containers and class handles', (api) => {
     api.SetGlobalVariant(7);
 });
 
+test('delegate span parameters copy to Uint8Array', (api) => {
+    const input = new Uint8Array([1, 2, 3]);
+    let seen;
+    const result = api.InvokeBytesCallback(value => {
+        assert(value instanceof Uint8Array, 'delegate span must be a Uint8Array');
+        seen = value;
+        value[0] = 99;
+        return value.length + value[0];
+    }, input);
+    equal(result, 102);
+    assert(seen instanceof Uint8Array, 'callback receives a Uint8Array');
+    equal(input[0], 1, 'C++ delegate argument must not mutate the source Uint8Array');
+});
+
 test('AGENT_INTERFACE abstract contracts and lifecycle', (api) => {
     class WorkerImpl extends api.Worker {
         constructor() {

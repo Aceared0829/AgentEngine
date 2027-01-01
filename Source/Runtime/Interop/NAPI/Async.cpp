@@ -196,7 +196,8 @@ namespace AgentEngine::Interop::Detail
             if (!NativeMethod)
                 throw std::runtime_error("Missing native async method description");
             auto Prepared = PrepareMethodCall(Env, *Runtime, CallArgs, *Data.TypeEntry,
-                                              *Data.MethodEntry, *NativeMethod, /*bRetainLifetimes=*/true);
+                                              *Data.MethodEntry, *NativeMethod, /*bRetainLifetimes=*/true,
+                                              Data.NativeType);
             auto* State = new AsyncState;
             State->Owner = Runtime;
             State->MethodEntry = Data.MethodEntry;

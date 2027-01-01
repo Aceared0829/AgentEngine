@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <variant>
+#include <vector>
 
 #include "AgentAppModule/AppModule.generated.h"
 
@@ -58,4 +59,41 @@ namespace AgentApp
         AGENT_FUNCTION(TSExport)
         AgentEngine::FByteBuffer ReadStore() const;
     };
+
+    AGENT_CLASS(TSExport, TSName = "DerivedByteStore")
+    class NativeDerivedByteStore : public AgentCore::NativeByteStore
+    {
+        AGENT_GENERATED_BODY()
+    public:
+        AGENT_CONSTRUCTOR(TSExport)
+        NativeDerivedByteStore() = default;
+
+        AGENT_FUNCTION(TSExport)
+        int Extra() const;
+    };
+
+    AGENT_CLASS(TSExport, TSName = "AppWorker")
+    class NativeAppWorker : public AgentCore::ICoreWorker
+    {
+        AGENT_GENERATED_BODY()
+    public:
+        AGENT_CONSTRUCTOR(TSExport)
+        NativeAppWorker() = default;
+
+        AGENT_FUNCTION(TSExport)
+        int RunCore(int Input) override;
+    };
+
+    AGENT_FUNCTION(TSExport)
+    int StoreByteCount(const AgentCore::NativeByteStore* Store);
+
+    AGENT_FUNCTION(TSExport)
+    std::vector<AgentCore::NativeByteStore*> EchoCoreStores(
+        std::vector<AgentCore::NativeByteStore*> Stores);
+
+    AGENT_FUNCTION(TSExport)
+    int SumCoreStoreBytes(const std::vector<AgentCore::NativeByteStore*>& Stores);
+
+    AGENT_FUNCTION(TSExport)
+    int CallAppWorker(AgentCore::ICoreWorker& Worker, int Input);
 }

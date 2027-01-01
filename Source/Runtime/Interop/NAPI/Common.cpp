@@ -9,6 +9,96 @@
 
 namespace AgentEngine::Interop::Detail
 {
+    namespace
+    {
+        constexpr napi_type_tag HubTypeTag{0x4147454E54485542ULL, 0x9E3779B97F4A7C17ULL};
+
+        napi_value HubSymbol(napi_env Env)
+        {
+            napi_value Global = nullptr;
+            napi_value Symbol = nullptr;
+            napi_value For = nullptr;
+            napi_value Name = nullptr;
+            napi_value Key = nullptr;
+            if (napi_get_global(Env, &Global) != napi_ok ||
+                napi_get_named_property(Env, Global, "Symbol", &Symbol) != napi_ok ||
+                napi_get_named_property(Env, Symbol, "for", &For) != napi_ok ||
+                napi_create_string_utf8(Env, "AgentEngine.EnvTypeHub", NAPI_AUTO_LENGTH, &Name) != napi_ok ||
+                napi_call_function(Env, Symbol, For, 1, &Name, &Key) != napi_ok)
+                return nullptr;
+            return Key;
+        }
+
+        EnvTypeHub* GetPublishedHub(napi_env Env)
+        {
+            napi_value Global = nullptr;
+            napi_value Key = HubSymbol(Env);
+            napi_value Existing = nullptr;
+            if (!Key || napi_get_global(Env, &Global) != napi_ok ||
+                napi_get_property(Env, Global, Key, &Existing) != napi_ok)
+                return nullptr;
+            napi_valuetype Kind = napi_undefined;
+            if (napi_typeof(Env, Existing, &Kind) != napi_ok ||
+                (Kind != napi_object && Kind != napi_external))
+                return nullptr;
+            bool bMatch = false;
+            if (napi_check_object_type_tag(Env, Existing, &HubTypeTag, &bMatch) != napi_ok || !bMatch)
+                return nullptr;
+            void* Raw = nullptr;
+            if (napi_get_value_external(Env, Existing, &Raw) != napi_ok || !Raw)
+                return nullptr;
+            return static_cast<EnvTypeHub*>(Raw);
+        }
+
+        void PublishHub(napi_env Env, const std::shared_ptr<EnvTypeHub>& Hub)
+        {
+            napi_value Global = nullptr;
+            napi_value Key = HubSymbol(Env);
+            napi_value Handle = nullptr;
+            if (!Key || napi_get_global(Env, &Global) != napi_ok ||
+                napi_create_external(Env, Hub.get(), nullptr, nullptr, &Handle) != napi_ok ||
+                napi_type_tag_object(Env, Handle, &HubTypeTag) != napi_ok)
+                throw std::runtime_error("Failed to publish EnvTypeHub");
+            if (napi_set_property(Env, Global, Key, Handle) != napi_ok)
+                throw std::runtime_error("Failed to publish EnvTypeHub");
+        }
+
+        void ClearPublishedHub(napi_env Env, const EnvTypeHub* Hub)
+        {
+            // 环境清理钩子没有 V8 handle scope；任何创建/读取 JS 值的 N-API 调用都必须自带 scope。
+            napi_handle_scope Scope = nullptr;
+            const bool bScope = napi_open_handle_scope(Env, &Scope) == napi_ok;
+            const auto CloseScope = [&]
+            {
+                if (bScope)
+                    napi_close_handle_scope(Env, Scope);
+            };
+            napi_value Global = nullptr;
+            napi_value Key = HubSymbol(Env);
+            napi_value Existing = nullptr;
+            if (!Key || napi_get_global(Env, &Global) != napi_ok ||
+                napi_get_property(Env, Global, Key, &Existing) != napi_ok)
+            {
+                CloseScope();
+                return;
+            }
+            napi_valuetype Kind = napi_undefined;
+            if (napi_typeof(Env, Existing, &Kind) != napi_ok || Kind != napi_external)
+            {
+                CloseScope();
+                return;
+            }
+            void* Raw = nullptr;
+            if (napi_get_value_external(Env, Existing, &Raw) == napi_ok && Raw == Hub)
+            {
+                napi_value Undefined = nullptr;
+                if (napi_get_undefined(Env, &Undefined) == napi_ok)
+                    napi_set_property(Env, Global, Key, Undefined);
+            }
+            CloseScope();
+        }
+    }
+
     void Check(napi_status Status, std::string_view Operation)
     {
         if (Status != napi_ok)
@@ -155,38 +245,15 @@ namespace AgentEngine::Interop::Detail
     {
         if (!Env)
             return nullptr;
-        napi_value Global = nullptr;
-        if (napi_get_global(Env, &Global) == napi_ok)
+        if (auto* Existing = GetPublishedHub(Env))
         {
-            napi_value Existing = nullptr;
-            if (napi_get_named_property(Env, Global, "__AgentEngineEnvTypeHub", &Existing) == napi_ok)
-            {
-                napi_valuetype Kind = napi_undefined;
-                if (napi_typeof(Env, Existing, &Kind) == napi_ok && Kind == napi_bigint)
-                {
-                    std::uint64_t Raw = 0;
-                    bool bLossless = false;
-                    if (napi_get_value_bigint_uint64(Env, Existing, &Raw, &bLossless) == napi_ok &&
-                        bLossless && Raw != 0)
-                    {
-                        auto* ExistingHub = reinterpret_cast<EnvTypeHub*>(static_cast<std::uintptr_t>(Raw));
-                        auto Hub = ExistingHub->shared_from_this();
-                        Hub->AddEnvironment(Env);
-                        return Hub;
-                    }
-                }
-            }
+            auto Hub = Existing->shared_from_this();
+            Hub->AddEnvironment(Env);
+            return Hub;
         }
         auto Hub = std::make_shared<EnvTypeHub>();
         Hub->AddEnvironment(Env);
-        if (napi_get_global(Env, &Global) == napi_ok)
-        {
-            napi_value Handle = nullptr;
-            if (napi_create_bigint_uint64(Env, static_cast<std::uint64_t>(
-                    reinterpret_cast<std::uintptr_t>(Hub.get())), &Handle) != napi_ok ||
-                napi_set_named_property(Env, Global, "__AgentEngineEnvTypeHub", Handle) != napi_ok)
-                throw std::runtime_error("Failed to publish EnvTypeHub");
-        }
+        PublishHub(Env, Hub);
         return Hub;
     }
 
@@ -231,6 +298,8 @@ namespace AgentEngine::Interop::Detail
                 else
                     ++It;
             }
+            if (Environments.empty())
+                ClearPublishedHub(Env, this);
         }
         if (Arg)
         {
@@ -366,7 +435,7 @@ namespace AgentEngine::Interop::Detail
     PreparedMethodCall PrepareMethodCall(napi_env Env, Runtime& Runtime, const CallbackArgs& CallArgs,
                                          const TypeExport& TypeEntry, const Method& MethodEntry,
                                          const MethodInfo& NativeMethod,
-                                         bool bRetainLifetimes)
+                                         bool bRetainLifetimes, const TypeInfo* ExpectedType)
     {
         PreparedMethodCall Prepared;
         if (!NativeMethod.bStatic)
@@ -382,6 +451,16 @@ namespace AgentEngine::Interop::Detail
             Prepared.Receiver = Prepared.Instance->Native;
             Prepared.Receiver.Owned.reset();
             Prepared.Receiver.Lifetime = Prepared.Instance->Owned;
+            if (ExpectedType && Prepared.Receiver.Type != ExpectedType->NativeType)
+            {
+                auto Upcast = Runtime.Types.Types().Upcast(
+                    Prepared.Receiver.Type, Prepared.Receiver.Pointer, Prepared.Receiver.ReadOnly,
+                    ExpectedType->NativeType);
+                if (!Upcast)
+                    throw Error("INVALID_VALUE", "Class object type mismatch");
+                Prepared.Receiver.Pointer = Upcast->Address();
+                Prepared.Receiver.Type = ExpectedType->NativeType;
+            }
         }
         std::size_t Count = CallArgs.Count;
         napi_value* Values = CallArgs.Values;

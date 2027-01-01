@@ -672,9 +672,6 @@ namespace AgentEngine.ReflectionCodeGen
                     Delegates, Diagnostics, false, External);
                 if (ParameterType == null)
                     return null;
-                if (ParameterType.ByteView)
-                    return ErrorTypeScript<FDelegateModel>(Diagnostics, Origin,
-                        $"std::span<const std::byte> is not supported in delegate parameters for '{AliasName}'");
                 if (ParameterType.Kind == FTSTypeKind.Delegate)
                     return ErrorTypeScript<FDelegateModel>(Diagnostics, Origin,
                         $"nested delegate parameter is not supported for '{AliasName}'");
@@ -730,6 +727,8 @@ namespace AgentEngine.ReflectionCodeGen
                 string Description = DocCommentParser.Parse(Encoding.UTF8.GetString(Source, 0, (int)GetOffset(Marker.Location)));
                 var PureVirtuals = new List<(string Key, string Name)>();
                 CollectPureVirtuals(NativeType, new HashSet<string>(StringComparer.Ordinal), PureVirtuals);
+                string? BaseNativeName = Reflected.Bases.FirstOrDefault();
+                var ExternalBase = BaseNativeName == null ? null : External?.FindType(BaseNativeName);
                 Types.Add(new(NativeName, Name, Path, Reflected.Kind,
                     Options.TSSubclassable || Annotation == "AGENT_INTERFACE", Description,
                     HeaderPath(Marker), [], [], [], [], [.. Reflected.Values])
@@ -741,7 +740,10 @@ namespace AgentEngine.ReflectionCodeGen
                     IsAbstract = clang.CXXRecord_isAbstract(NativeType) != 0,
                     PureVirtuals = [.. PureVirtuals],
                     IsInterface = Annotation == "AGENT_INTERFACE",
-                    HasVirtualDestructor = HasVirtualDestructor(NativeType)
+                    HasVirtualDestructor = HasVirtualDestructor(NativeType),
+                    BaseNativeName = BaseNativeName,
+                    BaseTSType = ExternalBase?.TSPath,
+                    BaseImportSpecifier = ExternalBase?.ImportSpecifier
                 });
                 TypeCursors[NativeName] = NativeType;
                 Builders[NativeName] = new FSTSTypeBuilder(Types[^1]);
@@ -1014,19 +1016,19 @@ namespace AgentEngine.ReflectionCodeGen
             }
 
             // 接口没有显式构造时提供受保护默认构造，供 TS 派生类 super() 使用；直接 new 仍被拒绝。
+            // 必须在 Build 之后检查，因为显式构造是在成员扫描阶段写入 builder 的。
             for (int TypeIndex = 0; TypeIndex < Types.Count; ++TypeIndex)
             {
-                var Type = Types[TypeIndex];
+                var Type = Builders[Types[TypeIndex].NativeName].Build();
                 if (Type.IsInterface && Type.Constructors.Length == 0)
                 {
                     string Signature = Type.NativeName.Split("::")[^1] + "()";
                     Builders[Type.NativeName].AddConstructor(
                         new FSTSConstructor(Signature, [], 0, Type.Origin, [], true));
+                    Type = Builders[Type.NativeName].Build();
                 }
+                Types[TypeIndex] = Type;
             }
-
-            for (int TypeIndex = 0; TypeIndex < Types.Count; ++TypeIndex)
-                Types[TypeIndex] = Builders[Types[TypeIndex].NativeName].Build();
 
             // TypeScript 不允许同一构造器重载组混用 public/protected；存在 protected 时整组按 protected 开放给 super()。
             for (int TypeIndex = 0; TypeIndex < Types.Count; ++TypeIndex)

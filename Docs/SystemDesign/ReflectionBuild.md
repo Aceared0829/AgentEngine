@@ -63,7 +63,7 @@ public:
 - 调度与异步：`Interop/Registry.h` 定义 `ScriptDispatcher`/`AsyncFunction`，N-API 实现位于 `NAPI/ScriptDispatcher.cpp`（TSFN）和 `NAPI/Async.cpp`（`napi_async_work`）；`TSAsync` 生成 `Promise` 声明和 `AddAsyncFunction`/`Method.Async`，`TSThreadSafe` 写入委托与方法描述符。
 - `Pipeline/`：`GenerationPipeline` 并行扫描入口头（每个请求独立 `CXIndex`/翻译单元），按输入下标归并命令、类型、TS 模型、依赖和诊断，再校验和发射；归并顺序固定，因此输出不依赖调度。
 
-`AgentHeaderTool` 的 `--timing` 把扫描、归并、校验、发射、发布和总耗时写到 stderr，并可按输入顺序输出每个入口头的扫描耗时；不写 stdout，也不改变生成产物。`--cache-dir <Path>` 启用单头增量扫描缓存：缓存条目按入口头、编译器参数、工具指纹、外部 metadata/TS 导入映射、入口头内容哈希与上次扫描得到的传递依赖内容哈希校验，命中时直接复用 `HeaderScanResult`，任一输入变化则重新扫描并覆盖；缓存只影响扫描耗时，不改变生成产物的逐字节确定性。每个反射目标同时生成确定性的 `<Module>.reflection-meta.json`；下游使用 `--import-meta <Path>` 与 `--ts-import <Module>=<Specifier>` 把上游类型/委托识别为外部引用并生成 `import type`，不重复生成上游定义。`Programs/ReflectionCodeGen.Tests` 使用 MSTest 覆盖宏解析、注释提取、诊断码、多错误收集、语义校验、发射、流水线归并和缓存失效，不加载 libclang。`Scripts/ci.sh` 与 `debug`/`release`/`asan` 预设默认开启 `AGENT_ENABLE_WARNINGS=ON`。
+`AgentHeaderTool` 的 `--timing` 把扫描、归并、校验、发射、发布和总耗时写到 stderr，并可按输入顺序输出每个入口头的扫描耗时；不写 stdout，也不改变生成产物。`--cache-dir <Path>` 启用单头增量扫描缓存：缓存条目按入口头、编译器参数、工具指纹、外部 metadata/TS 导入映射、入口头内容哈希、传递依赖内容哈希以及 `__has_include`/`__has_include_next` 的候选路径校验；缺失候选头出现或内容变化都会失效。诊断失败的结果不写入缓存，缓存只影响扫描耗时，不改变生成产物的逐字节确定性。每个反射目标同时生成确定性的 `<Module>.reflection-meta.json`；下游使用 `--import-meta <Path>` 与 `--ts-import <Module>=<Specifier>` 把上游类型/委托识别为外部引用并生成 `import type`，不重复生成上游定义。`Programs/ReflectionCodeGen.Tests` 使用 MSTest 覆盖宏解析、注释提取、诊断码、多错误收集、语义校验、发射、流水线归并和缓存失效，不加载 libclang。`Scripts/ci.sh` 与 `debug`/`release`/`asan` 预设默认开启 `AGENT_ENABLE_WARNINGS=ON`。
 
 ## 构建扫描与生成
 
@@ -197,7 +197,7 @@ while (!Host.ReadGlobalBool("__agentAcceptanceDone"))
     Host.Pump();
 ```
 
-`HostOptions` 支持注入共享 `FThreadPool`、`FLogger`/`FLogSink`、自有 worker 数以及 QuickJS 内存/栈上限。`MountModule` 把导出对象注册为 C 模块和 `globalThis[name]`，同一 Host 可挂载多个模块；模块加载器优先解析已挂载原生模块，其次查找 `RegisterVirtualModule` 的内存 VFS，最后在 `AddSearchRoot` 的本地沙箱根目录中读取文件；`./`/`../` 按 POSIX 规则规范化并拒绝越界路径/符号链接。`ExecuteModule` 以 ESM 执行源码并调用一次 `Pump`；`Tick`/`Pump` 只处理当前已就绪的定时器、shim 事件和 QuickJS job，不等待未来到达的工作线程事件；`NextTimerDelay()` 报告下一个定时器到期毫秒数。`Reset()` 释放定时器回调、取消并等待异步工作、清理旧上下文，再重建上下文并按原顺序重新挂载模块。`LastError()` 保留 `error.stack`。`Host.h` 公开包含 `<quickjs.h>`，因此链接 `AgentEngine::InteropQuickJS` 的宿主会自动获得 QuickJS 头文件包含目录。
+`HostOptions` 支持注入共享 `FThreadPool`、`FLogger`/`FLogSink`、自有 worker 数以及 QuickJS 内存/栈上限。`MountModule` 把导出对象注册为 C 模块和 `globalThis[name]`，同一 Host 可挂载多个模块；模块加载器优先解析已挂载原生模块，其次查找 `RegisterVirtualModule` 的内存 VFS，最后在 `AddSearchRoot` 的本地沙箱根目录中读取文件；`./`/`../` 按 POSIX 规则规范化并拒绝越界路径/符号链接。`ExecuteModule` 以 ESM 执行源码并调用一次 `Pump`；`Tick`/`Pump` 只处理当前已就绪的定时器、shim 事件和 QuickJS job，不等待未来到达的工作线程事件；`NextTimerDelay()` 报告下一个定时器到期毫秒数。`Reset()` 释放定时器回调、取消并等待异步工作、清理旧上下文并销毁旧 `JSRuntime`，再重建 `JSRuntime`/上下文并按原顺序重新挂载模块，因此旧会话遗留的 QuickJS job 不会在新会话执行。`LastError()` 保留 `error.stack`。`Host.h` 公开包含 `<quickjs.h>`，因此链接 `AgentEngine::InteropQuickJS` 的宿主会自动获得 QuickJS 头文件包含目录。
 
 `console.{debug,log,info,warn,error}` 桥接到 `FLogger`/`FLogSink`；`setTimeout`/`clearTimeout`/`setInterval`/`clearInterval` 基于单调时钟，由 `Tick`/`Pump` 推进，宿主销毁或 `Reset` 时释放全部 JS 回调引用。同一进程中的多个 Host 拥有独立 Runtime、线程池与事件循环，可并发/交替 `Pump` 并独立销毁。
 
@@ -215,7 +215,7 @@ ctest --test-dir build/quickjs-debug -R '^AgentEngine\.InteropQuickJS$' --output
 
 ## 跨模块构建接线
 
-`agent_enable_reflection(<Target> ... DEPENDS <UpstreamTarget>...)` 读取上游目标的 `AGENT_REFLECTION_META` 属性，把 `<Module>.reflection-meta.json` 作为生成输入与文件依赖传递给 `AgentHeaderTool`。启用 `TS` 时，若未提供 `TS_IMPORT_MAP <Module>=<Specifier>`，CMake 会根据下游与上游 `.mjs` 输出位置计算相对导入路径并生成 `--ts-import`；提供 `TS_IMPORT_MAP` 时按显式 specifier 覆盖。目标自身输出 `AGENT_REFLECTION_META`（以及 TS 时的 `AGENT_REFLECTION_TS_MJS`）供后续目标继续串联。跨模块的生成声明、双后端共享验收与 NodeNext 声明检查见 `Source/Tests/CrossModule/`。
+`agent_enable_reflection(<Target> ... DEPENDS <UpstreamTarget>...)` 读取上游目标的 `AGENT_REFLECTION_META` 属性，把 `<Module>.reflection-meta.json` 作为生成输入与文件依赖传递给 `AgentHeaderTool`。启用 `TS` 时，若未提供 `TS_IMPORT_MAP <Module>=<Specifier>`，CMake 会根据下游与上游 `.mjs` 输出位置计算相对导入路径并生成 `--ts-import`；提供 `TS_IMPORT_MAP` 时按显式 specifier 覆盖。下游可用 `TS_EXPORT_DIR` 指定最终 TS 导出目录；上游 `agent_add_typescript_module(... EXPORT_DIR ...)` 会设置 `AGENT_REFLECTION_TS_EXPORT_MJS`，下游据此计算导出目录中的相对路径，否则回退到生成目录。使用导出目录自动路径时，上游 addon 需在下游 `agent_enable_reflection` 配置前声明；否则显式提供 `TS_IMPORT_MAP`。目标自身输出 `AGENT_REFLECTION_META`（以及 TS 时的 `AGENT_REFLECTION_TS_MJS`）供后续目标继续串联。跨模块的生成声明、双后端共享验收与 NodeNext 声明检查见 `Source/Tests/CrossModule/`。
 
 ## 验收场景
 
@@ -228,10 +228,10 @@ ctest --test-dir build/quickjs-debug -R '^AgentEngine\.InteropQuickJS$' --output
 - Debug 和 Release 使用独立产物，条件编译导出互不串扰。
 - 修改间接头文件会触发重新生成，并移除不再有效的声明。
 - 作为子目录嵌入时，`AGENT_ENABLE_SANITIZERS=ON` 和 `AGENT_ENABLE_WARNINGS=ON` 不会给宿主目标添加选项，宿主可以正常链接运行。
-- 生成器集成场景重复运行多入口头，六类产物逐字节一致；同一头文件中的 3 个独立坏标记一次运行报告全部 `AHTxxxx` 诊断；`--timing` 写 stderr 且不破坏 scan-only 的 stdout JSON；`--cache-dir` 生成并复用缓存条目；无效 `AGENT_INTERFACE` 契约报告 `AHT3019`，歧义 `std::variant` 报告 `AHT3017`；每个反射目标生成确定性 metadata。
+- 生成器集成场景重复运行多入口头，六类产物逐字节一致；同一头文件中的 3 个独立坏标记一次运行报告全部 `AHTxxxx` 诊断；`--timing` 写 stderr 且不破坏 scan-only 的 stdout JSON；`--cache-dir` 生成并复用缓存条目，缺失的 `__has_include` 候选头出现后热缓存失效；无效 `AGENT_INTERFACE` 契约报告 `AHT3019`，歧义 `std::variant` 报告 `AHT3017`；每个反射目标生成确定性 metadata。
 - `Programs/ReflectionCodeGen.Tests` 覆盖宏解析、注释提取、诊断码/排序、三个 validator、六类发射器、TS 模型解析和流水线归并，不依赖 libclang；D1 另覆盖委托选项、签名冲突、委托使用位置和发射。
 - 原生 `AgentEngine.Delegate` 测试覆盖单播/多播、重入、异常隔离、复制/移动和句柄失效；Node `AgentEngine.TypeScriptDelegates`、`AgentEngine.TypeScriptAsync`、GC/Worker 与 NodeNext 声明检查覆盖委托/事件生命周期、Promise resolve/reject、跨线程广播、`TSThreadSafe` 回派和 Worker 退出竞态。
-- `AgentEngine.InteropSharedNode` 与 `AgentEngine.InteropQuickJS` 执行同一套共享验收套件，覆盖函数/结构体/容器/类句柄、`TSOverride`/`super`/纯虚、委托/事件、`TSAsync`、跨线程多播、`TSThreadSafe`、`Uint8Array`、`std::variant` 与 `AGENT_INTERFACE`。`AgentEngine.CrossModuleNode`、`AgentEngine.CrossModuleQuickJS`、`AgentEngine.CrossModuleDeclarations` 与 `AgentEngine.CrossModuleAutoImport` 进一步验证上游/下游模块的 metadata 引用、自动导入路径、统一 Registry 与独立挂载、跨模块身份/只读视图及 NodeNext 声明编译。QuickJS 测试由 C++ 宿主驱动 `Pump`，不启动 Node 进程。
+- `AgentEngine.InteropSharedNode` 与 `AgentEngine.InteropQuickJS` 执行同一套共享验收套件，覆盖函数/结构体/容器/类句柄、`TSOverride`/`super`/纯虚、委托/事件、`TSAsync`、跨线程多播、`TSThreadSafe`、`Uint8Array`、`std::variant` 与 `AGENT_INTERFACE`。`AgentEngine.CrossModuleNode`、`AgentEngine.CrossModuleQuickJS`、`AgentEngine.CrossModuleDeclarations` 与 `AgentEngine.CrossModuleAutoImport` 进一步验证上游/下游模块的 metadata 引用、自动导入路径、统一 Registry 与独立挂载、跨模块身份/只读视图、原生派生类/接口与下游容器以及 NodeNext 声明编译。QuickJS 测试由 C++ 宿主驱动 `Pump`，不启动 Node 进程。
 
 可单独运行新增场景：
 

@@ -67,6 +67,21 @@ namespace AgentCore
         virtual int RunCore(int Input) = 0;
     };
 
+    AGENT_INTERFACE(TSExport, TSName = "ParameterizedWorker")
+    class IParameterizedWorker
+    {
+        AGENT_GENERATED_BODY()
+    protected:
+        AGENT_CONSTRUCTOR(TSExport)
+        explicit IParameterizedWorker(int) {}
+
+    public:
+        virtual ~IParameterizedWorker() = default;
+
+        AGENT_FUNCTION(TSExport)
+        virtual int RunParameterized(int Input) = 0;
+    };
+
     AGENT_ENUM(TSExport, TSName = "Mode")
     enum class CoreMode
     {

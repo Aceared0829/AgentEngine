@@ -20,7 +20,8 @@ namespace AgentEngine.ReflectionCodeGen
         IReadOnlyList<FSTSStaticValue> TypeScriptStaticValues,
         IReadOnlyList<FDelegateModel> TypeScriptDelegates,
         IReadOnlyList<string> Dependencies,
-        IReadOnlyList<Diagnostic> Diagnostics);
+        IReadOnlyList<Diagnostic> Diagnostics,
+        IReadOnlyList<string>? CacheProbes = null);
 
     internal interface IHeaderScanner
     {
@@ -46,13 +47,15 @@ namespace AgentEngine.ReflectionCodeGen
         {
             var Diagnostics = new DiagnosticBag();
             var Dependencies = new HashSet<string>(StringComparer.Ordinal);
+            var CacheProbes = new HashSet<string>(StringComparer.Ordinal);
             var Types = new List<FReflectedType>();
             var Commands = CppHeaderScanner.Scan(Request.Header, Flags, Overlay, Diagnostics, Dependencies, Types,
                 Request.Body, out var TypeScriptTypes, out var TypeScriptFunctions, out var TypeScriptStaticValues,
-                out var TypeScriptDelegates, External);
+                out var TypeScriptDelegates, External, CacheProbes);
             return new HeaderScanResult(Request.Header, Commands ?? [], Types, TypeScriptTypes, TypeScriptFunctions,
                 TypeScriptStaticValues, TypeScriptDelegates,
-                Dependencies.OrderBy(Item => Item, StringComparer.Ordinal).ToArray(), Diagnostics.Items);
+                Dependencies.OrderBy(Item => Item, StringComparer.Ordinal).ToArray(), Diagnostics.Items,
+                CacheProbes.OrderBy(Item => Item, StringComparer.Ordinal).ToArray());
         }
     }
 
@@ -103,6 +106,7 @@ namespace AgentEngine.ReflectionCodeGen
             string ToolFingerprint,
             string HeaderHash,
             CacheDependency[] Dependencies,
+            CacheDependency[] Probes,
             HeaderScanResult Result);
 
         private static readonly JsonSerializerOptions SerializerOptions = new()
@@ -139,7 +143,7 @@ namespace AgentEngine.ReflectionCodeGen
 
         private string CacheKey(string Header, string? Body)
         {
-            string Base = string.Join("\u001f", "v1", Header, Body ?? "", CompilerFingerprint, ToolFingerprint);
+            string Base = string.Join("\u001f", "v2", Header, Body ?? "", CompilerFingerprint, ToolFingerprint);
             return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Base)));
         }
 
@@ -151,7 +155,7 @@ namespace AgentEngine.ReflectionCodeGen
             {
                 CacheEntry? Entry = JsonSerializer.Deserialize<CacheEntry>(
                     File.ReadAllText(CachePath), SerializerOptions);
-                if (Entry == null || Entry.Version != 1 || Entry.Header != Header || Entry.Body != Body ||
+                if (Entry == null || Entry.Version != 2 || Entry.Header != Header || Entry.Body != Body ||
                     Entry.CompilerFingerprint != CompilerFingerprint || Entry.ToolFingerprint != ToolFingerprint)
                     return null;
                 string? HeaderHash = FileHash(Header);
@@ -161,6 +165,12 @@ namespace AgentEngine.ReflectionCodeGen
                 {
                     string? Hash = FileHash(Dependency.Path);
                     if (Hash == null || Hash != Dependency.Hash)
+                        return null;
+                }
+                foreach (CacheDependency Probe in Entry.Probes ?? [])
+                {
+                    string Hash = FileHash(Probe.Path) ?? "";
+                    if (Hash != Probe.Hash)
                         return null;
                 }
                 return Entry.Result;
@@ -175,14 +185,19 @@ namespace AgentEngine.ReflectionCodeGen
         {
             try
             {
+                if (Result.Diagnostics.Any(Diagnostic => Diagnostic.Severity == DiagnosticSeverity.Error))
+                    return;
                 string? HeaderHash = FileHash(Header);
                 if (HeaderHash == null)
                     return;
                 CacheDependency[] Dependencies = Result.Dependencies
                     .Select(Path => new CacheDependency(Path, FileHash(Path) ?? ""))
                     .ToArray();
-                CacheEntry Entry = new(1, Header, Body, CompilerFingerprint, ToolFingerprint, HeaderHash,
-                    Dependencies, Result);
+                CacheDependency[] Probes = (Result.CacheProbes ?? [])
+                    .Select(Path => new CacheDependency(Path, FileHash(Path) ?? ""))
+                    .ToArray();
+                CacheEntry Entry = new(2, Header, Body, CompilerFingerprint, ToolFingerprint, HeaderHash,
+                    Dependencies, Probes, Result);
                 string Text = JsonSerializer.Serialize(Entry, SerializerOptions);
                 string Temp = CachePath + ".tmp-" + Guid.NewGuid().ToString("N");
                 File.WriteAllText(Temp, Text);

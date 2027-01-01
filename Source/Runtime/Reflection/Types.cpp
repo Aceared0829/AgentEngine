@@ -33,6 +33,59 @@ namespace AgentEngine
         }
     }
 
+    std::expected<ObjectView, ReflectionError> TypeRegistry::Upcast(
+        std::type_index ActualType, const void* Address, bool bReadOnly,
+        std::type_index TargetType) const
+    {
+        if (!Address)
+            return std::unexpected(ReflectionError::InvalidObject);
+        const auto Found = NativeNames.find(ActualType);
+        if (Found == NativeNames.end())
+            return std::unexpected(ReflectionError::UnknownType);
+        const TypeInfo* Actual = Find(Found->second);
+        if (!Actual)
+            return std::unexpected(ReflectionError::UnknownType);
+        ObjectView Start(Address, ActualType, !bReadOnly);
+        if (ActualType == TargetType)
+            return Start;
+
+        struct Node
+        {
+            const TypeInfo* Type;
+            ObjectView View;
+        };
+        std::vector<Node> Pending{{Actual, Start}};
+        std::optional<ObjectView> Match;
+        for (std::size_t Index = 0; Index < Pending.size(); ++Index)
+        {
+            for (const BaseInfo& Base : Pending[Index].Type->Bases)
+            {
+                const TypeInfo* Parent = Find(Base.Name);
+                if (!Parent)
+                    continue;
+                ObjectView Adjusted = Base.Upcast(Pending[Index].View);
+                if (!Adjusted.Address())
+                    continue;
+                if (Parent->NativeType == TargetType)
+                {
+                    if (Match && Match->Address() != Adjusted.Address())
+                        return std::unexpected(ReflectionError::AmbiguousMember);
+                    Match = Adjusted;
+                    continue;
+                }
+                const bool bVisited = std::ranges::any_of(Pending, [&](const Node& NodeValue)
+                {
+                    return NodeValue.Type == Parent && NodeValue.View.Address() == Adjusted.Address();
+                });
+                if (!bVisited)
+                    Pending.push_back({Parent, Adjusted});
+            }
+        }
+        if (Match)
+            return *Match;
+        return std::unexpected(ReflectionError::TypeMismatch);
+    }
+
     ReflectionResult TypeRegistry::EnumFromString(std::string_view TypeName, std::string_view Name) const
     {
         auto* Type = Find(TypeName);
