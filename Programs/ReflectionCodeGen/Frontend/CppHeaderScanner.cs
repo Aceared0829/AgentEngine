@@ -381,7 +381,8 @@ namespace AgentEngine.ReflectionCodeGen
             string Header, string[] Flags, CXUnsavedFile[] Overlay,
             DiagnosticBag Diagnostics, HashSet<string> Dependencies, List<FReflectedType> Types, string? Body,
             out List<FSTSType> TypeScriptTypes, out List<FSTSFunction> TypeScriptFunctions,
-            out List<FSTSStaticValue> TypeScriptStaticValues, out List<FDelegateModel> TypeScriptDelegates)
+            out List<FSTSStaticValue> TypeScriptStaticValues, out List<FDelegateModel> TypeScriptDelegates,
+            FExternalMetadata? External = null)
         {
             TypeScriptTypes = [];
             TypeScriptFunctions = [];
@@ -728,7 +729,7 @@ namespace AgentEngine.ReflectionCodeGen
             try
             {
                 TypeScript = ScanTypeScript(Markers, Declarations, Variables, FunctionTargets,
-                    ParsedOptions, Source, Expansions, Types, Unit, Diagnostics);
+                    ParsedOptions, Source, Expansions, Types, Unit, Diagnostics, External);
             }
             catch (DiagnosticAbort)
             {

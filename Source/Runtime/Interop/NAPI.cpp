@@ -400,17 +400,23 @@ namespace AgentEngine::Interop
         {
             if (!Env || !Exports)
                 return std::unexpected("Invalid N-API export arguments");
-            auto RuntimeState = std::make_shared<Runtime>(Source);
+            auto Hub = GetOrCreateEnvTypeHub(Env);
+            if (!Hub)
+                throw std::runtime_error("Failed to create EnvTypeHub");
+            if (auto Merged = Hub->Merge(Source); !Merged)
+                throw std::runtime_error("Failed to merge module types: " + Merged.error());
+            auto RuntimeState = std::make_shared<Runtime>(Source, Hub);
             RuntimeState->Env = Env;
             RuntimeState->Thread = std::this_thread::get_id();
             RuntimeState->RegisterEnvironmentCleanup();
             RuntimeState->Dispatcher = CreateScriptDispatcher(Env);
+            Hub->AddRuntime(RuntimeState);
             WrapTyped(Env, *Exports, new ModuleData(RuntimeState), FinalizeModule,
                       "napi_wrap exports");
             ExportDelegateClasses(Env, Exports, RuntimeState);
-            for (const auto& Type : RuntimeState->Types.TypeExports())
+            for (const auto& Type : RuntimeState->ModuleTypes.TypeExports())
                 SetExport(Env, *Exports, Type.Name, InstallType(Env, RuntimeState, Type));
-            for (const auto& Function : RuntimeState->Types.Functions())
+            for (const auto& Function : RuntimeState->ModuleTypes.Functions())
             {
                 ExternalData* Data = MakeData(RuntimeState, &Function);
                 napi_value Callback;
@@ -419,7 +425,7 @@ namespace AgentEngine::Interop
                 OwnCallbackData(Env, Callback, Data);
                 SetExport(Env, *Exports, Function.Name, Callback);
             }
-            for (const auto& Function : RuntimeState->Types.AsyncFunctions())
+            for (const auto& Function : RuntimeState->ModuleTypes.AsyncFunctions())
             {
                 ExternalData* Data = MakeData(RuntimeState, nullptr);
                 Data->AsyncFunctionEntry = &Function;
@@ -430,7 +436,7 @@ namespace AgentEngine::Interop
                 OwnCallbackData(Env, Callback, Data);
                 SetExport(Env, *Exports, Function.Name, Callback);
             }
-            for (const auto& Value : RuntimeState->Types.StaticValues())
+            for (const auto& Value : RuntimeState->ModuleTypes.StaticValues())
             {
                 // Define on the final path component while preserving nested namespaces.
                 const auto Dot = Value.Name.rfind('.');

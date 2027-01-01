@@ -46,7 +46,7 @@ namespace AgentEngine.ReflectionCodeGen
                         return Resolved with { TSType = string.Join(" | ",
                             Resolved.Alternatives!.Select(Alternative => Alternative.TSType)) };
                 }
-                if (Type.NativeName == null)
+                if (Type.NativeName == null || Type.External)
                     return Resolved;
                 if (Type.Kind == FTSTypeKind.Delegate)
                 {

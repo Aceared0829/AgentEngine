@@ -57,14 +57,17 @@ namespace AgentEngine::Interop::Detail
         auto operator<=>(const IdentityKey&) const = default;
     };
 
+    struct EnvTypeHub;
+
     struct Runtime : std::enable_shared_from_this<Runtime>
     {
-        explicit Runtime(Registry Source);
+        explicit Runtime(Registry Source, std::shared_ptr<EnvTypeHub> InHub);
         ~Runtime();
 
-        Registry Types;
+        Registry ModuleTypes;
+        std::shared_ptr<EnvTypeHub> Hub;
+        Registry& Types;
         napi_env Env = nullptr;
-        std::map<IdentityKey, napi_ref> Identity;
         std::map<std::string, napi_ref, std::less<>> Constructors;
         std::unordered_map<std::type_index, const TypeInfo*> NativeTypes;
         std::unordered_map<std::type_index, const TypeExport*> TypeExports;
@@ -82,7 +85,51 @@ namespace AgentEngine::Interop::Detail
 
         void RegisterEnvironmentCleanup();
         void ReleaseEnvironmentReferences(bool bFromCleanupHook = false) noexcept;
+        void RefreshFastScalars();
     };
+
+    /**
+     * 同一 napi_env 内多个独立挂载模块共享的类型与身份中心。
+     * Types 聚合各模块的类型/描述符/委托；Identity 共享对象包装表，保证跨模块 === 与只读视图一致。
+     */
+    struct IdentityEntry
+    {
+        napi_env Env = nullptr;
+        napi_ref Reference = nullptr;
+    };
+
+    struct NapiReference
+    {
+        napi_env Env = nullptr;
+        napi_ref Reference = nullptr;
+        explicit operator bool() const noexcept { return Env && Reference; }
+    };
+
+    struct EnvTypeHub : std::enable_shared_from_this<EnvTypeHub>
+    {
+        struct CleanupArg
+        {
+            std::shared_ptr<EnvTypeHub> Hub;
+            napi_env Env = nullptr;
+        };
+
+        ~EnvTypeHub();
+
+        std::shared_ptr<Registry> Types = std::make_shared<Registry>();
+        std::unordered_set<napi_env> Environments;
+        std::unordered_map<napi_env, CleanupArg*> CleanupArgs;
+        std::map<IdentityKey, IdentityEntry> Identity;
+        std::vector<std::weak_ptr<Runtime>> Runtimes;
+        std::mutex Mutex;
+
+        [[nodiscard]] RegistrationResult Merge(const Registry& Module);
+        void AddRuntime(const std::shared_ptr<Runtime>& Runtime);
+        [[nodiscard]] NapiReference FindConstructor(std::string_view Name);
+        void AddEnvironment(napi_env Env);
+        void DetachEnvironment(napi_env Env, bool bFromCleanupHook);
+    };
+
+    std::shared_ptr<EnvTypeHub> GetOrCreateEnvTypeHub(napi_env Env);
 
     struct DelegateRecord : WrapperHeader
     {

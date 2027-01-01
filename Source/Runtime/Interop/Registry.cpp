@@ -294,29 +294,21 @@ namespace AgentEngine::Interop
                                        "' has mismatched parameter names");
         }
 
-        // TypeRegistry 没有批量/回滚入口，因此在副本上验证后再整体提交。
+        // 先完成全部校验，再向现有容器追加，保证已有 TypeExport/TypeInfo 指针在合并时保持稳定。
         const auto NativeName = Native.Name;
-        auto Pending = Reflection;
-        if (auto Result = Pending.Add(std::move(Native)); !Result)
+        const auto NativeType = Native.NativeType;
+        if (Reflection.Find(NativeName))
+            return std::unexpected("Duplicate reflected type " + NativeName);
+        if (NativeNames.contains(NativeType))
+            return std::unexpected("Duplicate native type " + NativeName);
+        if (auto Result = Reflection.Add(std::move(Native)); !Result)
             return Result;
-        const auto* Committed = Pending.Find(NativeName);
-        if (!Committed)
-            return std::unexpected("Type '" + Entry.Name + "' has no committed native name");
-
-        const auto NativeType = Committed->NativeType;
+        const std::string ExportName = Entry.Name;
         Entry.NativeName = NativeName;
         Entry.NativeType = NativeType;
-        auto PendingTypes = TypeEntries;
-        PendingTypes.push_back(std::move(Entry));
-        auto PendingNativeNames = NativeNames;
-        PendingNativeNames.emplace(NativeType, NativeName);
-        auto PendingExportNames = ExportNames;
-        PendingExportNames.emplace(PendingTypes.back().Name, ExportKind);
-
-        Reflection = std::move(Pending);
-        NativeNames = std::move(PendingNativeNames);
-        TypeEntries = std::move(PendingTypes);
-        ExportNames = std::move(PendingExportNames);
+        TypeEntries.push_back(std::move(Entry));
+        NativeNames.emplace(NativeType, NativeName);
+        ExportNames.emplace(ExportName, std::string(ExportKind));
         return {};
     }
 
@@ -339,6 +331,43 @@ namespace AgentEngine::Interop
         StaticEntries = std::move(PendingValues);
         ExportNames = std::move(PendingNames);
         ExportOwners = std::move(PendingOwners);
+        return {};
+    }
+
+    RegistrationResult Registry::MergeFrom(const Registry& Other)
+    {
+        for (const auto& Entry : Other.TypeEntries)
+        {
+            if (const auto* Existing = FindNative(Entry.NativeType))
+            {
+                if (Existing->Name != Entry.NativeName)
+                    return std::unexpected("Conflicting native type '" + Entry.NativeName +
+                                           "' for module type '" + Entry.Name + "'");
+                continue;
+            }
+            if (auto Result = AddType(Entry); !Result)
+                return Result;
+        }
+        if (auto Result = Reflection.MergeFrom(Other.Reflection); !Result)
+            return Result;
+        for (const auto& [Type, Descriptor] : Other.Descriptors)
+        {
+            (void)Type;
+            if (auto Result = AddDescriptor(Descriptor); !Result)
+                return Result;
+        }
+        for (const auto& Delegate : Other.DelegateEntries)
+        {
+            if (const auto* Existing = FindDelegate(Delegate.NativeType))
+            {
+                if (Existing->Name != Delegate.Name || Existing->NativeName != Delegate.NativeName)
+                    return std::unexpected("Conflicting delegate native type '" + Delegate.NativeName + "'");
+                continue;
+            }
+            if (auto Result = AddDelegate(Delegate); !Result)
+                return Result;
+        }
+        Resolve();
         return {};
     }
 

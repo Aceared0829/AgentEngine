@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -24,6 +25,8 @@ namespace AgentEngine.HeaderTool
             var Headers = new List<HeaderInput>();
             var BodySources = new HashSet<string>(StringComparer.Ordinal);
             var BodyTargets = new HashSet<string>(StringComparer.Ordinal);
+            var ImportMetaPaths = new List<string>();
+            var ImportSpecifiers = new Dictionary<string, string>(StringComparer.Ordinal);
             string? Output = null, Module = null, SourceRoot = null, TypeScriptDirectory = null, CacheDirectory = null;
             bool Timing = false;
             var Flags = new List<string> { "-xc++", "-std=c++23", "-Wno-pragma-once-outside-header" };
@@ -32,7 +35,7 @@ namespace AgentEngine.HeaderTool
                 int RequiredCount = Args[Index] switch
                 {
                     "--body" => 2,
-                    "--source-root" or "--header" or "--module" or "--out" or "--ts-dir" or "--virtual-header" or "--cache-dir" => 1,
+                    "--source-root" or "--header" or "--module" or "--out" or "--ts-dir" or "--virtual-header" or "--cache-dir" or "--import-meta" or "--ts-import" => 1,
                     _ => 0
                 };
                 if (Args.Length - Index <= RequiredCount)
@@ -59,6 +62,20 @@ namespace AgentEngine.HeaderTool
                         break;
                     case "--cache-dir":
                         CacheDirectory = Path.GetFullPath(Args[++Index]);
+                        break;
+                    case "--import-meta":
+                        ImportMetaPaths.Add(Path.GetFullPath(Args[++Index]));
+                        break;
+                    case "--ts-import":
+                        string Mapping = Args[++Index];
+                        int Equals = Mapping.IndexOf('=');
+                        if (Equals <= 0 || Equals == Mapping.Length - 1)
+                            return Fail("Expected --ts-import <Module>=<Specifier>");
+                        string ImportModule = Mapping[..Equals];
+                        if (!Regex.IsMatch(ImportModule, @"^[a-zA-Z_]\w*$"))
+                            return Fail($"Invalid --ts-import module name: {ImportModule}");
+                        if (!ImportSpecifiers.TryAdd(ImportModule, Mapping[(Equals + 1)..]))
+                            return Fail($"Duplicate --ts-import for module {ImportModule}");
                         break;
                     case "--timing":
                         Timing = true;
@@ -127,12 +144,29 @@ namespace AgentEngine.HeaderTool
             }
 
             string Root = SourceRoot ?? Environment.CurrentDirectory;
-            var Scanner = new CppHeaderScannerAdapter(Flags.ToArray(), Overlay.ToArray());
+            FExternalMetadata? External = null;
+            if (ImportMetaPaths.Count > 0)
+            {
+                try
+                {
+                    External = FExternalMetadata.Load(ImportMetaPaths, ImportSpecifiers);
+                }
+                catch (Exception Exception)
+                {
+                    return Fail($"Failed to load reflection metadata: {Exception.Message}");
+                }
+            }
+            var MetadataFingerprint = string.Join("\u001f", ImportMetaPaths.Select(Path =>
+                Path + ":" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path))))) +
+                "\u001f" + string.Join("\u001f", ImportSpecifiers.OrderBy(Pair => Pair.Key, StringComparer.Ordinal)
+                    .Select(Pair => Pair.Key + "=" + Pair.Value));
+            var CompilerFingerprint = string.Join("\u001f", Flags) + "\u001f" + MetadataFingerprint;
+            var Scanner = new CppHeaderScannerAdapter(Flags.ToArray(), Overlay.ToArray(), External);
             var Pipeline = new GenerationPipeline(Scanner);
             var Result = Pipeline.Run(new GenerationRequest(Module, Root, ExistingHeaders,
                 MissingDiagnostics.HasErrors ? null : Output,
                 MissingDiagnostics.HasErrors ? null : TypeScriptDirectory,
-                CacheDirectory, string.Join("\u001f", Flags)));
+                CacheDirectory, CompilerFingerprint));
 
             var AllDiagnostics = new DiagnosticBag();
             AllDiagnostics.AddRange(MissingDiagnostics.Items);

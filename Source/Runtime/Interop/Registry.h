@@ -6,6 +6,7 @@
 #include <any>
 #include <atomic>
 #include <cstddef>
+#include <deque>
 #include <expected>
 #include <functional>
 #include <map>
@@ -337,6 +338,8 @@ namespace AgentEngine::Interop
         [[nodiscard]] RegistrationResult AddDelegate(DelegateDescriptor Entry);
         /** 解析并缓存导出成员对应的原生描述；应在所有 AddType 完成后调用。 */
         void Resolve();
+        /** 将另一个模块的类型、值描述符与委托合并进当前注册表；已存在的相同类型幂等。 */
+        [[nodiscard]] RegistrationResult MergeFrom(const Registry& Other);
 
         /** 按完整 C++ 限定名查找原生反射类型。 */
         const AgentEngine::TypeInfo* Find(std::string_view NativeName) const;
@@ -352,9 +355,9 @@ namespace AgentEngine::Interop
 
         std::span<const Function> Functions() const { return FunctionEntries; }
         std::span<const AsyncFunction> AsyncFunctions() const { return AsyncFunctionEntries; }
-        std::span<const TypeExport> TypeExports() const { return TypeEntries; }
+        const std::deque<TypeExport>& TypeExports() const { return TypeEntries; }
         std::span<const StaticValue> StaticValues() const { return StaticEntries; }
-        std::span<const DelegateDescriptor> Delegates() const { return DelegateEntries; }
+        const std::deque<DelegateDescriptor>& Delegates() const { return DelegateEntries; }
 
     private:
         [[nodiscard]] RegistrationResult ReserveName(std::string_view Name, std::string_view Kind,
@@ -364,13 +367,13 @@ namespace AgentEngine::Interop
         AgentEngine::TypeRegistry Reflection;
         std::vector<Function> FunctionEntries;
         std::vector<AsyncFunction> AsyncFunctionEntries;
-        std::vector<TypeExport> TypeEntries;
+        std::deque<TypeExport> TypeEntries;
         std::vector<StaticValue> StaticEntries;
         std::map<std::string, std::string, std::less<>> ExportNames;
         std::map<std::string, std::string, std::less<>> ExportOwners;
         std::unordered_map<std::type_index, std::string> NativeNames;
         std::unordered_map<std::type_index, ValueDescriptor> Descriptors;
-        std::vector<DelegateDescriptor> DelegateEntries;
+        std::deque<DelegateDescriptor> DelegateEntries;
         std::unordered_map<std::type_index, std::size_t> DelegateIndex;
     };
 }

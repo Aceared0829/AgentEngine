@@ -191,7 +191,7 @@ namespace AgentEngine.ReflectionCodeGen
             var ValidatedVariants = new HashSet<string>(StringComparer.Ordinal);
             void CheckType(FSType Type, string Origin)
             {
-                if (Type.Kind is FTSTypeKind.Class or FTSTypeKind.Struct or FTSTypeKind.Enum)
+                if (!Type.External && Type.Kind is (FTSTypeKind.Class or FTSTypeKind.Struct or FTSTypeKind.Enum))
                 {
                     if (Type.NativeName == null || !Registered.ContainsKey(Type.NativeName))
                     {
@@ -200,7 +200,7 @@ namespace AgentEngine.ReflectionCodeGen
                             $"referenced type '{Type.NativeName}' is not registered for TypeScript");
                     }
                 }
-                else if (Type.Kind == FTSTypeKind.Delegate &&
+                else if (!Type.External && Type.Kind == FTSTypeKind.Delegate &&
                          (Type.NativeName == null || !RegisteredDelegates.ContainsKey(Type.NativeName)))
                 {
                     Diagnostics.Error(DiagnosticCodes.MissingTypeScriptType,

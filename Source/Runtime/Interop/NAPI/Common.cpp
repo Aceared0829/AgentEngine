@@ -16,9 +16,10 @@ namespace AgentEngine::Interop::Detail
                                      std::to_string(static_cast<int>(Status)) + ")");
     }
 
-    Runtime::Runtime(Registry Source) : Types(std::move(Source))
+    Runtime::Runtime(Registry Source, std::shared_ptr<EnvTypeHub> InHub)
+        : ModuleTypes(std::move(Source)), Hub(std::move(InHub)), Types(*Hub->Types)
     {
-        Types.Resolve();
+        ModuleTypes.Resolve();
         for (const auto& Export : Types.TypeExports())
         {
             if (const auto* Native = Types.Find(Export.NativeName))
@@ -27,6 +28,11 @@ namespace AgentEngine::Interop::Detail
         }
         for (const auto& Delegate : Types.Delegates())
             Delegates.emplace(Delegate.NativeType, &Delegate);
+        RefreshFastScalars();
+    }
+
+    void Runtime::RefreshFastScalars()
+    {
         auto Overridden = [&](std::type_index Type)
         {
             return Types.FindDescriptor(Type) || Types.FindNative(Type);
@@ -49,6 +55,18 @@ namespace AgentEngine::Interop::Detail
             delete Holder;
             if (Owner)
                 Owner->ReleaseEnvironmentReferences(/*bFromCleanupHook=*/true);
+        }
+
+        void OnHubEnvironmentCleanup(void* Raw)
+        {
+            auto* Arg = static_cast<EnvTypeHub::CleanupArg*>(Raw);
+            if (!Arg)
+                return;
+            auto Hub = Arg->Hub;
+            napi_env Env = Arg->Env;
+            if (Hub)
+                Hub->DetachEnvironment(Env, /*bFromCleanupHook=*/true);
+            delete Arg;
         }
     }
 
@@ -83,13 +101,6 @@ namespace AgentEngine::Interop::Detail
         {
             CleanupHookArg = nullptr;
         }
-        for (auto& [Key, Reference] : Identity)
-        {
-            if (Reference)
-                napi_delete_reference(Env, Reference);
-            Reference = nullptr;
-        }
-        Identity.clear();
         for (auto& [Name, Reference] : Constructors)
         {
             if (Reference)
@@ -113,6 +124,174 @@ namespace AgentEngine::Interop::Detail
     Runtime::~Runtime()
     {
         ReleaseEnvironmentReferences();
+    }
+
+    EnvTypeHub::~EnvTypeHub()
+    {
+        std::vector<CleanupArg*> Args;
+        {
+            std::lock_guard Lock(Mutex);
+            for (auto& [Env, Arg] : CleanupArgs)
+                Args.push_back(Arg);
+            CleanupArgs.clear();
+            Environments.clear();
+        }
+        for (auto* Arg : Args)
+        {
+            if (!Arg)
+                continue;
+            napi_remove_env_cleanup_hook(Arg->Env, OnHubEnvironmentCleanup, Arg);
+            delete Arg;
+        }
+        for (auto& [Key, Entry] : Identity)
+            if (Entry.Reference && Entry.Env)
+                napi_delete_reference(Entry.Env, Entry.Reference);
+        Identity.clear();
+        std::lock_guard Lock(Mutex);
+        Runtimes.clear();
+    }
+
+    std::shared_ptr<EnvTypeHub> GetOrCreateEnvTypeHub(napi_env Env)
+    {
+        if (!Env)
+            return nullptr;
+        napi_value Global = nullptr;
+        if (napi_get_global(Env, &Global) == napi_ok)
+        {
+            napi_value Existing = nullptr;
+            if (napi_get_named_property(Env, Global, "__AgentEngineEnvTypeHub", &Existing) == napi_ok)
+            {
+                napi_valuetype Kind = napi_undefined;
+                if (napi_typeof(Env, Existing, &Kind) == napi_ok && Kind == napi_bigint)
+                {
+                    std::uint64_t Raw = 0;
+                    bool bLossless = false;
+                    if (napi_get_value_bigint_uint64(Env, Existing, &Raw, &bLossless) == napi_ok &&
+                        bLossless && Raw != 0)
+                    {
+                        auto* ExistingHub = reinterpret_cast<EnvTypeHub*>(static_cast<std::uintptr_t>(Raw));
+                        auto Hub = ExistingHub->shared_from_this();
+                        Hub->AddEnvironment(Env);
+                        return Hub;
+                    }
+                }
+            }
+        }
+        auto Hub = std::make_shared<EnvTypeHub>();
+        Hub->AddEnvironment(Env);
+        if (napi_get_global(Env, &Global) == napi_ok)
+        {
+            napi_value Handle = nullptr;
+            if (napi_create_bigint_uint64(Env, static_cast<std::uint64_t>(
+                    reinterpret_cast<std::uintptr_t>(Hub.get())), &Handle) != napi_ok ||
+                napi_set_named_property(Env, Global, "__AgentEngineEnvTypeHub", Handle) != napi_ok)
+                throw std::runtime_error("Failed to publish EnvTypeHub");
+        }
+        return Hub;
+    }
+
+    void EnvTypeHub::AddEnvironment(napi_env Env)
+    {
+        std::lock_guard Lock(Mutex);
+        if (!Env || Environments.contains(Env))
+            return;
+        auto* Arg = new CleanupArg{shared_from_this(), Env};
+        if (napi_add_env_cleanup_hook(Env, OnHubEnvironmentCleanup, Arg) != napi_ok)
+        {
+            delete Arg;
+            throw std::runtime_error("napi_add_env_cleanup_hook failed for type hub");
+        }
+        Environments.insert(Env);
+        CleanupArgs.emplace(Env, Arg);
+    }
+
+    void EnvTypeHub::DetachEnvironment(napi_env Env, bool bFromCleanupHook)
+    {
+        std::vector<IdentityEntry> Removed;
+        CleanupArg* Arg = nullptr;
+        {
+            std::lock_guard Lock(Mutex);
+            Environments.erase(Env);
+            if (bFromCleanupHook)
+            {
+                CleanupArgs.erase(Env);
+            }
+            else if (auto It = CleanupArgs.find(Env); It != CleanupArgs.end())
+            {
+                Arg = It->second;
+                CleanupArgs.erase(It);
+            }
+            for (auto It = Identity.begin(); It != Identity.end();)
+            {
+                if (It->second.Env == Env)
+                {
+                    Removed.push_back(It->second);
+                    It = Identity.erase(It);
+                }
+                else
+                    ++It;
+            }
+        }
+        if (Arg)
+        {
+            napi_remove_env_cleanup_hook(Env, OnHubEnvironmentCleanup, Arg);
+            delete Arg;
+        }
+        for (const auto& Entry : Removed)
+            if (Entry.Reference)
+                napi_delete_reference(Env, Entry.Reference);
+    }
+
+    RegistrationResult EnvTypeHub::Merge(const Registry& Module)
+    {
+        std::lock_guard Lock(Mutex);
+        Registry Pending = *Types;
+        if (auto Result = Pending.MergeFrom(Module); !Result)
+            return Result;
+        if (auto Result = Types->MergeFrom(Module); !Result)
+            return Result;
+        for (auto It = Runtimes.begin(); It != Runtimes.end();)
+        {
+            if (auto Runtime = It->lock())
+            {
+                Runtime->RefreshFastScalars();
+                ++It;
+            }
+            else
+                It = Runtimes.erase(It);
+        }
+        return {};
+    }
+
+    void EnvTypeHub::AddRuntime(const std::shared_ptr<Runtime>& Runtime)
+    {
+        std::lock_guard Lock(Mutex);
+        for (auto It = Runtimes.begin(); It != Runtimes.end();)
+        {
+            if (It->expired())
+                It = Runtimes.erase(It);
+            else
+                ++It;
+        }
+        Runtimes.push_back(Runtime);
+    }
+
+    NapiReference EnvTypeHub::FindConstructor(std::string_view Name)
+    {
+        std::lock_guard Lock(Mutex);
+        for (auto It = Runtimes.begin(); It != Runtimes.end();)
+        {
+            auto Runtime = It->lock();
+            if (!Runtime)
+            {
+                It = Runtimes.erase(It);
+                continue;
+            }
+            if (auto Constructor = Runtime->Constructors.find(Name); Constructor != Runtime->Constructors.end())
+                return NapiReference{Runtime->Env, Constructor->second};
+            ++It;
+        }
+        return {};
     }
 
     void FinalizeExternal(napi_env, void* Data, void*)

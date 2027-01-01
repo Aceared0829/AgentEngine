@@ -1,6 +1,6 @@
 # Reflection 层设计
 
-Reflection 面向 C++ 动态访问和 CLI 导出两条已实现路径。一条是在 C++23 函数旁用 `AGENT_FUNCTION` 与多行说明声明 CLI 命令，由构建工具生成查询表；另一条是生成类型、字段、构造函数和方法的动态访问入口。将 C++ 函数、变量、类、枚举和结构体导出到 TypeScript 的阶段一、二、三与 D1～D3 已实现，包括继承、虚函数重写、委托/事件、异步/跨线程、可选的 QuickJS-NG 内嵌后端，以及 Stage 7 的 `Uint8Array`、`std::variant`、`AGENT_INTERFACE` 与增量扫描缓存。各路径共享声明扫描和反射元数据，当前扫描方案、宏选项和构建接入方式如下。
+Reflection 面向 C++ 动态访问和 CLI 导出两条已实现路径。一条是在 C++23 函数旁用 `AGENT_FUNCTION` 与多行说明声明 CLI 命令，由构建工具生成查询表；另一条是生成类型、字段、构造函数和方法的动态访问入口。将 C++ 函数、变量、类、枚举和结构体导出到 TypeScript 的阶段一、二、三与 D1～D3 已实现，包括继承、虚函数重写、委托/事件、异步/跨线程、可选的 QuickJS-NG 内嵌后端，以及 Stage 7 的 `Uint8Array`、`std::variant`、`AGENT_INTERFACE` 与增量扫描缓存、Stage 8 的跨模块 metadata/`import type` 与 `EnvTypeHub` 双装配模式。各路径共享声明扫描和反射元数据，当前扫描方案、宏选项和构建接入方式如下。
 
 ## 详细设计
 
@@ -107,7 +107,7 @@ bool NativeTextureImportTask::Run(const ImportOptions& Options)
 
 ## 当前范围与后续设计点
 
-当前已实现显式头文件扫描、基于 libclang 的声明解析、生成头和注册单元、C++ 动态反射、CLI 查询与调用，以及 TypeScript 绑定阶段一、二、三、D1～D3 与 Stage 6/7（含 QuickJS-NG 后端、`Uint8Array`、`std::variant`、`AGENT_INTERFACE` 与单头增量扫描缓存）。Stage 1（选项 E）进一步把生成器拆成 `Diagnostics`/`Frontend`/`Model`/`Validation`/`Emission`/`Pipeline`，诊断使用 `AHTxxxx` 稳定码并支持单次扫描收集全部错误；`AgentHeaderTool` 按入口头并发扫描并按输入序归并，支持 `--timing` 与 `--cache-dir`。构建接入和验收场景见 [Reflection 构建与代码生成](ReflectionBuild.md)，TS 实施边界见 [TypeScript 绑定设计](ReflectionTypeScript.md)。
+当前已实现显式头文件扫描、基于 libclang 的声明解析、生成头和注册单元、C++ 动态反射、CLI 查询与调用，以及 TypeScript 绑定阶段一、二、三、D1～D3 与 Stage 6/7（含 QuickJS-NG 后端、`Uint8Array`、`std::variant`、`AGENT_INTERFACE` 与单头增量扫描缓存）。Stage 1（选项 E）进一步把生成器拆成 `Diagnostics`/`Frontend`/`Model`/`Validation`/`Emission`/`Pipeline`，诊断使用 `AHTxxxx` 稳定码并支持单次扫描收集全部错误；`AgentHeaderTool` 按入口头并发扫描并按输入序归并，支持 `--timing`、`--cache-dir`、`--import-meta` 与 `--ts-import`，并生成 `<Module>.reflection-meta.json`。构建接入和验收场景见 [Reflection 构建与代码生成](ReflectionBuild.md)，TS 实施边界见 [TypeScript 绑定设计](ReflectionTypeScript.md)。
 
 以下内容仍未实现或仍待后续讨论：
 

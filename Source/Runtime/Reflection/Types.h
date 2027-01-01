@@ -77,6 +77,23 @@ namespace AgentEngine
             return {};
         }
 
+        /** 合并另一个注册表中的类型；同名同原生类型幂等，冲突返回错误。 */
+        [[nodiscard]] RegistrationResult MergeFrom(const TypeRegistry& Other)
+        {
+            for (const auto& [Name, Type] : Other.Types)
+            {
+                if (const auto* Existing = Find(Name))
+                {
+                    if (Existing->NativeType != Type.NativeType)
+                        return std::unexpected("Conflicting reflected type " + Name);
+                    continue;
+                }
+                if (auto Result = Add(Type); !Result)
+                    return Result;
+            }
+            return {};
+        }
+
         /** 查找完整的 C++ 限定名。未找到返回 nullptr，借用的记录随注册表销毁而失效。 */
         const TypeInfo* Find(std::string_view Name) const
         {

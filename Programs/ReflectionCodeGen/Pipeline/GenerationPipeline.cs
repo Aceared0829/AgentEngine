@@ -32,11 +32,14 @@ namespace AgentEngine.ReflectionCodeGen
     {
         private readonly string[] Flags;
         private readonly CXUnsavedFile[] Overlay;
+        private readonly FExternalMetadata? External;
 
-        public CppHeaderScannerAdapter(string[] Flags, CXUnsavedFile[] Overlay)
+        public CppHeaderScannerAdapter(string[] Flags, CXUnsavedFile[] Overlay,
+            FExternalMetadata? External = null)
         {
             this.Flags = Flags;
             this.Overlay = Overlay;
+            this.External = External;
         }
 
         public HeaderScanResult Scan(HeaderScanRequest Request)
@@ -46,7 +49,7 @@ namespace AgentEngine.ReflectionCodeGen
             var Types = new List<FReflectedType>();
             var Commands = CppHeaderScanner.Scan(Request.Header, Flags, Overlay, Diagnostics, Dependencies, Types,
                 Request.Body, out var TypeScriptTypes, out var TypeScriptFunctions, out var TypeScriptStaticValues,
-                out var TypeScriptDelegates);
+                out var TypeScriptDelegates, External);
             return new HeaderScanResult(Request.Header, Commands ?? [], Types, TypeScriptTypes, TypeScriptFunctions,
                 TypeScriptStaticValues, TypeScriptDelegates,
                 Dependencies.OrderBy(Item => Item, StringComparer.Ordinal).ToArray(), Diagnostics.Items);
@@ -325,6 +328,7 @@ namespace AgentEngine.ReflectionCodeGen
                 }
                 else
                 {
+                    var Resolved = TypeScriptModuleResolver.Resolve(TypeScript);
                     var Includes = Request.Headers.Select(Input =>
                         Path.GetRelativePath(Request.SourceRoot, Input.Header)).ToList();
                     string? CppSource = CppReflectionEmitter.Emit(Request.Module, Includes, Commands, Types,
@@ -343,11 +347,13 @@ namespace AgentEngine.ReflectionCodeGen
                         Outputs[Output + ".d"] = DepPath(Output + ".stamp") + ": " +
                             string.Join(" ", SortedDependencies.Select(DepPath)) + "\n";
                         Outputs[Output + ".headers"] = string.Join("\n", GeneratedHeaders);
+                        string MetaPath = Path.Combine(Path.GetDirectoryName(Output)!,
+                            Request.Module + ".reflection-meta.json");
+                        Outputs[MetaPath] = ReflectionMetaEmitter.Emit(Request.Module, Resolved);
                     }
 
                     if (Request.TypeScriptDirectory != null && !Diagnostics.HasErrors)
                     {
-                        var Resolved = TypeScriptModuleResolver.Resolve(TypeScript);
                         string? Adapter = TsAdapterEmitter.EmitAdapter(Request.Module, Resolved, Includes,
                             out var AccessorFunctions);
                         if (Adapter == null)

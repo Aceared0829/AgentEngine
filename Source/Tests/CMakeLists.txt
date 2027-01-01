@@ -42,6 +42,7 @@ if(TARGET AgentHeaderTool)
     if(AGENT_ENABLE_QUICKJS)
         add_subdirectory(Interop)
     endif()
+    add_subdirectory(CrossModule)
 endif()
 
 if(TARGET AgentCLI)

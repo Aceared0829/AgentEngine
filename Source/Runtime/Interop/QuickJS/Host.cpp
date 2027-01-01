@@ -43,6 +43,8 @@ namespace AgentEngine::Interop::QuickJS
             bool bRepeat = false;
         };
 
+        extern "C" napi_value HostEnvInit(napi_env Env, napi_value Exports);
+
         bool NormalizeModuleName(std::string_view Base, std::string_view Spec, std::string& Out)
         {
             if (Spec.empty())
@@ -170,7 +172,8 @@ namespace AgentEngine::Interop::QuickJS
         std::unordered_map<std::string, std::string> VirtualModules;
         std::vector<std::filesystem::path> SearchRoots;
         std::vector<napi_env> Envs;
-        napi_env LastCreatedEnv = nullptr;
+        napi_env Env = nullptr;
+        std::uint64_t NextTempId = 1;
         std::unordered_map<std::uint32_t, TimerEntry> Timers;
         std::uint32_t NextTimerId = 1;
         std::string Error;
@@ -376,11 +379,7 @@ namespace AgentEngine::Interop::QuickJS
             return bWork;
         }
 
-        void OnEnvCreated(napi_env Env)
-        {
-            LastCreatedEnv = Env;
-            AttachEnvThreadPool(Env, Pool);
-        }
+        bool EnsureEnv();
 
         void InstallConsole(JSContext* Ctx)
         {
@@ -460,7 +459,6 @@ namespace AgentEngine::Interop::QuickJS
     namespace
     {
         thread_local Host::Impl* PendingHost = nullptr;
-        thread_local Registry* PendingRegistry = nullptr;
 
         extern "C" int ModuleInit(JSContext* Ctx, JSModuleDef* Module)
         {
@@ -488,14 +486,10 @@ namespace AgentEngine::Interop::QuickJS
             return 0;
         }
 
-        extern "C" napi_value InitAddon(napi_env Env, napi_value Exports)
+        extern "C" napi_value HostEnvInit(napi_env Env, napi_value Exports)
         {
-            if (PendingHost && PendingRegistry)
-            {
-                PendingHost->OnEnvCreated(Env);
-                if (auto Status = AgentEngine::Interop::Export(*PendingRegistry, Env, &Exports); !Status)
-                    PendingHost->SetError(Status.error());
-            }
+            if (PendingHost)
+                PendingHost->Env = Env;
             return Exports;
         }
 
@@ -644,6 +638,30 @@ namespace AgentEngine::Interop::QuickJS
         }
     }
 
+    bool Host::Impl::EnsureEnv()
+    {
+        if (Env)
+            return true;
+        PendingHost = this;
+        JSValue Exports = JS_NewNapiAddon(Context, &HostEnvInit);
+        PendingHost = nullptr;
+        if (JS_IsException(Exports))
+        {
+            SetException();
+            JS_FreeValue(Context, Exports);
+            return false;
+        }
+        JS_FreeValue(Context, Exports);
+        if (!Env)
+        {
+            SetError("QuickJS N-API environment was not created");
+            return false;
+        }
+        AttachEnvThreadPool(Env, Pool);
+        Envs.push_back(Env);
+        return true;
+    }
+
     bool Host::Impl::MountInternal(const std::string& Name, Registry& Source, bool bRemember)
     {
         Error.clear();
@@ -660,32 +678,56 @@ namespace AgentEngine::Interop::QuickJS
             return false;
         }
 
-        LastCreatedEnv = nullptr;
-        PendingHost = this;
-        PendingRegistry = &Source;
-        JSValue Exports = JS_NewNapiAddon(Context, &InitAddon);
-        PendingHost = nullptr;
-        PendingRegistry = nullptr;
-
-        const auto CleanupEnv = [this]()
+        if (!EnsureEnv())
+            return false;
+        napi_handle_scope Scope = nullptr;
+        if (napi_open_handle_scope(Env, &Scope) != napi_ok)
         {
-            if (LastCreatedEnv)
-            {
-                ShutdownEnv(LastCreatedEnv);
-                LastCreatedEnv = nullptr;
-            }
+            SetError("napi_open_handle_scope failed while mounting module " + Normalized);
+            return false;
+        }
+        const auto CloseScope = [&]()
+        {
+            if (Scope)
+                napi_close_handle_scope(Env, Scope);
+            Scope = nullptr;
         };
-
+        napi_value NativeExports = nullptr;
+        if (napi_create_object(Env, &NativeExports) != napi_ok)
+        {
+            CloseScope();
+            SetError("napi_create_object failed while mounting module " + Normalized);
+            return false;
+        }
+        if (auto Status = AgentEngine::Interop::Export(Source, Env, &NativeExports); !Status)
+        {
+            CloseScope();
+            SetError(Status.error());
+            JSValue Exception = JS_GetException(Context);
+            if (!JS_IsException(Exception) && !JS_IsUndefined(Exception))
+                SetValueError(Exception, Status.error().c_str());
+            JS_FreeValue(Context, Exception);
+            return false;
+        }
+        const std::string TempName = "__agent_export_" + std::to_string(NextTempId++);
+        napi_value NativeGlobal = nullptr;
+        if (napi_get_global(Env, &NativeGlobal) != napi_ok ||
+            napi_set_named_property(Env, NativeGlobal, TempName.c_str(), NativeExports) != napi_ok)
+        {
+            CloseScope();
+            SetError("Failed to bridge module exports to QuickJS");
+            return false;
+        }
+        JSValue GlobalValue = JS_GetGlobalObject(Context);
+        JSValue Exports = JS_GetPropertyStr(Context, GlobalValue, TempName.c_str());
+        JSAtom TempAtom = JS_NewAtom(Context, TempName.c_str());
+        JS_DeleteProperty(Context, GlobalValue, TempAtom, 0);
+        JS_FreeAtom(Context, TempAtom);
+        JS_FreeValue(Context, GlobalValue);
+        CloseScope();
         if (JS_IsException(Exports))
         {
             SetException();
-            CleanupEnv();
-            return false;
-        }
-        if (bError)
-        {
-            JS_FreeValue(Context, Exports);
-            CleanupEnv();
             return false;
         }
 
@@ -697,7 +739,6 @@ namespace AgentEngine::Interop::QuickJS
         {
             SetException();
             JS_FreeValue(Context, Exports);
-            CleanupEnv();
             return false;
         }
         for (std::uint32_t Index = 0; Index < Count; ++Index)
@@ -715,7 +756,6 @@ namespace AgentEngine::Interop::QuickJS
         {
             SetException();
             JS_FreeValue(Context, Exports);
-            CleanupEnv();
             return false;
         }
         JSValue OwnerValue = JS_NewBigInt64(
@@ -724,7 +764,6 @@ namespace AgentEngine::Interop::QuickJS
         {
             SetException();
             JS_FreeValue(Context, Exports);
-            CleanupEnv();
             return false;
         }
         JS_SetModulePrivateValue(Context, Module, OwnerValue);
@@ -734,7 +773,6 @@ namespace AgentEngine::Interop::QuickJS
             {
                 SetException();
                 JS_FreeValue(Context, Exports);
-                CleanupEnv();
                 return false;
             }
         }
@@ -743,11 +781,6 @@ namespace AgentEngine::Interop::QuickJS
         ModuleEntry* RawEntry = Entry.get();
         ByModule.emplace(Module, RawEntry);
         Modules.emplace(Normalized, std::move(Entry));
-        if (LastCreatedEnv)
-        {
-            Envs.push_back(LastCreatedEnv);
-            LastCreatedEnv = nullptr;
-        }
         if (bRemember)
             Mounted.emplace_back(Normalized, Source);
 
@@ -762,14 +795,10 @@ namespace AgentEngine::Interop::QuickJS
         Error.clear();
         bError = false;
         ClearTimers(Context);
-        for (napi_env Env : Envs)
-            ShutdownEnv(Env);
+        for (napi_env BoundEnv : Envs)
+            ShutdownEnv(BoundEnv);
         Envs.clear();
-        if (LastCreatedEnv)
-        {
-            ShutdownEnv(LastCreatedEnv);
-            LastCreatedEnv = nullptr;
-        }
+        Env = nullptr;
         if (Context)
         {
             for (JSValue Pending : PendingModules)
@@ -843,14 +872,10 @@ namespace AgentEngine::Interop::QuickJS
         if (State->Context)
         {
             State->ClearTimers(State->Context);
-            for (napi_env Env : State->Envs)
-                ShutdownEnv(Env);
+            for (napi_env BoundEnv : State->Envs)
+                ShutdownEnv(BoundEnv);
             State->Envs.clear();
-            if (State->LastCreatedEnv)
-            {
-                ShutdownEnv(State->LastCreatedEnv);
-                State->LastCreatedEnv = nullptr;
-            }
+            State->Env = nullptr;
             for (JSValue Pending : State->PendingModules)
                 JS_FreeValue(State->Context, Pending);
             State->PendingModules.clear();

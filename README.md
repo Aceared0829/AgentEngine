@@ -36,7 +36,7 @@ ctest --preset asan --output-on-failure
 dotnet test Programs/ReflectionCodeGen.Tests/ReflectionCodeGen.Tests.csproj -c Release --nologo
 ```
 
-Clang 23.1.7 的干净构建已验证。C# 生成器单测共 56 项；启用 Node 头文件与 QuickJS 时 Debug/Release 共 29 项 CTest 通过（含 5 项 Core 原语单测、Node 与 QuickJS 双后端共享验收）；仅启用 Node 时 28 项，仅启用 QuickJS 时 21 项，两者均未启用时 20 项。干净警告构建（`AGENT_ENABLE_WARNINGS=ON`）无 `warning:`，Stage 1 起作为常态门槛。CI 的 prepare action 固定并缓存 QuickJS-NG 源码提交，Debug / Release / ASan+UBSan 均显式启用 QuickJS 后端。
+Clang 23.1.7 的干净构建已验证。C# 生成器单测共 58 项；启用 Node 头文件与 QuickJS 时 Debug/Release 共 33 项 CTest 通过（含 5 项 Core 原语单测、Node 与 QuickJS 双后端共享验收及跨模块双装配模式验收）；仅启用 Node 时 31 项，仅启用 QuickJS 时 22 项，两者均未启用时 20 项。干净警告构建（`AGENT_ENABLE_WARNINGS=ON`）无 `warning:`，Stage 1 起作为常态门槛。CI 的 prepare action 固定并缓存 QuickJS-NG 源码提交，Debug / Release / ASan+UBSan 均显式启用 QuickJS 后端。
 
 ## 集成
 
@@ -91,7 +91,7 @@ build/debug/Source/Programs/AgentCLI/AgentCLI asset name --asset textures/brick 
 
 ## TypeScript 导出（阶段一、二、三与 D1～D3）
 
-阶段一、二、三支持通过 Node.js N-API 从 TypeScript 调用已导出的函数、public 构造、类实例/静态成员、枚举、结构体，以及标量、字符串、类句柄、STL 容器、`std::optional` 和返回 `std::unique_ptr` 的所有权转移；阶段三支持 `TSSubclassable` 类、`TSOverride` 虚函数回派、`super` 基类调用、纯虚检查与 JS 异常映射；D1 增加 UE 风格委托/事件（支持别名级与属性级 `TSEvent`，禁止外部 `broadcast`/`clear`）、TS 订阅和函数字面量隐式委托参数；D2 增加 `TSAsync` Promise（保活容器/`optional`/结构体中的 JS 持有对象，拒绝跨线程临时借用对象逃逸）、`ScriptDispatcher` 跨线程调度（`Post` 支持只可移动任务，`InvokeSync` 维持 5 秒超时并保护 `ActiveGuard` 与 `BorrowScope`）和 `TSThreadSafe` 同步回派；D3 增加可选的 QuickJS-NG 内嵌后端与双后端共享验收（含顶层 `await` 延迟异常追踪与环境清理钩子）。Stage 7 增加 `Uint8Array` 二进制缓冲区（`Core::FByteBuffer`/`std::vector<std::byte>`/`std::span<const std::byte>`）、`std::variant` 联合类型（含严格运行时类别重叠诊断）、`AGENT_INTERFACE` 纯虚抽象契约与单头增量扫描缓存（`--cache-dir`）。运行时引用清理跟随 JS 环境生命周期，导出对象被 GC 不会失效仍存活的绑定。`TSOverride` 方法暂不支持 non-throwing 异常规范、`std::expected`、`std::unique_ptr` 签名；跨线程回派需显式 `TSThreadSafe`。完整契约见 [TypeScript 绑定设计](Docs/SystemDesign/ReflectionTypeScript.md)。
+阶段一、二、三支持通过 Node.js N-API 从 TypeScript 调用已导出的函数、public 构造、类实例/静态成员、枚举、结构体，以及标量、字符串、类句柄、STL 容器、`std::optional` 和返回 `std::unique_ptr` 的所有权转移；阶段三支持 `TSSubclassable` 类、`TSOverride` 虚函数回派、`super` 基类调用、纯虚检查与 JS 异常映射；D1 增加 UE 风格委托/事件（支持别名级与属性级 `TSEvent`，禁止外部 `broadcast`/`clear`）、TS 订阅和函数字面量隐式委托参数；D2 增加 `TSAsync` Promise（保活容器/`optional`/结构体中的 JS 持有对象，拒绝跨线程临时借用对象逃逸）、`ScriptDispatcher` 跨线程调度（`Post` 支持只可移动任务，`InvokeSync` 维持 5 秒超时并保护 `ActiveGuard` 与 `BorrowScope`）和 `TSThreadSafe` 同步回派；D3 增加可选的 QuickJS-NG 内嵌后端与双后端共享验收（含顶层 `await` 延迟异常追踪与环境清理钩子）。Stage 7 增加 `Uint8Array` 二进制缓冲区（`Core::FByteBuffer`/`std::vector<std::byte>`/`std::span<const std::byte>`）、`std::variant` 联合类型（含严格运行时类别重叠诊断）、`AGENT_INTERFACE` 纯虚抽象契约与单头增量扫描缓存（`--cache-dir`）；Stage 8 增加跨模块反射元数据（`<Module>.reflection-meta.json`）、`--import-meta`/`--ts-import` 与 CMake `DEPENDS`/`TS_IMPORT_MAP`，并在 N-API 层以 `EnvTypeHub` 支持统一 `Registry` 聚合和同环境多模块独立挂载两种装配模式。运行时引用清理跟随 JS 环境生命周期，导出对象被 GC 不会失效仍存活的绑定。`TSOverride` 方法暂不支持 non-throwing 异常规范、`std::expected`、`std::unique_ptr` 签名；跨线程回派需显式 `TSThreadSafe`。完整契约见 [TypeScript 绑定设计](Docs/SystemDesign/ReflectionTypeScript.md)。
 
 在反射目标上开启 `TS`，再用 `agent_add_typescript_module` 构建 addon。Release 构建后可用 `taskset -c 13 node --expose-gc Source/Tests/TypeScript/benchmark.mjs <ts目录>` 复测标量、成员调用、构造、容器和虚回派路径；基准不参与 CTest。Stage 1 在 Node v24.22.3、Release、三次运行中位数上的实测：scalar 104.9→86.6ns、method 202.9→188.7ns、constructDispose 818.5→808.1ns、callNative 205.7→198.4ns、callProxyFallback 534.0→322.8ns、callProxyOverride 677.1→467.8ns、vector16 2429.0→2167.7ns、vector256 33463.8→29168.8ns、map16 8908.2→7810.1ns；property 98.5→99.2ns 处于噪声范围。数据来自本机 `build/bench/stage1-before-*.json` 与 `stage1-after-*.json`。
 
@@ -108,6 +108,8 @@ agent_add_typescript_module(AssetToolsAddon
 ```
 
 声明使用 `AGENT_FUNCTION(TSExport, TSName="importAsset")`、`AGENT_CLASS(TSExport)`、`AGENT_PROPERTY(TSExport, TSReadWrite)` 等标签。生成产物为 `.d.ts`、`.d.mts`、`.mjs` 和 C++ 适配源码；addon 初始化需调用 `RegisterAssetToolsTS(Registry)` 与 `AgentEngine::Interop::Export`，示例见 [测试 addon](Source/Tests/TypeScript/Addon.cpp)。消费方 TypeScript 配置需启用 `ESNext.Disposable`（或更高的 ES lib）以支持 `Symbol.dispose` 与 `using`。
+
+跨模块引用时，上游目标会生成 `<Module>.reflection-meta.json`。下游在 `agent_enable_reflection` 中声明 `DEPENDS <UpstreamTarget>`（可附加 `TS_IMPORT_MAP <UpstreamModule>=<Specifier>`）即可自动传递 `--import-meta`、上游元数据依赖和 TS 导入路径；下游不会重复生成上游类型/委托定义，并在 `.d.ts`/`.d.mts` 顶部按确定顺序生成 `import type { ... } from "..."`。手工调用 `AgentHeaderTool` 时对应选项为 `--import-meta <Path>` 与 `--ts-import <Module>=<Specifier>`。运行时既可按依赖顺序对同一个 `Registry` 调用多个 `Register<Module>TS` 后统一 `Export`，也可在同一 N-API 环境/宿主中独立挂载多个模块，由 `EnvTypeHub` 共享类型解析、对象身份表和只读视图。
 
 构建机需要 Node 头文件。仓库验收不依赖 npm：
 
@@ -193,11 +195,11 @@ while (!Host.ReadGlobalBool("__agentAcceptanceDone"))
     Host.Pump();
 ```
 
-`HostOptions` 可注入共享 `Core::FThreadPool`、`Core::FLogger`/`FLogSink`、自有 worker 数以及 QuickJS 内存/栈上限；未注入线程池时每个 Host 创建自有线程池。`MountModule` 把 Registry 导出注册为 C 模块和 `globalThis[name]`，同一 Host 可挂载多个模块；模块加载器优先命中已挂载原生模块，其次查 `RegisterVirtualModule` 的内存 VFS，最后在 `AddSearchRoot` 的沙箱根目录中查找文件，`./`/`../` 会被规范化并拒绝越界路径。`ExecuteModule` 以 ESM 执行源码；`Tick`/`Pump` 推进定时器、TSFN 调用、异步工作完成回调和 QuickJS 微任务；`NextTimerDelay()` 返回下一个定时器到期时间。宿主销毁或 `Reset()` 时取消未完成异步工作、等待任务结束、释放定时器回调并清理环境；`Reset()` 会重建上下文并按原顺序重新挂载模块。`LastError()` 保留 JS 异常的 `error.stack`。
+`HostOptions` 可注入共享 `Core::FThreadPool`、`Core::FLogger`/`FLogSink`、自有 worker 数以及 QuickJS 内存/栈上限；未注入线程池时每个 Host 创建自有线程池。`MountModule` 把 Registry 导出注册为 C 模块和 `globalThis[name]`，同一 Host 可挂载多个模块并共享一个 N-API 环境与 `EnvTypeHub`；模块加载器优先命中已挂载原生模块，其次查 `RegisterVirtualModule` 的内存 VFS，最后在 `AddSearchRoot` 的沙箱根目录中查找文件，`./`/`../` 会被规范化并拒绝越界路径。`ExecuteModule` 以 ESM 执行源码；`Tick`/`Pump` 推进定时器、TSFN 调用、异步工作完成回调和 QuickJS 微任务；`NextTimerDelay()` 返回下一个定时器到期时间。宿主销毁或 `Reset()` 时取消未完成异步工作、等待任务结束、释放定时器回调并清理环境；`Reset()` 会重建上下文并按原顺序重新挂载模块。`LastError()` 保留 JS 异常的 `error.stack`。
 
 `Shim` 的事件队列已按 `napi_env` 隔离为 `EnvEventLoop`，不再使用进程级全局队列/锁；`napi_queue_async_work` 由 `Core::FThreadPool` 执行，关闭时等待任务结束并以 `napi_cancelled` 完成回调。同一进程内多个 Host 可并发或交替 `Pump` 并独立销毁。`console.{debug,log,info,warn,error}` 桥接到 `Core::FLogger`，`setTimeout`/`clearTimeout`/`setInterval`/`clearInterval` 由单调时钟驱动。
 
-共享验收套件位于 `Source/Tests/Interop/shared-acceptance.mjs`，不依赖 Node 模块或定时器；Node 后端的 `AgentEngine.InteropSharedNode` 和 QuickJS 后端的 `AgentEngine.InteropQuickJS` 执行同一套函数、结构体、容器、类句柄、继承、委托/事件、`TSAsync`、跨线程多播、`TSThreadSafe`、`Uint8Array`、`std::variant` 与 `AGENT_INTERFACE` 用例。QuickJS 测试还覆盖多 Host 隔离/并发、异步压力、VFS/沙箱加载与越界拒绝、`console`、定时器、热重载和 `LastError` 栈。QuickJS 测试不启动 Node，也不需要 Node 头文件。
+共享验收套件位于 `Source/Tests/Interop/shared-acceptance.mjs`，不依赖 Node 模块或定时器；Node 后端的 `AgentEngine.InteropSharedNode` 和 QuickJS 后端的 `AgentEngine.InteropQuickJS` 执行同一套函数、结构体、容器、类句柄、继承、委托/事件、`TSAsync`、跨线程多播、`TSThreadSafe`、`Uint8Array`、`std::variant` 与 `AGENT_INTERFACE` 用例。`Source/Tests/CrossModule/cross-acceptance.mjs` 进一步把 `Core` 上游模块（`FByteBuffer`、`FCancellationSource` 等）与 `App` 下游模块通过 `DEPENDS` 串接，验证跨模块函数/方法、`TSAsync`、容器、`variant`、`AGENT_INTERFACE`、继承、`===` 身份与只读视图，并覆盖统一 Registry 聚合与独立挂载两种模式。QuickJS 测试还覆盖多 Host 隔离/并发、异步压力、VFS/沙箱加载与越界拒绝、`console`、定时器、热重载和 `LastError` 栈。QuickJS 测试不启动 Node，也不需要 Node 头文件。
 
 边界：宿主销毁前仍须让持有原生回调的外部线程停止进入脚本（`napi_call_threadsafe_function` 在关闭后返回 `napi_closing`）；QuickJS 的 N-API 不是 Node 的完整实现，Node 特有 API 不在承诺范围。
 

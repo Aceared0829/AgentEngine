@@ -30,7 +30,9 @@ namespace AgentEngine.ReflectionCodeGen
         bool UniquePtr = false,
         bool FunctionLiteral = false,
         bool ByteView = false,
-        FSType[]? Alternatives = null);
+        FSType[]? Alternatives = null,
+        bool External = false,
+        string? ImportSpecifier = null);
 
     internal sealed record FSTSParameter(string Name, FSType Type, bool Optional);
 

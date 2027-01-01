@@ -173,6 +173,7 @@ namespace AgentEngine.ReflectionCodeGen
             }
 
             CppSource.AppendLine($"AgentEngine::RegistrationResult Register{Module}Types(AgentEngine::TypeRegistry& Registry)\n{{");
+            CppSource.AppendLine("    (void)Registry;");
             foreach (var NativeType in Types)
             {
                 CppSource.AppendLine($"    if (auto Status = Registry.Add(AgentEngine::Detail::TypeAccess<::{NativeType.Name}>::Describe()); !Status) return Status;");
