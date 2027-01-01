@@ -27,7 +27,8 @@ AgentEngine/
     │   ├── Reflection/
     │   ├── CLI/
     │   └── Interop/
-    │       └── NAPI/            # N-API 内部实现模块
+    │       ├── NAPI/            # N-API 内部实现模块
+    │       └── QuickJS/         # QuickJS-NG 后端与内嵌宿主
     ├── Programs/AgentCLI/       # C++ 示例宿主
     └── Tests/
 ```
@@ -40,7 +41,7 @@ AgentEngine/
 
 `Programs/ReflectionCodeGen` 和 `Programs/AgentHeaderTool` 属于构建环节。生成器按 `Diagnostics`（统一诊断和 `AHT1xxx`/`AHT2xxx`/`AHT3xxx` 稳定码）、`Frontend`（注释/宏解析与 libclang 扫描）、`Model`（只读 IR，预留 Delegate/Async 节点）、`Validation`（不依赖 libclang 的纯内存校验）和 `Emission`（各类产物发射）分层；`GenerationPipeline` 按入口头并行扫描并按输入序归并，保证输出确定。`AgentHeaderTool` 支持 `--timing` 输出阶段耗时。生成工具读取宿主声明，产物随宿主编译并接入运行时。发布的宿主程序只需携带运行时及所需的生成产物。`Runtime/` 无需依赖源码扫描工具或独立程序。`Source/Programs/AgentCLI` 预留给可选的独立命令入口，宿主也可以把 CLI 接到自己的程序里。
 
-`Source/Runtime/CMakeLists.txt` 统一构建 `AgentEngine::AgentEngine` 静态库，模块源码放在各自目录中；N-API 的内部实现位于 `Runtime/Interop/NAPI/`，公共头仍位于 `Runtime/Interop/`。`CMake/Reflection.cmake` 管理构建时的代码生成。`Programs/AgentHeaderTool/` 提供 C# 工具入口，扫描和生成逻辑位于 `Programs/ReflectionCodeGen/`。CLI 示例命令集中在 `Source/Programs/AgentCLI/Commands/`，测试位于 `Source/Tests/`。
+`Source/Runtime/CMakeLists.txt` 统一构建 `AgentEngine::AgentEngine` 静态库，模块源码放在各自目录中；N-API 的内部实现位于 `Runtime/Interop/NAPI/`，按通用转换、`EnvTypeHub`、Runtime 类型快照和借用作用域拆分，QuickJS-NG 的宿主实现位于 `Runtime/Interop/QuickJS/`，按公开宿主入口、模块加载、定时器和 console 拆分，公共头仍位于 `Runtime/Interop/`。`HostInternal.h` 只供 QuickJS 实现内部使用，不进入公共转发头。`CMake/Reflection.cmake` 管理构建时的代码生成。`Programs/AgentHeaderTool/` 提供 C# 工具入口，扫描和生成逻辑位于 `Programs/ReflectionCodeGen/`；TS 扫描、校验与适配发射的大型 partial 类型按签名、声明、描述符、委托和代理职责分文件。CLI 示例命令集中在 `Source/Programs/AgentCLI/Commands/`，测试位于 `Source/Tests/`。
 
 ## 声明式反射与 CLI 导出
 

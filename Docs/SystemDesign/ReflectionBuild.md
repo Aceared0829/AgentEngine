@@ -55,10 +55,10 @@ public:
 `Programs/ReflectionCodeGen` 按所有权拆分：
 
 - `Diagnostics/`：`DiagnosticBag`、严重级别、稳定码和源码位置；扫描、校验、发射只记录诊断，不直接写 `Console`。
-- `Frontend/`：`DocCommentParser`、`MacroAttributeParser` 与 `CppHeaderScanner`（libclang 声明、类型事实和源码位置）；`AGENT_DELEGATE` 标记后的 `using` 别名会解析 `TDelegate`/`TMulticastDelegate` 的函数类型并写入委托 IR；不承担 TS/CLI 业务校验。
+- `Frontend/`：`DocCommentParser`、`MacroAttributeParser` 与 `CppHeaderScanner`（libclang 声明、类型事实和源码位置）；TS 扫描按 `TypeScript.cs` 主入口/声明分发、`TypeScript.Types.cs` 签名与类型解析、`TypeScript.Traits.cs` libclang 语义查询拆分；`AGENT_DELEGATE` 标记后的 `using` 别名会解析 `TDelegate`/`TMulticastDelegate` 的函数类型并写入委托 IR；不承担 TS/CLI 业务校验。
 - `Model/`：反射、CLI、TS 的只读 IR，`FModule` 根模型，`TypeScriptModuleResolver` 纯变换，以及为后续 Delegate/Async 预留的节点。
-- `Validation/`：不依赖 libclang 的 `ReflectionValidator`、`CliValidator`、`TypeScriptValidator`，遍历全部节点并收集错误。
-- `Emission/`：`CppBodyEmitter`、`CppReflectionEmitter`、`CliEmitter`、`TsDeclarationEmitter`、`TsBootstrapEmitter`、`TsAdapterEmitter`；只读模型，不修改输入。委托别名会生成 `DelegateDescriptor`、`DelegateOps_*` 适配和 TS `export type`；四个委托运行时类声明始终生成。
+- `Validation/`：不依赖 libclang 的 `ReflectionValidator`、`CliValidator`、`TypeScriptValidator`，遍历全部节点并收集错误；`TypeScriptValidator` 按基础校验、递归类型校验和声明校验分文件。
+- `Emission/`：`CppBodyEmitter`、`CppReflectionEmitter`、`CliEmitter`、`TsDeclarationEmitter`、`TsBootstrapEmitter`、`TsAdapterEmitter`；只读模型，不修改输入。`TsAdapterEmitter` 按入口/共享辅助、描述符、委托回调和类型/代理注册分文件。委托别名会生成 `DelegateDescriptor`、`DelegateOps_*` 适配和 TS `export type`；四个委托运行时类声明始终生成。
 - 委托运行时：`Source/Runtime/Reflection/Delegate.h` 提供 `FDelegateHandle`/`TDelegate`/`TMulticastDelegate`，`Delegate.cpp` 提供全局错误处理器；`Interop/Registry.h` 用 `DelegateCallback`/`DelegateDescriptor`/`NativeDelegate` 类型擦除，N-API 适配位于 `Source/Runtime/Interop/NAPI/Delegate.cpp`。
 - 调度与异步：`Interop/Registry.h` 定义 `ScriptDispatcher`/`AsyncFunction`，N-API 实现位于 `NAPI/ScriptDispatcher.cpp`（TSFN）和 `NAPI/Async.cpp`（`napi_async_work`）；`TSAsync` 生成 `Promise` 声明和 `AddAsyncFunction`/`Method.Async`，`TSThreadSafe` 写入委托与方法描述符。
 - `Pipeline/`：`GenerationPipeline` 并行扫描入口头（每个请求独立 `CXIndex`/翻译单元），按输入下标归并命令、类型、TS 模型、依赖和诊断，再校验和发射；归并顺序固定，因此输出不依赖调度。
@@ -180,9 +180,9 @@ ctest --preset debug -R '^AgentEngine\.TypeScript' --output-on-failure
 
 `AGENT_ENABLE_QUICKJS`（默认 OFF）启用可选的 QuickJS-NG 后端。`AGENT_QUICKJS_SOURCE_DIR` 可指向本地源码目录；未设置时 CMake `FetchContent` 从 `https://github.com/quickjs-ng/quickjs.git` 获取固定提交 `56499f410f593162fe2b64c782ca684fe0a3617d`。QuickJS 只构建 `qjs` 静态库并启用 `QJS_ENABLE_NAPI`，关闭安装、libc、示例和 CLI；第三方目标加 `-w`，仓库自身仍受 `AGENT_ENABLE_WARNINGS` 门槛约束。
 
-`AgentEngine::InteropQuickJS` 复用 `Interop/NAPI` 适配源码，包含 QuickJS 的 `node_api.h`。由于 QuickJS-NG 的 N-API 没有线程安全函数与异步工作接口，`Source/Runtime/Interop/QuickJS/Shim.h/.cpp` 补齐 `napi_threadsafe_function` 和 `napi_async_work`。每个 `napi_env` 通过 instance data 绑定独立的 `EnvEventLoop`，不再使用进程级全局队列/锁；`AttachEnvThreadPool` 可注入宿主 `Core::FThreadPool`，`PumpEnv` 驱动该 env 的 TSFN 调用与异步完成回调，`ShutdownEnv` 取消剩余事件、等待异步任务结束、以 `napi_cancelled` 完成未完成工作、调用 TSFN finalizer/清理钩子并释放事件循环。每次回调前后仍打开/关闭 N-API handle scope。
+`AgentEngine::InteropQuickJS` 复用 `Interop/NAPI` 适配源码，包含 QuickJS 的 `node_api.h`。`Interop/NAPI` 按 `Common.cpp` 通用 N-API 封装、`EnvTypeHub.cpp` 类型中心、`TypeHubRuntime.cpp` Runtime 类型快照与环境生命周期、`BorrowScope.cpp` finalizer/借用守卫与调用准备拆分。由于 QuickJS-NG 的 N-API 没有线程安全函数与异步工作接口，`Source/Runtime/Interop/QuickJS/Shim.h/.cpp` 补齐 `napi_threadsafe_function` 和 `napi_async_work`。每个 `napi_env` 通过 instance data 绑定独立的 `EnvEventLoop`，不再使用进程级全局队列/锁；`AttachEnvThreadPool` 可注入宿主 `Core::FThreadPool`，`PumpEnv` 驱动该 env 的 TSFN 调用与异步完成回调，`ShutdownEnv` 取消剩余事件、等待异步任务结束、以 `napi_cancelled` 完成未完成工作、调用 TSFN finalizer/清理钩子并释放事件循环。每次回调前后仍打开/关闭 N-API handle scope。
 
-内嵌宿主 API 位于 `Source/Runtime/Interop/QuickJS/Host.h`，以 `<AgentEngine/Interop/QuickJS/Host.h>` 暴露：
+内嵌宿主 API 位于 `Source/Runtime/Interop/QuickJS/Host.h`，以 `<AgentEngine/Interop/QuickJS/Host.h>` 暴露。QuickJS 宿主实现按 `Host.cpp` 生命周期/全局访问、`HostModules.cpp` 模块与沙箱加载、`HostTimers.cpp` 定时器、`HostConsole.cpp` console 拆分；`HostInternal.h` 保存私有实现声明，不加入公共转发头：
 
 ```cpp
 AgentEngine::Interop::QuickJS::HostOptions Options;
@@ -204,11 +204,11 @@ while (!Host.ReadGlobalBool("__agentAcceptanceDone"))
 QuickJS 后端可独立于 Node 构建和测试；Node 头文件缺失时仍会构建 `AgentTsFixture` 和 `AgentEngine.InteropQuickJS`。共享验收套件 `Source/Tests/Interop/shared-acceptance.mjs` 不依赖 Node 模块或定时器，由 Node runner 与 QuickJS C++ 宿主测试分别执行：
 
 ```sh
-cmake -S . -B build/quickjs-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-  -DAGENT_ENABLE_WARNINGS=ON -DAGENT_ENABLE_QUICKJS=ON \
+cmake --preset debug \
+  -DAGENT_ENABLE_QUICKJS=ON \
   -DAGENT_QUICKJS_SOURCE_DIR="$PWD/build/quickjs-src/quickjs"
-cmake --build build/quickjs-debug
-ctest --test-dir build/quickjs-debug -R '^AgentEngine\.InteropQuickJS$' --output-on-failure
+cmake --build --preset debug
+ctest --preset debug -R '^AgentEngine\.InteropQuickJS$' --output-on-failure
 ```
 
 同时提供 Node 头文件与 `node` 时，QuickJS 构建也会运行原有 Node TypeScript 测试和 `AgentEngine.InteropSharedNode`。`Scripts/ci.sh` 检测到 `AGENT_QUICKJS_SOURCE_DIR` 或 `AGENT_ENABLE_QUICKJS=ON` 时把对应选项传入 Debug/Release 配置。
@@ -229,7 +229,7 @@ ctest --test-dir build/quickjs-debug -R '^AgentEngine\.InteropQuickJS$' --output
 - 修改间接头文件会触发重新生成，并移除不再有效的声明。
 - 作为子目录嵌入时，`AGENT_ENABLE_SANITIZERS=ON` 和 `AGENT_ENABLE_WARNINGS=ON` 不会给宿主目标添加选项，宿主可以正常链接运行。
 - 生成器集成场景重复运行多入口头，六类产物逐字节一致；同一头文件中的 3 个独立坏标记一次运行报告全部 `AHTxxxx` 诊断；`--timing` 写 stderr 且不破坏 scan-only 的 stdout JSON；`--cache-dir` 生成并复用缓存条目，缺失的 `__has_include` 候选头出现后热缓存失效，温缓存命中后 CLI/枚举/属性/接口的 C++ 与 `.d.ts` 输出与首次扫描逐字节一致，Overlay 变化与旧 `.generated.h` 不导致恒失命中；无效 `AGENT_INTERFACE` 契约报告 `AHT3019`，歧义 `std::variant` 报告 `AHT3017`；每个反射目标生成确定性 metadata，跨模块引用使用模块命名空间别名导入且委托函数字面量保留模块限定类型。
-- `Programs/ReflectionCodeGen.Tests` 覆盖宏解析、注释提取、诊断码/排序、三个 validator、六类发射器、TS 模型解析和流水线归并，不依赖 libclang；D1 另覆盖委托选项、签名冲突、委托使用位置和发射。
+- `Programs/ReflectionCodeGen.Tests` 当前 75 项，覆盖宏解析、注释提取、诊断码/排序、三个 validator、六类发射器、TS 模型解析和流水线归并，不依赖 libclang；D1 另覆盖委托选项、签名冲突、委托使用位置和发射。
 - 原生 `AgentEngine.Delegate` 测试覆盖单播/多播、重入、异常隔离、复制/移动和句柄失效；Node `AgentEngine.TypeScriptDelegates`、`AgentEngine.TypeScriptAsync`、GC/Worker 与 NodeNext 声明检查覆盖委托/事件生命周期、Promise resolve/reject、跨线程广播、`TSThreadSafe` 回派和 Worker 退出竞态。共享验收同时覆盖 detached `Uint8Array`、空结构体拒绝容器、variant 异常/`DISPOSED_OBJECT` 传播与多参数 span 保活。
 - `AgentEngine.InteropSharedNode` 与 `AgentEngine.InteropQuickJS` 执行同一套共享验收套件，覆盖函数/结构体/容器/类句柄、`TSOverride`/`super`/纯虚、委托/事件、`TSAsync`、跨线程多播、`TSThreadSafe`、`Uint8Array`、`std::variant` 与 `AGENT_INTERFACE`。`AgentEngine.CrossModuleNode`、`AgentEngine.CrossModuleQuickJS`、`AgentEngine.CrossModuleDeclarations` 与 `AgentEngine.CrossModuleAutoImport` 进一步验证上游/下游模块的 metadata 引用、自动导入路径、统一 Registry 与独立挂载、跨模块身份/只读视图、原生派生类/接口与下游容器以及 NodeNext 声明编译。QuickJS 测试由 C++ 宿主驱动 `Pump`，不启动 Node 进程。
 

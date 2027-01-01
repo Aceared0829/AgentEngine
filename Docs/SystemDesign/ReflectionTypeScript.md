@@ -300,6 +300,8 @@ TS 创建的实例可以作为指针或引用参数传回 C++，与 C++ 实例�
 
 内核其他部分不依赖具体 JS 引擎头文件。
 
+运行时内部实现按职责拆分：`Interop/NAPI/Common.cpp` 负责通用 N-API 值/属性/字符串/错误与参数读取，`EnvTypeHub.cpp` 负责跨模块类型中心与查找，`TypeHubRuntime.cpp` 负责 Runtime 类型快照和环境生命周期，`BorrowScope.cpp` 负责 external/module finalizer、借用作用域与调用准备；`Interop/QuickJS/Host.cpp` 负责公开宿主生命周期与全局访问，`HostModules.cpp` 负责模块和沙箱加载，`HostTimers.cpp` 与 `HostConsole.cpp` 分别负责定时器和 console。`HostInternal.h` 是私有实现头，不加入公共转发头。
+
 CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一次扫描额外生成 `.d.ts`、C++ 适配源码和 ESM 入口；另提供 `agent_add_typescript_module` 把适配源码与宿主目标编成 `.node` 模块，并接收 Node 头文件目录。构建机需要 Node 头文件（`node_api.h`）和 `AgentEngine::InteropNAPI`，不依赖 node-gyp。宿主在自己的扩展初始化入口调用生成的注册入口，方式与 CLI 的显式汇总一致。Node 测试使用 Node 自带测试运行器（`node --test`）验证生成结果与调用行为；QuickJS 测试由 C++ 宿主测试导入挂载模块并驱动事件循环，不依赖 Node 进程。
 
 ## 异步与跨线程（D2）
