@@ -53,6 +53,8 @@ jobs:
           cmake --preset asan
           -DAGENT_NODE_INCLUDE_DIR="$AGENT_NODE_INCLUDE_DIR"
           -DAGENT_TSC_EXECUTABLE="$AGENT_TSC_EXECUTABLE"
+          -DAGENT_ENABLE_QUICKJS=ON
+          -DAGENT_QUICKJS_SOURCE_DIR="$AGENT_QUICKJS_SOURCE_DIR"
 
       - name: Build ASan preset
         shell: bash

@@ -1,5 +1,5 @@
 name: Prepare AgentEngine CI environment
-description: Install LLVM 23 and prepare Node headers and TypeScript
+description: Install LLVM 23 and prepare Node headers, TypeScript, and pinned QuickJS-NG sources
 
 inputs:
   node-version:
@@ -10,6 +10,10 @@ inputs:
     description: TypeScript version
     required: false
     default: '5.9.3'
+  quickjs-commit:
+    description: Pinned QuickJS-NG commit used by the embedded backend
+    required: false
+    default: '56499f410f593162fe2b64c782ca684fe0a3617d'
 
 runs:
   using: composite
@@ -29,11 +33,11 @@ runs:
       shell: bash
       run: echo "version=$(node -v)" >> "$GITHUB_OUTPUT"
 
-    - name: Cache Node headers and TypeScript
+    - name: Cache Node headers, TypeScript, and QuickJS-NG
       uses: actions/cache@v4
       with:
         path: ${{ runner.temp }}/agentengine-deps
-        key: agentengine-deps-${{ runner.os }}-${{ steps.node-version.outputs.version }}-typescript-${{ inputs.typescript-version }}
+        key: agentengine-deps-${{ runner.os }}-${{ steps.node-version.outputs.version }}-typescript-${{ inputs.typescript-version }}-quickjs-${{ inputs.quickjs-commit }}
 
     - name: Install build dependencies and LLVM 23
       shell: bash
@@ -63,7 +67,7 @@ runs:
         clang -print-resource-dir
         ldconfig -p | grep -E 'libclang(-23)?\.so'
 
-    - name: Prepare Node headers and TypeScript
+    - name: Prepare Node headers, TypeScript, and QuickJS-NG
       shell: bash
       run: |
         set -euo pipefail
@@ -82,8 +86,23 @@ runs:
           mkdir -p "$deps/typescript"
           npm install --prefix "$deps/typescript" --no-save --no-package-lock typescript@${{ inputs.typescript-version }}
         fi
+        quickjs_commit="${{ inputs.quickjs-commit }}"
+        quickjs_dir="$deps/quickjs-src/quickjs"
+        if [ ! -f "$quickjs_dir/CMakeLists.txt" ]; then
+          mkdir -p "$deps/quickjs-src"
+          quickjs_archive="$deps/quickjs-src/quickjs-${quickjs_commit}.tar.gz"
+          curl -fsSL "https://github.com/quickjs-ng/quickjs/archive/${quickjs_commit}.tar.gz" -o "$quickjs_archive"
+          tar -xzf "$quickjs_archive" -C "$deps/quickjs-src"
+          if [ "$quickjs_dir" != "$deps/quickjs-src/quickjs-${quickjs_commit}" ]; then
+            mv "$deps/quickjs-src/quickjs-${quickjs_commit}" "$quickjs_dir"
+          fi
+        fi
         test -f "$headers_dir/include/node/node_api.h"
         test -f "$tsc"
+        test -f "$quickjs_dir/CMakeLists.txt"
         echo "AGENT_NODE_INCLUDE_DIR=$headers_dir/include/node" >> "$GITHUB_ENV"
         echo "AGENT_TSC_EXECUTABLE=$tsc" >> "$GITHUB_ENV"
+        echo "AGENT_QUICKJS_SOURCE_DIR=$quickjs_dir" >> "$GITHUB_ENV"
+        echo "AGENT_ENABLE_QUICKJS=ON" >> "$GITHUB_ENV"
         node "$tsc" --version
+        printf 'QuickJS-NG source: %s\n' "$quickjs_dir"

@@ -17,6 +17,9 @@ for tool in cmake ninja dotnet clang; do
     require_command "$tool"
 done
 
+printf '\n==> Running C# generator tests\n'
+dotnet test Programs/ReflectionCodeGen.Tests/ReflectionCodeGen.Tests.csproj -c Release --nologo
+
 run_preset() {
     local preset="$1"
     local -a ts_config=()

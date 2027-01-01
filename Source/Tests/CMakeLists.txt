@@ -17,6 +17,13 @@ target_compile_definitions(AgentEngineTests PRIVATE EXPECTED_VERSION="${PROJECT_
 add_test(NAME AgentEngine.Version COMMAND AgentEngineTests)
 agent_set_test_sanitizer_env(AgentEngine.Version)
 
+foreach(core_test IN ITEMS Cancellation ThreadPool Log ByteBuffer Json)
+    add_executable(AgentCore${core_test}Tests Core/${core_test}Test.cpp)
+    target_link_libraries(AgentCore${core_test}Tests PRIVATE AgentEngine::AgentEngine)
+    add_test(NAME AgentEngine.Core.${core_test} COMMAND AgentCore${core_test}Tests)
+    agent_set_test_sanitizer_env(AgentEngine.Core.${core_test})
+endforeach()
+
 if(TARGET AgentHeaderTool)
     set(AGENT_NODE_INCLUDE_DIR "" CACHE PATH "Node.js include directory containing node_api.h")
     find_program(AGENT_NODE_EXECUTABLE NAMES node)

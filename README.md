@@ -12,7 +12,7 @@ cmake --build --preset debug
 ctest --preset debug --output-on-failure
 ```
 
-将三条命令中的 `debug` 换成 `release` 即可验证 Release 构建。仓库也提供 [本地 CI 脚本](Scripts/ci.sh)，按顺序完成 Debug、Release 的配置、构建和测试：
+将三条命令中的 `debug` 换成 `release` 即可验证 Release 构建。仓库也提供 [本地 CI 脚本](Scripts/ci.sh)，按顺序完成 C# 生成器单测、Debug 与 Release 的配置、构建和测试：
 
 ```sh
 Scripts/ci.sh
@@ -36,7 +36,7 @@ ctest --preset asan --output-on-failure
 dotnet test Programs/ReflectionCodeGen.Tests/ReflectionCodeGen.Tests.csproj -c Release --nologo
 ```
 
-Clang 23.1.7 的干净构建已验证。启用 Node 头文件时 Debug/Release 共 23 项 CTest 通过：原有 15 项加上 Node 委托/事件、异步/跨线程、共享验收和声明检查；同时启用 QuickJS 时增加 `AgentEngine.InteropQuickJS`，共 24 项。未启用 Node 头文件时运行 15 项；只启用 QuickJS 时运行 16 项（含 QuickJS 共享验收）。干净警告构建（`AGENT_ENABLE_WARNINGS=ON`）无 `warning:`，Stage 1 起作为常态门槛。
+Clang 23.1.7 的干净构建已验证。启用 Node 头文件与 QuickJS 时 Debug/Release 共 29 项 CTest 通过（含 5 项 Core 原语单测、Node 与 QuickJS 双后端共享验收）；仅启用 Node 时 28 项，仅启用 QuickJS 时 21 项，两者均未启用时 20 项。干净警告构建（`AGENT_ENABLE_WARNINGS=ON`）无 `warning:`，Stage 1 起作为常态门槛。CI 的 prepare action 固定并缓存 QuickJS-NG 源码提交，Debug / Release / ASan+UBSan 均显式启用 QuickJS 后端。
 
 ## 集成
 
@@ -50,6 +50,18 @@ target_link_libraries(MyApp PRIVATE AgentEngine::AgentEngine)
 将 `MyApp` 换成宿主目标名。包含 `<AgentEngine/Version.h>` 后，可以用 `AgentEngine::GetVersion()` 读取版本字符串，也可以用 `AgentEngine::GetVersionInfo()` 获取可比较的主版本、次版本和修订版本。
 
 版本查询代码位于 `Source/Runtime/Core/Version/`，测试位于 `Source/Tests/`。修改版本时只需更新根 `CMakeLists.txt` 中的 `project(AgentEngine VERSION ...)`。
+
+## Core 基础原语
+
+`Source/Runtime/Core/` 提供领域无关、纯 C++23 + STL 的基础设施，公开头统一为 `<AgentEngine/Core/...>`：
+
+- `Core/Async/Cancellation.h`：`FCancellationSource` / `FCancellationToken`，线程安全、值语义令牌，`Register()` 返回 `FDelegateHandle`，已取消立即触发且隔离回调异常。
+- `Core/Async/ThreadPool.h`：`FThreadPool`，可配置 worker 数，支持 `std::move_only_function<void()>` 提交与安全 `Drain()`/`Shutdown()`。
+- `Core/Logging/Log.h`：`ELogLevel`、`FLogRecord`、`FLogger`，线程安全多 Sink 分发、异常隔离和默认 stderr 输出。
+- `Core/Memory/ByteBuffer.h`：`FByteBuffer`（底层 `std::vector<std::byte>`）与 `FByteSpan`（`std::span<const std::byte>`）。
+- `Core/Serialization/Json.h`：零依赖 RFC 8259 `FJsonValue`，`std::variant` DOM，`Parse()` 返回 `std::expected<FJsonValue, std::string>`，对象键有序保证确定性序列化。
+
+详细契约见 [Core 基础原语](Docs/SystemDesign/Core.md)。
 
 ## 首次扫描与 CLI 示例
 
@@ -164,7 +176,7 @@ cmake --build build/quickjs-debug
 ctest --test-dir build/quickjs-debug -R '^AgentEngine\.InteropQuickJS$' --output-on-failure
 ```
 
-不设置 `AGENT_QUICKJS_SOURCE_DIR` 时，CMake 从 `https://github.com/quickjs-ng/quickjs.git` 的固定提交 `56499f410f593162fe2b64c782ca684fe0a3617d` 获取源码。QuickJS 只构建 `qjs` 静态库并启用 `QJS_ENABLE_NAPI`。`Scripts/ci.sh` 在设置 `AGENT_ENABLE_QUICKJS=ON` 或 `AGENT_QUICKJS_SOURCE_DIR` 时把选项传入 Debug/Release 配置。
+不设置 `AGENT_QUICKJS_SOURCE_DIR` 时，CMake 从 `https://github.com/quickjs-ng/quickjs.git` 的固定提交 `56499f410f593162fe2b64c782ca684fe0a3617d` 获取源码。QuickJS 只构建 `qjs` 静态库并启用 `QJS_ENABLE_NAPI`。`Scripts/ci.sh` 在设置 `AGENT_ENABLE_QUICKJS=ON` 或 `AGENT_QUICKJS_SOURCE_DIR` 时把选项传入 Debug/Release 配置；GitHub Actions 的 prepare action 按同一固定提交下载并缓存源码，Debug / Release / ASan+UBSan 作业均启用 QuickJS。
 
 内嵌宿主 API 位于 `<AgentEngine/Interop/QuickJS/Host.h>`：
 

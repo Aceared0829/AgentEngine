@@ -1,4 +1,13 @@
 add_library(AgentEngine STATIC
+    Core/Async/Cancellation.cpp
+    Core/Async/Cancellation.h
+    Core/Async/ThreadPool.cpp
+    Core/Async/ThreadPool.h
+    Core/Logging/Log.cpp
+    Core/Logging/Log.h
+    Core/Memory/ByteBuffer.h
+    Core/Serialization/Json.cpp
+    Core/Serialization/Json.h
     Core/Version/Version.cpp
     Core/Version/Version.h
     Reflection/Annotations.h
@@ -108,14 +117,20 @@ endif()
 # 用转发头保留 AgentEngine/... 包含路径，让 IDE 和编译器读取同一份源码声明。
 set(include_root "${CMAKE_CURRENT_BINARY_DIR}/include")
 set(agent_forward_headers
-    Core/Version/Version.h Reflection/Annotations.h Reflection/Delegate.h Reflection/Value.h
-    Reflection/Containers.h Reflection/Bindings.h Reflection/DynamicObject.h Reflection/Types.h
-    CLI/Registry.h Interop/Registry.h Interop/NAPI.h)
+    Core/Async/Cancellation.h Core/Async/ThreadPool.h Core/Logging/Log.h Core/Memory/ByteBuffer.h
+    Core/Serialization/Json.h Core/Version/Version.h Reflection/Annotations.h Reflection/Delegate.h
+    Reflection/Value.h Reflection/Containers.h Reflection/Bindings.h Reflection/DynamicObject.h
+    Reflection/Types.h CLI/Registry.h Interop/Registry.h Interop/NAPI.h)
 if(AGENT_ENABLE_QUICKJS)
     list(APPEND agent_forward_headers Interop/QuickJS/Host.h)
 endif()
 foreach(header IN LISTS agent_forward_headers)
-    string(REPLACE "Core/Version/" "" relative "${header}")
+    # Version 保持历史 <AgentEngine/Version.h> 路径；其余 Core 原语统一暴露 <AgentEngine/Core/...>。
+    if(header MATCHES "^Core/Version/")
+        string(REPLACE "Core/Version/" "" relative "${header}")
+    else()
+        set(relative "${header}")
+    endif()
     file(CONFIGURE OUTPUT "${include_root}/AgentEngine/${relative}"
         CONTENT "#pragma once\n#include \"@CMAKE_CURRENT_SOURCE_DIR@/@header@\"\n" @ONLY)
 endforeach()

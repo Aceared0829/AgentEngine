@@ -18,7 +18,12 @@ AgentEngine/
 │   └── ReflectionCodeGen.Tests/ # 生成器纯 C# 单元测试
 └── Source/
     ├── Runtime/
-    │   ├── Core/Version/
+    │   ├── Core/
+    │   │   ├── Async/          # 取消令牌与线程池
+    │   │   ├── Logging/        # 多 Sink 日志
+    │   │   ├── Memory/         # 强类型二进制缓冲区
+    │   │   ├── Serialization/  # 零依赖 JSON DOM
+    │   │   └── Version/        # 版本查询
     │   ├── Reflection/
     │   ├── CLI/
     │   └── Interop/
@@ -30,6 +35,8 @@ AgentEngine/
 `Runtime/` 面向宿主应用。`Core` 收纳运行时模块确实需要共享的基础设施，继续使用 C++23 标准库。`Reflection` 提供元数据与调用能力，`CLI` 和 `Interop` 分别在其上接入命令行和其他语言，两者可以按宿主需要独立使用。
 
 `Core/Version/` 集中管理 AgentEngine 内核的版本查询。根 `CMakeLists.txt` 中的项目版本是唯一来源，采用 `major.minor.patch` 三段数字格式。`GetVersion()` 返回版本文本，`GetVersionInfo()` 返回可按主版本、次版本、修订版本顺序比较的数值结构。
+
+`Core/Async/` 提供线程安全且值语义的取消令牌 `FCancellationToken`/`FCancellationSource` 与支持 move-only 任务、安全排空/join 的 `FThreadPool`；`Core/Logging/` 提供线程安全多 Sink 日志器；`Core/Memory/` 提供强类型 `FByteBuffer`/`FByteSpan`；`Core/Serialization/` 提供零依赖 RFC 8259 `FJsonValue`。这些原语只依赖 C++23 与 STL，不接触具体 JS 引擎或 UI 库，详细契约见 [Core 基础原语](SystemDesign/Core.md)。
 
 `Programs/ReflectionCodeGen` 和 `Programs/AgentHeaderTool` 属于构建环节。生成器按 `Diagnostics`（统一诊断和 `AHT1xxx`/`AHT2xxx`/`AHT3xxx` 稳定码）、`Frontend`（注释/宏解析与 libclang 扫描）、`Model`（只读 IR，预留 Delegate/Async 节点）、`Validation`（不依赖 libclang 的纯内存校验）和 `Emission`（各类产物发射）分层；`GenerationPipeline` 按入口头并行扫描并按输入序归并，保证输出确定。`AgentHeaderTool` 支持 `--timing` 输出阶段耗时。生成工具读取宿主声明，产物随宿主编译并接入运行时。发布的宿主程序只需携带运行时及所需的生成产物。`Runtime/` 无需依赖源码扫描工具或独立程序。`Source/Programs/AgentCLI` 预留给可选的独立命令入口，宿主也可以把 CLI 接到自己的程序里。
 
@@ -90,4 +97,4 @@ TypeScript 与 CLI 共享反射元数据，并各自转换输入和输出。以 
 - 浏览器/WASM、Node 特有 API（Buffer、Worker 等）和其他 JavaScript 宿主的完整兼容面。
 - 接口专用宏（`AGENT_INTERFACE`）。
 
-Stage 1（选项 E）已实现生成器流水线、统一诊断、C# 单测、并发扫描/`--timing`、警告门槛和 N-API 热路径优化；D1 委托/事件已实现 C++ `TDelegate`/`TMulticastDelegate`、`AGENT_DELEGATE`、TS `Delegate`/`MulticastDelegate`/`EventDelegate` 与 N-API 生命周期。D2 已实现 `ScriptDispatcher`、`TSAsync` Promise、跨线程多播委托与 `TSThreadSafe` 同步回派；D3 已拆分后端无关 `Interop` 核心/Node N-API/QuickJS 三目标，提供 QuickJS-NG 内嵌宿主、异步/TSFN shim 和双后端共享验收。
+Stage 1（选项 E）已实现生成器流水线、统一诊断、C# 单测、并发扫描/`--timing`、警告门槛和 N-API 热路径优化；D1 委托/事件已实现 C++ `TDelegate`/`TMulticastDelegate`、`AGENT_DELEGATE`、TS `Delegate`/`MulticastDelegate`/`EventDelegate` 与 N-API 生命周期。D2 已实现 `ScriptDispatcher`、`TSAsync` Promise、跨线程多播委托与 `TSThreadSafe` 同步回派；D3 已拆分后端无关 `Interop` 核心/Node N-API/QuickJS 三目标，提供 QuickJS-NG 内嵌宿主、异步/TSFN shim 和双后端共享验收。Stage 5 补齐仓库卫生、CI 的固定 QuickJS 源码缓存与 Debug/Release/ASan 双后端覆盖，并加入上述 Core 基础原语及原生单测。
