@@ -120,3 +120,54 @@ const threadResult: number = source.readTransformThreadResult();
 TsFixture.startTaskThread(myTask, 5);
 const taskThreadResult: number = TsFixture.readTaskThreadResult();
 void [asyncValue, asyncMethod, asyncFailure, staticAsync, waitTransform, waitTask, waitAsync, threadResult, taskThreadResult];
+
+const byteEcho: Uint8Array = TsFixture.EchoBytes(new Uint8Array([1, 2, 3]));
+const byteVector: Uint8Array = TsFixture.EchoByteVector(new Uint8Array([4, 5]));
+const byteSum: number = TsFixture.SumBytes(byteEcho);
+const byteAsync: Promise<number> = TsFixture.SumBytesAsync(byteEcho, 1);
+const numericBytes: number[] = TsFixture.EchoNumericBytes([1, 2, 3]);
+const variantValue: number | string = TsFixture.EchoVariant("x");
+const maybeVariant: undefined | number | string = TsFixture.EchoMaybeVariant(undefined);
+const optionalVariant: number | string | undefined = TsFixture.EchoOptionalVariant(undefined);
+const variantList: (number | string)[] = TsFixture.EchoVariantList([1, "x"]);
+const variantBag: TsFixture.VariantBag = { Value: "v", Maybe: undefined, List: [1, "x"] };
+const echoedVariantBag: TsFixture.VariantBag = TsFixture.EchoVariantBag(variantBag);
+const variantHolder = new TsFixture.VariantHolder();
+variantHolder.Value = "x";
+const holderValue: number | string = variantHolder.Value;
+const holderMaybe: number | string | undefined = variantHolder.Maybe;
+variantHolder.dispose();
+class MyWorker extends TsFixture.Worker {
+    constructor() {
+        super();
+    }
+    override Run(input: number): number {
+        return input + 10;
+    }
+    override Label(): string {
+        return "js-worker";
+    }
+}
+const myWorker = new MyWorker();
+const workerResult: number = TsFixture.CallWorker(myWorker, 1);
+myWorker.dispose();
+class MySpanTask extends TsFixture.Task {
+    constructor() {
+        super(1);
+    }
+    override spanValue(input: Uint8Array): number {
+        return input.length;
+    }
+}
+const mySpanTask = new MySpanTask();
+const spanResult: number = TsFixture.CallSpan(mySpanTask, new Uint8Array([1, 2]));
+mySpanTask.dispose();
+const globalVariant: number | string = TsFixture.GetGlobalVariant();
+TsFixture.SetGlobalVariant("x");
+// @ts-expect-error AGENT_INTERFACE cannot be constructed directly
+new TsFixture.Worker();
+// @ts-expect-error variant rejects boolean inputs
+TsFixture.EchoVariant(true);
+void [byteEcho, byteVector, byteSum, byteAsync, numericBytes, variantValue, maybeVariant,
+    optionalVariant, variantList, echoedVariantBag, holderValue, holderMaybe, workerResult,
+    globalVariant, spanResult];

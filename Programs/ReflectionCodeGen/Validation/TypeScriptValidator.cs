@@ -188,6 +188,7 @@ namespace AgentEngine.ReflectionCodeGen
                 }
             }
 
+            var ValidatedVariants = new HashSet<string>(StringComparer.Ordinal);
             void CheckType(FSType Type, string Origin)
             {
                 if (Type.Kind is FTSTypeKind.Class or FTSTypeKind.Struct or FTSTypeKind.Enum)
@@ -206,11 +207,16 @@ namespace AgentEngine.ReflectionCodeGen
                         SourceLocation.FromOrigin(Origin),
                         $"referenced delegate type '{Type.NativeName}' is not registered for TypeScript");
                 }
+                if (Type.Kind == FTSTypeKind.Variant && ValidatedVariants.Add(Type.ValueType))
+                    ValidateVariant(Type, Origin, Diagnostics);
                 foreach (var Child in new[] { Type.Element, Type.Key, Type.Value })
                 {
                     if (Child != null)
                         CheckType(Child, Origin);
                 }
+                if (Type.Alternatives != null)
+                    foreach (var Alternative in Type.Alternatives)
+                        CheckType(Alternative, Origin);
             }
 
             foreach (var Type in Module.Types)
@@ -272,6 +278,10 @@ namespace AgentEngine.ReflectionCodeGen
                 if (Child != null && ContainsClassHandle(Child, Module, Seen))
                     return true;
             }
+            if (Type.Alternatives != null)
+                foreach (var Alternative in Type.Alternatives)
+                    if (ContainsClassHandle(Alternative, Module, Seen))
+                        return true;
             return false;
         }
 
@@ -281,7 +291,112 @@ namespace AgentEngine.ReflectionCodeGen
                 return true;
             return (Type.Element != null && ContainsDelegate(Type.Element)) ||
                    (Type.Key != null && ContainsDelegate(Type.Key)) ||
-                   (Type.Value != null && ContainsDelegate(Type.Value));
+                   (Type.Value != null && ContainsDelegate(Type.Value)) ||
+                   (Type.Alternatives != null && Type.Alternatives.Any(ContainsDelegate));
+        }
+
+        private static void CollectRuntimeCategories(FSType Type, HashSet<string> Categories)
+        {
+            switch (Type.Kind)
+            {
+                case FTSTypeKind.Monostate:
+                    Categories.Add("undefined");
+                    break;
+                case FTSTypeKind.Optional:
+                    Categories.Add("undefined");
+                    if (Type.Element != null)
+                        CollectRuntimeCategories(Type.Element, Categories);
+                    break;
+                case FTSTypeKind.Variant:
+                    if (Type.Alternatives != null)
+                        foreach (var Alternative in Type.Alternatives)
+                            CollectRuntimeCategories(Alternative, Categories);
+                    break;
+                case FTSTypeKind.Boolean:
+                    Categories.Add("boolean");
+                    break;
+                case FTSTypeKind.Integer:
+                    Categories.Add(Type.BitSize == 64 ? "bigint" : "number");
+                    break;
+                case FTSTypeKind.Number:
+                    Categories.Add("number");
+                    break;
+                case FTSTypeKind.String:
+                case FTSTypeKind.Enum:
+                    Categories.Add("string");
+                    break;
+                case FTSTypeKind.ByteBuffer:
+                    Categories.Add("uint8array");
+                    break;
+                case FTSTypeKind.Sequence:
+                case FTSTypeKind.FixedArray:
+                    Categories.Add("array");
+                    break;
+                case FTSTypeKind.Map:
+                    Categories.Add("map");
+                    break;
+                case FTSTypeKind.Set:
+                    Categories.Add("set");
+                    break;
+                case FTSTypeKind.Struct:
+                case FTSTypeKind.Class:
+                    Categories.Add("object");
+                    if (Type.IsPointer)
+                        Categories.Add("null");
+                    break;
+                case FTSTypeKind.Delegate:
+                    Categories.Add("function");
+                    break;
+                case FTSTypeKind.Void:
+                    Categories.Add("void");
+                    break;
+            }
+        }
+
+        private static void ValidateVariant(FSType Type, string Origin, DiagnosticBag Diagnostics)
+        {
+            if (Type.Alternatives == null || Type.Alternatives.Length == 0)
+            {
+                Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptVariant,
+                    SourceLocation.FromOrigin(Origin),
+                    "std::variant requires at least one alternative");
+                return;
+            }
+            var Seen = new Dictionary<string, FSType>(StringComparer.Ordinal);
+            foreach (var Alternative in Type.Alternatives)
+            {
+                if (Alternative.Kind == FTSTypeKind.Void || Alternative.ByteView ||
+                    Alternative.Expected || Alternative.UniquePtr)
+                {
+                    Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptVariant,
+                        SourceLocation.FromOrigin(Origin),
+                        $"std::variant alternative '{Alternative.NativeType}' is not supported");
+                    continue;
+                }
+                if (Alternative.Kind == FTSTypeKind.Delegate || ContainsDelegate(Alternative))
+                {
+                    Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptVariant,
+                        SourceLocation.FromOrigin(Origin),
+                        $"delegate variant alternative '{Alternative.NativeType}' is not supported");
+                    continue;
+                }
+                var Categories = new HashSet<string>(StringComparer.Ordinal);
+                CollectRuntimeCategories(Alternative, Categories);
+                foreach (string Category in Categories.OrderBy(Value => Value, StringComparer.Ordinal))
+                {
+                    if (Seen.TryGetValue(Category, out var Previous))
+                    {
+                        Diagnostics.Error(DiagnosticCodes.AmbiguousTypeScriptVariant,
+                            SourceLocation.FromOrigin(Origin),
+                            $"variant alternatives '{Previous.NativeType}' and '{Alternative.NativeType}' " +
+                            $"cannot be distinguished on JS runtime category '{Category}'");
+                    }
+                    else
+                    {
+                        Seen.Add(Category, Alternative);
+                    }
+                }
+            }
         }
 
         private static void ValidateDeclarations(FSTypeScriptModule Module,
@@ -289,6 +404,51 @@ namespace AgentEngine.ReflectionCodeGen
         {
             foreach (var Type in Module.Types)
             {
+                if (Type.IsInterface)
+                {
+                    if (!Type.Subclassable)
+                    {
+                        Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptInterface,
+                            SourceLocation.FromOrigin(Type.Origin),
+                            $"AGENT_INTERFACE '{Type.NativeName}' must be subclassable");
+                    }
+                    if (Type.IsFinal)
+                    {
+                        Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptInterface,
+                            SourceLocation.FromOrigin(Type.Origin),
+                            $"AGENT_INTERFACE '{Type.NativeName}' cannot be final");
+                    }
+                    if (Type.HasDeletedDestructor || Type.HasPrivateDestructor || !Type.HasVirtualDestructor)
+                    {
+                        Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptInterface,
+                            SourceLocation.FromOrigin(Type.Origin),
+                            $"AGENT_INTERFACE '{Type.NativeName}' requires an accessible virtual destructor");
+                    }
+                    if (Type.Properties.Any(Property => !Property.Static))
+                    {
+                        Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptInterface,
+                            SourceLocation.FromOrigin(Type.Origin),
+                            $"AGENT_INTERFACE '{Type.NativeName}' cannot expose non-static data members");
+                    }
+                    foreach (var Constructor in Type.Constructors)
+                    {
+                        if (!Constructor.Protected)
+                        {
+                            Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptInterface,
+                                SourceLocation.FromOrigin(Constructor.Origin),
+                                $"AGENT_INTERFACE '{Type.NativeName}' cannot expose a public constructor");
+                        }
+                    }
+                    foreach (var Method in Type.Methods)
+                    {
+                        if (!Method.Static && !Method.PureVirtual)
+                        {
+                            Diagnostics.Error(DiagnosticCodes.InvalidTypeScriptInterface,
+                                SourceLocation.FromOrigin(Method.Origin),
+                                $"AGENT_INTERFACE '{Type.NativeName}' method '{Method.NativeName}' must be pure virtual");
+                        }
+                    }
+                }
                 if (Type.Kind == "Struct" && !Type.IsAggregate)
                 {
                     Diagnostics.Error(DiagnosticCodes.UnsupportedTypeScriptType,

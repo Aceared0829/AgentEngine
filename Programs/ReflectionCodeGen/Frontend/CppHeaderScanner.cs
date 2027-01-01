@@ -440,7 +440,7 @@ namespace AgentEngine.ReflectionCodeGen
                 }
                 if (Cursor.Kind == CXCursor_MacroExpansion && GetSpelling(Cursor.Spelling) is
                     "AGENT_CONSTRUCTOR" or "AGENT_FUNCTION" or "AGENT_CLASS" or "AGENT_STRUCT" or "AGENT_ENUM" or
-                    "AGENT_PROPERTY" or "AGENT_DELEGATE" or "AGENT_GENERATED_BODY")
+                    "AGENT_INTERFACE" or "AGENT_PROPERTY" or "AGENT_DELEGATE" or "AGENT_GENERATED_BODY")
                 {
                     Markers.Add(Cursor);
                 }
@@ -484,7 +484,7 @@ namespace AgentEngine.ReflectionCodeGen
                     continue;
                 }
                 ParsedOptions[Start] = Options;
-                if (Annotation is "AGENT_ENUM" or "AGENT_CLASS" or "AGENT_STRUCT")
+                if (Annotation is "AGENT_ENUM" or "AGENT_CLASS" or "AGENT_STRUCT" or "AGENT_INTERFACE")
                 {
                     if (!Declarations.TryGetValue(GetDeclarationOffset(Marker, Source, Expansions, Declarations.Keys), out var NativeType))
                     {
@@ -495,6 +495,7 @@ namespace AgentEngine.ReflectionCodeGen
                         "AGENT_CLASS" => NativeType.Kind == CXCursor_ClassDecl,
                         "AGENT_STRUCT" => NativeType.Kind == CXCursor_StructDecl,
                         "AGENT_ENUM" => NativeType.Kind == CXCursor_EnumDecl,
+                        "AGENT_INTERFACE" => NativeType.Kind is CXCursor_ClassDecl or CXCursor_StructDecl,
                         _ => false
                     };
                     if (!bKindMatches)

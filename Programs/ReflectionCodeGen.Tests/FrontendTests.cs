@@ -187,6 +187,30 @@ namespace ReflectionCodeGen.Tests
         }
 
         [TestMethod]
+        public void ParsesInterfaceOptions()
+        {
+            var Diagnostics = new DiagnosticBag();
+            var Options = MacroAttributeParser.Parse("AGENT_INTERFACE", "TSExport, TSName=\"Contract\"",
+                Diagnostics, new SourceLocation("Test.h", 1, 1));
+
+            Assert.IsNotNull(Options);
+            Assert.IsTrue(Options.TSExport);
+            Assert.AreEqual("Contract", Options.TSName);
+            Assert.IsFalse(Diagnostics.HasErrors);
+        }
+
+        [TestMethod]
+        public void RejectsSubclassableOnInterface()
+        {
+            var Diagnostics = new DiagnosticBag();
+            var Options = MacroAttributeParser.Parse("AGENT_INTERFACE", "TSExport, TSSubclassable",
+                Diagnostics, new SourceLocation("Test.h", 1, 1));
+
+            Assert.IsNull(Options);
+            Assert.AreEqual(DiagnosticCodes.InvalidTypeScriptOption, Diagnostics.Items[0].Code);
+        }
+
+        [TestMethod]
         public void ReportsMalformedOptionsCode()
         {
             var Diagnostics = new DiagnosticBag();

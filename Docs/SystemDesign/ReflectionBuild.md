@@ -63,7 +63,7 @@ public:
 - 调度与异步：`Interop/Registry.h` 定义 `ScriptDispatcher`/`AsyncFunction`，N-API 实现位于 `NAPI/ScriptDispatcher.cpp`（TSFN）和 `NAPI/Async.cpp`（`napi_async_work`）；`TSAsync` 生成 `Promise` 声明和 `AddAsyncFunction`/`Method.Async`，`TSThreadSafe` 写入委托与方法描述符。
 - `Pipeline/`：`GenerationPipeline` 并行扫描入口头（每个请求独立 `CXIndex`/翻译单元），按输入下标归并命令、类型、TS 模型、依赖和诊断，再校验和发射；归并顺序固定，因此输出不依赖调度。
 
-`AgentHeaderTool` 的 `--timing` 把扫描、归并、校验、发射、发布和总耗时写到 stderr，并可按输入顺序输出每个入口头的扫描耗时；不写 stdout，也不改变生成产物。`Programs/ReflectionCodeGen.Tests` 使用 MSTest 覆盖宏解析、注释提取、诊断码、多错误收集、语义校验、发射和流水线归并，不加载 libclang。`Scripts/ci.sh` 与 `debug`/`release`/`asan` 预设默认开启 `AGENT_ENABLE_WARNINGS=ON`。
+`AgentHeaderTool` 的 `--timing` 把扫描、归并、校验、发射、发布和总耗时写到 stderr，并可按输入顺序输出每个入口头的扫描耗时；不写 stdout，也不改变生成产物。`--cache-dir <Path>` 启用单头增量扫描缓存：缓存条目按入口头、编译器参数、工具指纹、入口头内容哈希与上次扫描得到的传递依赖内容哈希校验，命中时直接复用 `HeaderScanResult`，任一输入变化则重新扫描并覆盖；缓存只影响扫描耗时，不改变生成产物的逐字节确定性。`Programs/ReflectionCodeGen.Tests` 使用 MSTest 覆盖宏解析、注释提取、诊断码、多错误收集、语义校验、发射、流水线归并和缓存失效，不加载 libclang。`Scripts/ci.sh` 与 `debug`/`release`/`asan` 预设默认开启 `AGENT_ENABLE_WARNINGS=ON`。
 
 ## 构建扫描与生成
 
@@ -224,10 +224,10 @@ ctest --test-dir build/quickjs-debug -R '^AgentEngine\.InteropQuickJS$' --output
 - Debug 和 Release 使用独立产物，条件编译导出互不串扰。
 - 修改间接头文件会触发重新生成，并移除不再有效的声明。
 - 作为子目录嵌入时，`AGENT_ENABLE_SANITIZERS=ON` 和 `AGENT_ENABLE_WARNINGS=ON` 不会给宿主目标添加选项，宿主可以正常链接运行。
-- 生成器集成场景重复运行多入口头，六类产物逐字节一致；同一头文件中的 3 个独立坏标记一次运行报告全部 `AHTxxxx` 诊断；`--timing` 写 stderr 且不破坏 scan-only 的 stdout JSON。
+- 生成器集成场景重复运行多入口头，六类产物逐字节一致；同一头文件中的 3 个独立坏标记一次运行报告全部 `AHTxxxx` 诊断；`--timing` 写 stderr 且不破坏 scan-only 的 stdout JSON；`--cache-dir` 生成并复用缓存条目；无效 `AGENT_INTERFACE` 契约报告 `AHT3019`，歧义 `std::variant` 报告 `AHT3017`。
 - `Programs/ReflectionCodeGen.Tests` 覆盖宏解析、注释提取、诊断码/排序、三个 validator、六类发射器、TS 模型解析和流水线归并，不依赖 libclang；D1 另覆盖委托选项、签名冲突、委托使用位置和发射。
 - 原生 `AgentEngine.Delegate` 测试覆盖单播/多播、重入、异常隔离、复制/移动和句柄失效；Node `AgentEngine.TypeScriptDelegates`、`AgentEngine.TypeScriptAsync`、GC/Worker 与 NodeNext 声明检查覆盖委托/事件生命周期、Promise resolve/reject、跨线程广播、`TSThreadSafe` 回派和 Worker 退出竞态。
-- `AgentEngine.InteropSharedNode` 与 `AgentEngine.InteropQuickJS` 执行同一套共享验收套件，覆盖函数/结构体/容器/类句柄、`TSOverride`/`super`/纯虚、委托/事件、`TSAsync`、跨线程多播和 `TSThreadSafe`。QuickJS 测试由 C++ 宿主驱动 `Pump`，不启动 Node 进程。
+- `AgentEngine.InteropSharedNode` 与 `AgentEngine.InteropQuickJS` 执行同一套共享验收套件，覆盖函数/结构体/容器/类句柄、`TSOverride`/`super`/纯虚、委托/事件、`TSAsync`、跨线程多播、`TSThreadSafe`、`Uint8Array`、`std::variant` 与 `AGENT_INTERFACE`。QuickJS 测试由 C++ 宿主驱动 `Pump`，不启动 Node 进程。
 
 可单独运行新增场景：
 

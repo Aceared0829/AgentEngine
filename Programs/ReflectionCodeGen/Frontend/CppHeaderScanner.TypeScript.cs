@@ -163,6 +163,62 @@ namespace AgentEngine.ReflectionCodeGen
                     $"delegate type '{NativeType}' must be declared with AGENT_DELEGATE");
             }
 
+            if (ValueType == "std::monostate")
+            {
+                if (bPointer)
+                    return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                        $"pointer to non-class type '{NativeType}' is not supported in TypeScript");
+                return new FSType(FTSTypeKind.Monostate, NativeType, ValueType, "undefined",
+                    bReference, false, bReadOnly, 0);
+            }
+            if (ValueType == "AgentEngine::FByteBuffer" || ValueType == "std::vector<std::byte>")
+            {
+                if (bPointer)
+                    return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                        $"pointer to byte buffer type '{NativeType}' is not supported in TypeScript");
+                if (bParameter && bReference && !bReadOnly)
+                    return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                        $"writable byte buffer reference '{NativeType}' is not supported; pass by value or const reference");
+                return new FSType(FTSTypeKind.ByteBuffer, NativeType, ValueType, "Uint8Array",
+                    bReference, false, bReadOnly, 0);
+            }
+            if (ValueType.StartsWith("std::span<const std::byte", StringComparison.Ordinal))
+            {
+                if (!bParameter)
+                    return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                        $"std::span<const std::byte> is only supported as an input parameter");
+                if (bReference || bPointer)
+                    return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                        $"std::span<const std::byte> must be passed by value");
+                return new FSType(FTSTypeKind.ByteBuffer, NativeType, ValueType, "Uint8Array",
+                    false, false, bReadOnly, 0, ByteView: true);
+            }
+            if (ValueType.StartsWith("std::variant<", StringComparison.Ordinal))
+            {
+                if (bPointer)
+                    return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                        $"pointer to variant type '{NativeType}' is not supported in TypeScript");
+                if (bParameter && bReference && !bReadOnly)
+                    return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                        $"writable variant reference '{NativeType}' is not supported; pass by value or const reference");
+                int Count = clang.Type_getNumTemplateArguments(ValueCursor);
+                if (Count <= 0)
+                    return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                        $"std::variant '{NativeType}' has no template arguments");
+                var Alternatives = new List<FSType>();
+                for (int Index = 0; Index < Count; ++Index)
+                {
+                    var Alternative = ClassifyTSType(clang.Type_getTemplateArgumentAsType(ValueCursor, (uint)Index),
+                        false, Origin, Types, Delegates, Diagnostics);
+                    if (Alternative == null)
+                        return null;
+                    Alternatives.Add(Alternative);
+                }
+                string Union = string.Join(" | ", Alternatives.Select(Alternative => Alternative.TSType));
+                return new FSType(FTSTypeKind.Variant, NativeType, ValueType, Union,
+                    bReference, false, bReadOnly, 0, Alternatives: [.. Alternatives]);
+            }
+
             if (ValueType.StartsWith("std::unique_ptr<", StringComparison.Ordinal))
             {
                 if (!bAllowUniquePtr)
@@ -371,6 +427,18 @@ namespace AgentEngine.ReflectionCodeGen
             return bDeleted;
         }
 
+        private static unsafe bool HasVirtualDestructor(CXCursor Type)
+        {
+            bool bVirtual = false;
+            Type.VisitChildren((Child, _, _) =>
+            {
+                if (Child.Kind == CXCursor_Destructor && clang.CXXMethod_isVirtual(Child) != 0)
+                    bVirtual = true;
+                return CXChildVisit_Continue;
+            }, default);
+            return bVirtual;
+        }
+
         private static unsafe bool HasPrivateDestructor(CXCursor Type)
         {
             bool bPrivate = false;
@@ -572,6 +640,9 @@ namespace AgentEngine.ReflectionCodeGen
                     Delegates, Diagnostics);
                 if (ParameterType == null)
                     return null;
+                if (ParameterType.ByteView)
+                    return ErrorTypeScript<FDelegateModel>(Diagnostics, Origin,
+                        $"std::span<const std::byte> is not supported in delegate parameters for '{AliasName}'");
                 if (ParameterType.Kind == FTSTypeKind.Delegate)
                     return ErrorTypeScript<FDelegateModel>(Diagnostics, Origin,
                         $"nested delegate parameter is not supported for '{AliasName}'");
@@ -611,7 +682,7 @@ namespace AgentEngine.ReflectionCodeGen
                     continue;
                 if (Options.TSSubclassable && Annotation != "AGENT_CLASS")
                     return ErrorTypeScript<FSTypeScriptModule>(Diagnostics, HeaderPath(Marker), $"TSSubclassable is only valid on AGENT_CLASS");
-                if (!Options.TSExport || Annotation is not ("AGENT_ENUM" or "AGENT_CLASS" or "AGENT_STRUCT"))
+                if (!Options.TSExport || Annotation is not ("AGENT_ENUM" or "AGENT_CLASS" or "AGENT_STRUCT" or "AGENT_INTERFACE"))
                     continue;
                 uint Offset = GetDeclarationOffset(Marker, Source, Expansions, Declarations.Keys);
                 if (!Declarations.TryGetValue(Offset, out var NativeType))
@@ -627,7 +698,8 @@ namespace AgentEngine.ReflectionCodeGen
                 string Description = DocCommentParser.Parse(Encoding.UTF8.GetString(Source, 0, (int)GetOffset(Marker.Location)));
                 var PureVirtuals = new List<(string Key, string Name)>();
                 CollectPureVirtuals(NativeType, new HashSet<string>(StringComparer.Ordinal), PureVirtuals);
-                Types.Add(new(NativeName, Name, Path, Reflected.Kind, Options.TSSubclassable, Description,
+                Types.Add(new(NativeName, Name, Path, Reflected.Kind,
+                    Options.TSSubclassable || Annotation == "AGENT_INTERFACE", Description,
                     HeaderPath(Marker), [], [], [], [], [.. Reflected.Values])
                 {
                     IsAggregate = IsAggregateType(NativeType),
@@ -635,7 +707,9 @@ namespace AgentEngine.ReflectionCodeGen
                     HasPrivateDestructor = HasPrivateDestructor(NativeType),
                     IsFinal = HasFinalAttribute(NativeType),
                     IsAbstract = clang.CXXRecord_isAbstract(NativeType) != 0,
-                    PureVirtuals = [.. PureVirtuals]
+                    PureVirtuals = [.. PureVirtuals],
+                    IsInterface = Annotation == "AGENT_INTERFACE",
+                    HasVirtualDestructor = HasVirtualDestructor(NativeType)
                 });
                 TypeCursors[NativeName] = NativeType;
                 Builders[NativeName] = new FSTSTypeBuilder(Types[^1]);
@@ -698,7 +772,7 @@ namespace AgentEngine.ReflectionCodeGen
                     uint MarkerStart = GetOffset(Marker.Extent.Start);
                     if (!ParsedOptions.TryGetValue(MarkerStart, out var Options) || !Options.TSExport)
                         continue;
-                    if (Annotation is "AGENT_ENUM" or "AGENT_CLASS" or "AGENT_STRUCT" or "AGENT_GENERATED_BODY")
+                    if (Annotation is "AGENT_ENUM" or "AGENT_CLASS" or "AGENT_STRUCT" or "AGENT_INTERFACE" or "AGENT_GENERATED_BODY")
                         continue;
                     if (Members.Any(Member => Member.Kind is CXCursor_ClassDecl or CXCursor_StructDecl or CXCursor_EnumDecl &&
                         MarkerStart >= GetOffset(Member.Extent.Start) && MarkerStart < GetOffset(Member.Extent.End)))
@@ -733,6 +807,7 @@ namespace AgentEngine.ReflectionCodeGen
                         bool bStatic = clang.CXXMethod_isStatic(Target) != 0;
                         bool bVirtual = clang.CXXMethod_isVirtual(Target) != 0;
                         bool bPureVirtual = clang.CXXMethod_isPureVirtual(Target) != 0;
+                        bool bOverride = Options.TSOverride || (Type.IsInterface && bPureVirtual);
                         bool bFinal = HasFinalAttribute(Target);
                         var Spec = ExceptionSpecification(Target);
                         ExceptionSpecKind SpecKind = Spec switch
@@ -761,9 +836,9 @@ namespace AgentEngine.ReflectionCodeGen
                             Parameters[Index] = Parameters[Index] with { Optional = true };
                         Builder.AddMethod(new(NativeMember, Name, Path, NativePath,
                             GetSpelling(clang.getCursorType(Target).Spelling), ReturnType, [.. Parameters],
-                            Defaults, [.. DefaultValues], bStatic, Options.TSOverride, Description, Origin,
+                            Defaults, [.. DefaultValues], bStatic, bOverride, Description, Origin,
                             Const: clang.CXXMethod_isConst(Target) != 0,
-                            PureVirtual: bPureVirtual && Options.TSOverride,
+                            PureVirtual: bPureVirtual && bOverride,
                             LValueQualified: RefQualifier == CXRefQualifierKind.CXRefQualifier_LValue)
                         {
                             IsVirtual = bVirtual,
@@ -785,7 +860,7 @@ namespace AgentEngine.ReflectionCodeGen
                         bool bAbstract = clang.CXXRecord_isAbstract(TypeCursors[Type.NativeName]) != 0;
                         var Access = clang.getCXXAccessSpecifier(Target);
                         bool bProtected = Access == CX_CXXAccessSpecifier.CX_CXXProtected ||
-                            (Type.Subclassable && bAbstract);
+                            (Type.Subclassable && bAbstract) || Type.IsInterface;
                         var Parameters = ReadTSParameters(Target, Origin, Types, Delegates, Diagnostics);
                         if (Parameters == null)
                             return null;
@@ -903,6 +978,18 @@ namespace AgentEngine.ReflectionCodeGen
                 catch (DiagnosticAbort)
                 {
                     continue;
+                }
+            }
+
+            // 接口没有显式构造时提供受保护默认构造，供 TS 派生类 super() 使用；直接 new 仍被拒绝。
+            for (int TypeIndex = 0; TypeIndex < Types.Count; ++TypeIndex)
+            {
+                var Type = Types[TypeIndex];
+                if (Type.IsInterface && Type.Constructors.Length == 0)
+                {
+                    string Signature = Type.NativeName.Split("::")[^1] + "()";
+                    Builders[Type.NativeName].AddConstructor(
+                        new FSTSConstructor(Signature, [], 0, Type.Origin, [], true));
                 }
             }
 

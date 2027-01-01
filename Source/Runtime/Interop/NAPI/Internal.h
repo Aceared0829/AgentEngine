@@ -1,5 +1,6 @@
 #pragma once
 
+#include <AgentEngine/Core/Memory/ByteBuffer.h>
 #include <AgentEngine/Interop/Registry.h>
 #include <node_api.h>
 
@@ -266,6 +267,8 @@ namespace AgentEngine::Interop::Detail
         std::vector<std::shared_ptr<DynamicObject>> Lifetimes;
         /** 同步调用参数转换期间收集的借用作用域；转换结束后才进入 ActiveCalls，防止 JS getter 重入形成循环等待。 */
         std::vector<std::shared_ptr<BorrowScope>> BorrowScopes;
+        /** TSAsync 期间保活 span<const byte> 的深拷贝存储。 */
+        std::vector<std::shared_ptr<AgentEngine::FByteBuffer>> ByteLifetimes;
 
         [[nodiscard]] std::vector<BorrowCallGuard> EnterBorrows(napi_env Env) const;
 
@@ -376,11 +379,13 @@ namespace AgentEngine::Interop::Detail
     napi_value ToJS(napi_env Env, Runtime& Runtime, const std::any& Value);
     std::any ToNative(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type,
                       std::vector<std::shared_ptr<DynamicObject>>* Lifetimes = nullptr,
-                      std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes = nullptr);
+                      std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes = nullptr,
+                      std::vector<std::shared_ptr<AgentEngine::FByteBuffer>>* ByteLifetimes = nullptr);
     std::any ToNativeWithContext(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type,
                                  std::string_view Context,
                                  std::vector<std::shared_ptr<DynamicObject>>* Lifetimes = nullptr,
-                                 std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes = nullptr);
+                                 std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes = nullptr,
+                                 std::vector<std::shared_ptr<AgentEngine::FByteBuffer>>* ByteLifetimes = nullptr);
     ConvertedArguments ConvertArguments(napi_env Env, Runtime& Runtime,
                                         std::span<const std::type_index> Types,
                                         std::size_t Count, napi_value* Values,

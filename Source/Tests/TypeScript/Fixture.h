@@ -1,8 +1,10 @@
 #pragma once
 
+#include <AgentEngine/Core/Memory/ByteBuffer.h>
 #include <AgentEngine/Reflection/Annotations.h>
 #include <AgentEngine/Reflection/Delegate.h>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <map>
@@ -10,9 +12,11 @@
 #include <optional>
 #include <atomic>
 #include <set>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <variant>
 #include <vector>
 #include "AgentTsFixture/Fixture.generated.h"
 
@@ -139,6 +143,9 @@ namespace TsFixture
         AGENT_FUNCTION(TSExport, TSOverride, TSThreadSafe, TSName = "threadWithCounter")
         virtual int ThreadWithCounter(NativeCounter& Counter);
 
+        AGENT_FUNCTION(TSExport, TSOverride, TSName = "spanValue")
+        virtual int SpanValue(std::span<const std::byte> Input);
+
         inline static std::atomic<int> Destroyed{0};
         virtual ~NativeTask();
 
@@ -188,8 +195,55 @@ namespace TsFixture
         virtual int Value() = 0;
     };
 
+    AGENT_INTERFACE(TSExport, TSName = "Worker")
+    class NativeWorker
+    {
+    public:
+        virtual ~NativeWorker() = default;
+
+        AGENT_FUNCTION(TSExport)
+        virtual int Run(int Input) = 0;
+
+        AGENT_FUNCTION(TSExport)
+        virtual std::string Label() const = 0;
+    };
+
+    AGENT_FUNCTION(TSExport)
+    int CallWorker(NativeWorker& Worker, int Input);
+
+    AGENT_STRUCT(TSExport, TSName = "VariantBag")
+    struct NativeVariantBag
+    {
+        AGENT_PROPERTY(TSExport, TSReadWrite)
+        std::variant<int, std::string> Value;
+
+        AGENT_PROPERTY(TSExport, TSReadWrite)
+        std::optional<std::variant<int, std::string>> Maybe;
+
+        AGENT_PROPERTY(TSExport, TSReadWrite)
+        std::vector<std::variant<int, std::string>> List;
+    };
+
+    AGENT_CLASS(TSExport, TSName = "VariantHolder")
+    class NativeVariantHolder
+    {
+        AGENT_GENERATED_BODY()
+    public:
+        AGENT_CONSTRUCTOR(TSExport)
+        NativeVariantHolder() = default;
+
+        AGENT_PROPERTY(TSExport, TSReadWrite)
+        std::variant<int, std::string> Value;
+
+        AGENT_PROPERTY(TSExport, TSReadOnly)
+        std::optional<std::variant<int, std::string>> Maybe;
+    };
+
     AGENT_FUNCTION(TSExport)
     int CallTask(NativeTask& Task, int Input);
+
+    AGENT_FUNCTION(TSExport)
+    int CallSpan(NativeTask& Task, std::span<const std::byte> Input);
 
     AGENT_FUNCTION(TSExport)
     int UseTask(NativeTask& Task, const NativeOptions& Input);
@@ -430,6 +484,45 @@ namespace TsFixture
 
     AGENT_FUNCTION(TSExport)
     int DestroyedCount();
+
+    AGENT_FUNCTION(TSExport)
+    std::variant<int, std::string> EchoVariant(std::variant<int, std::string> Input);
+
+    AGENT_FUNCTION(TSExport)
+    std::variant<std::monostate, int, std::string> EchoMaybeVariant(
+        std::variant<std::monostate, int, std::string> Input);
+
+    AGENT_FUNCTION(TSExport)
+    std::variant<NativeCounter*, int> CounterOrNumber(std::variant<NativeCounter*, int> Input);
+
+    AGENT_FUNCTION(TSExport)
+    std::optional<std::variant<int, std::string>> EchoOptionalVariant(
+        std::optional<std::variant<int, std::string>> Input);
+
+    AGENT_FUNCTION(TSExport)
+    std::vector<std::variant<int, std::string>> EchoVariantList(
+        std::vector<std::variant<int, std::string>> Input);
+
+    AGENT_FUNCTION(TSExport)
+    NativeVariantBag EchoVariantBag(NativeVariantBag Input);
+
+    AGENT_FUNCTION(TSExport)
+    AgentEngine::FByteBuffer EchoBytes(AgentEngine::FByteBuffer Input);
+
+    AGENT_FUNCTION(TSExport)
+    std::vector<std::byte> EchoByteVector(std::vector<std::byte> Input);
+
+    AGENT_FUNCTION(TSExport)
+    int SumBytes(std::span<const std::byte> Input);
+
+    AGENT_FUNCTION(TSExport, TSAsync)
+    int SumBytesAsync(std::span<const std::byte> Input, int DelayMs);
+
+    AGENT_FUNCTION(TSExport)
+    std::vector<unsigned char> EchoNumericBytes(std::vector<unsigned char> Input);
+
+    AGENT_PROPERTY(TSExport, TSReadWrite)
+    inline std::variant<int, std::string> GlobalVariant = 7;
 }
 
 AGENT_FUNCTION(TSExport, TSName = "GlobalMode")

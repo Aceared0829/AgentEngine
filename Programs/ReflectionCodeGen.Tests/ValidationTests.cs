@@ -48,6 +48,28 @@ namespace ReflectionCodeGen.Tests
         private static FSType DelegateType(string Name) =>
             new(FTSTypeKind.Delegate, "Test::" + Name, "Test::" + Name, Name, false, false, false, 0, "Test::" + Name);
 
+        private static FSType VariantType(params FSType[] Alternatives) =>
+            new(FTSTypeKind.Variant, "std::variant", "std::variant",
+                string.Join(" | ", Alternatives.Select(Alternative => Alternative.TSType)),
+                false, false, false, 0, Alternatives: Alternatives);
+
+        private static FSTypeScriptModule FunctionModule(FSType Parameter)
+        {
+            var Function = new FSTSFunction("Test::Echo", "Echo", "Echo", "std::variant", IntType,
+                ImmutableArray.Create(new FSTSParameter("Input", Parameter, false)), 0,
+                ImmutableArray<string>.Empty, false, null, "", "Test.h:1");
+            return new FSTypeScriptModule(ImmutableArray<FSTSType>.Empty, ImmutableArray.Create(Function),
+                ImmutableArray<FSTSStaticValue>.Empty);
+        }
+
+        private static void AssertVariantAmbiguous(FSTypeScriptModule Module)
+        {
+            var Diagnostics = new DiagnosticBag();
+            TypeScriptValidator.Validate(Module, Diagnostics);
+            CollectionAssert.Contains(Diagnostics.Items.Select(Item => Item.Code).ToArray(),
+                DiagnosticCodes.AmbiguousTypeScriptVariant);
+        }
+
         [TestMethod]
         public void ReflectionValidatorReportsDuplicateTypes()
         {
@@ -237,6 +259,86 @@ namespace ReflectionCodeGen.Tests
 
             CollectionAssert.Contains(Diagnostics.Items.Select(Item => Item.Code).ToArray(),
                 DiagnosticCodes.DuplicateTypeScriptExport);
+        }
+
+        [TestMethod]
+        public void VariantValidatorRejectsAmbiguousRuntimeCategories()
+        {
+            var Number = new FSType(FTSTypeKind.Number, "double", "double", "number", false, false, false, 64);
+            var BigInt = new FSType(FTSTypeKind.Integer, "long long", "long long", "bigint", false, false, false, 64);
+            var UBigInt = new FSType(FTSTypeKind.Integer, "unsigned long long", "unsigned long long", "bigint",
+                false, false, false, 64);
+            var String = new FSType(FTSTypeKind.String, "std::string", "std::string", "string", false, false, false, 0);
+            var Enum = new FSType(FTSTypeKind.Enum, "Test::Mode", "Test::Mode", "Mode", false, false, false, 0,
+                "Test::Mode");
+            var StructA = new FSType(FTSTypeKind.Struct, "Test::A", "Test::A", "A", false, false, false, 0, "Test::A");
+            var StructB = new FSType(FTSTypeKind.Struct, "Test::B", "Test::B", "B", false, false, false, 0, "Test::B");
+
+            AssertVariantAmbiguous(FunctionModule(VariantType(IntType, Number)));
+            AssertVariantAmbiguous(FunctionModule(VariantType(BigInt, UBigInt)));
+            AssertVariantAmbiguous(FunctionModule(VariantType(String, Enum)));
+            AssertVariantAmbiguous(FunctionModule(VariantType(StructA, StructB)));
+        }
+
+        [TestMethod]
+        public void VariantValidatorAllowsDisjointCategories()
+        {
+            var String = new FSType(FTSTypeKind.String, "std::string", "std::string", "string", false, false, false, 0);
+            var BigInt = new FSType(FTSTypeKind.Integer, "long long", "long long", "bigint", false, false, false, 64);
+            var Diagnostics = new DiagnosticBag();
+            TypeScriptValidator.Validate(FunctionModule(VariantType(IntType, String, BigInt)), Diagnostics);
+
+            Assert.IsFalse(Diagnostics.Items.Any(Item => Item.Code == DiagnosticCodes.AmbiguousTypeScriptVariant));
+            Assert.IsFalse(Diagnostics.Items.Any(Item => Item.Code == DiagnosticCodes.UnsupportedTypeScriptVariant));
+        }
+
+        [TestMethod]
+        public void InterfaceValidatorReportsContractViolations()
+        {
+            var Property = new FSTSProperty("Value", "Value", "Test::Worker.Value", "Test::Worker::Value",
+                IntType, false, false, "", "Test.h:2");
+            var Method = new FSTSMethod("Run", "Run", "Test::Worker.Run", "Test::Worker::Run", "void ()",
+                VoidType, ImmutableArray<FSTSParameter>.Empty, 0, ImmutableArray<string>.Empty, false, false,
+                "", "Test.h:3");
+            var Constructor = new FSTSConstructor("Worker()", ImmutableArray<FSTSParameter>.Empty, 0,
+                "Test.h:1", ImmutableArray<string>.Empty, false);
+            var Interface = new FSTSType("Test::Worker", "Worker", "Test::Worker", "Class", true, "", "Test.h:1",
+                ImmutableArray.Create(Property), ImmutableArray.Create(Method), ImmutableArray.Create(Constructor),
+                ImmutableArray<FSTSStaticValue>.Empty, ImmutableArray<(string Name, string Value)>.Empty)
+            {
+                IsInterface = true,
+                HasVirtualDestructor = false,
+            };
+            var Diagnostics = new DiagnosticBag();
+            TypeScriptValidator.Validate(Module(Interface), Diagnostics);
+
+            var Codes = Diagnostics.Items.Select(Item => Item.Code).ToArray();
+            CollectionAssert.Contains(Codes, DiagnosticCodes.InvalidTypeScriptInterface);
+        }
+
+        [TestMethod]
+        public void InterfaceValidatorAcceptsAbstractContract()
+        {
+            var Method = new FSTSMethod("Run", "Run", "Test::Worker.Run", "Test::Worker::Run", "void ()",
+                VoidType, ImmutableArray<FSTSParameter>.Empty, 0, ImmutableArray<string>.Empty, false, true,
+                "", "Test.h:3", PureVirtual: true)
+            {
+                IsVirtual = true,
+            };
+            var Constructor = new FSTSConstructor("Worker()", ImmutableArray<FSTSParameter>.Empty, 0,
+                "Test.h:1", ImmutableArray<string>.Empty, true);
+            var Interface = new FSTSType("Test::Worker", "Worker", "Test::Worker", "Class", true, "", "Test.h:1",
+                ImmutableArray<FSTSProperty>.Empty, ImmutableArray.Create(Method),
+                ImmutableArray.Create(Constructor), ImmutableArray<FSTSStaticValue>.Empty,
+                ImmutableArray<(string Name, string Value)>.Empty)
+            {
+                IsInterface = true,
+                HasVirtualDestructor = true,
+            };
+            var Diagnostics = new DiagnosticBag();
+            TypeScriptValidator.Validate(Module(Interface), Diagnostics);
+
+            Assert.IsFalse(Diagnostics.Items.Any(Item => Item.Code == DiagnosticCodes.InvalidTypeScriptInterface));
         }
     }
 }

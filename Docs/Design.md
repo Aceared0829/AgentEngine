@@ -95,6 +95,5 @@ TypeScript 与 CLI 共享反射元数据，并各自转换输入和输出。以 
 当前仍待后续讨论的事项：
 
 - 浏览器/WASM、Node 特有 API（Buffer、Worker 等）和其他 JavaScript 宿主的完整兼容面。
-- 接口专用宏（`AGENT_INTERFACE`）。
 
-Stage 1（选项 E）已实现生成器流水线、统一诊断、C# 单测、并发扫描/`--timing`、警告门槛和 N-API 热路径优化；D1 委托/事件已实现 C++ `TDelegate`/`TMulticastDelegate`、`AGENT_DELEGATE`、TS `Delegate`/`MulticastDelegate`/`EventDelegate` 与 N-API 生命周期。D2 已实现 `ScriptDispatcher`、`TSAsync` Promise、跨线程多播委托与 `TSThreadSafe` 同步回派；D3 已拆分后端无关 `Interop` 核心/Node N-API/QuickJS 三目标，提供 QuickJS-NG 内嵌宿主、异步/TSFN shim 和双后端共享验收。Stage 5 补齐仓库卫生、CI 的固定 QuickJS 源码缓存与 Debug/Release/ASan 双后端覆盖，并加入上述 Core 基础原语及原生单测；Stage 6 完成 QuickJS 后端的按 env 事件循环、线程池异步、HostOptions、VFS/沙箱加载、console/定时器和热重载。
+Stage 1（选项 E）已实现生成器流水线、统一诊断、C# 单测、并发扫描/`--timing`、警告门槛和 N-API 热路径优化；D1 委托/事件已实现 C++ `TDelegate`/`TMulticastDelegate`、`AGENT_DELEGATE`、TS `Delegate`/`MulticastDelegate`/`EventDelegate` 与 N-API 生命周期。D2 已实现 `ScriptDispatcher`、`TSAsync` Promise、跨线程多播委托与 `TSThreadSafe` 同步回派；D3 已拆分后端无关 `Interop` 核心/Node N-API/QuickJS 三目标，提供 QuickJS-NG 内嵌宿主、异步/TSFN shim 和双后端共享验收。Stage 5 补齐仓库卫生、CI 的固定 QuickJS 源码缓存与 Debug/Release/ASan 双后端覆盖，并加入上述 Core 基础原语及原生单测；Stage 6 完成 QuickJS 后端的按 env 事件循环、线程池异步、HostOptions、VFS/沙箱加载、console/定时器和热重载；Stage 7 增加 `Uint8Array` 二进制缓冲区、`std::variant` 联合类型与运行时类别诊断、`AGENT_INTERFACE` 纯虚抽象契约和单头增量扫描缓存。

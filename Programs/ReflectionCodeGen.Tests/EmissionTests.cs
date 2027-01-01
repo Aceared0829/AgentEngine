@@ -170,6 +170,60 @@ namespace ReflectionCodeGen.Tests
         }
 
         [TestMethod]
+        public void VariantByteBufferAndInterfaceArtifactsAreGenerated()
+        {
+            var StringType = new FSType(FTSTypeKind.String, "std::string", "std::string", "string", false, false, false, 0);
+            var Variant = new FSType(FTSTypeKind.Variant, "std::variant<int, std::string>",
+                "std::variant<int, std::string>", "number | string", false, false, false, 0,
+                Alternatives: [IntType, StringType]);
+            var Bytes = new FSType(FTSTypeKind.ByteBuffer, "AgentEngine::FByteBuffer",
+                "AgentEngine::FByteBuffer", "Uint8Array", false, false, false, 0);
+            var Echo = new FSTSFunction("Test::EchoVariant", "EchoVariant", "EchoVariant",
+                "std::variant<int, std::string> (std::variant<int, std::string>)", Variant,
+                ImmutableArray.Create(new FSTSParameter("Input", Variant, false)), 0,
+                ImmutableArray<string>.Empty, false, null, "", "Test.h:1");
+            var SumBytes = new FSTSFunction("Test::SumBytes", "SumBytes", "SumBytes",
+                "int (AgentEngine::FByteBuffer)", IntType,
+                ImmutableArray.Create(new FSTSParameter("Input", Bytes, false)), 0,
+                ImmutableArray<string>.Empty, false, null, "", "Test.h:2");
+            var Run = new FSTSMethod("Run", "Run", "Test::Contract.Run", "Test::Contract::Run", "void ()",
+                VoidType, ImmutableArray<FSTSParameter>.Empty, 0, ImmutableArray<string>.Empty, false, true,
+                "", "Test.h:3", PureVirtual: true)
+            {
+                IsVirtual = true,
+            };
+            var Constructor = new FSTSConstructor("Contract()", ImmutableArray<FSTSParameter>.Empty, 0,
+                "Test.h:3", ImmutableArray<string>.Empty, true);
+            var Contract = new FSTSType("Test::Contract", "Contract", "Contract", "Class", true, "", "Test.h:3",
+                ImmutableArray<FSTSProperty>.Empty, ImmutableArray.Create(Run), ImmutableArray.Create(Constructor),
+                ImmutableArray<FSTSStaticValue>.Empty, ImmutableArray<(string Name, string Value)>.Empty)
+            {
+                IsInterface = true,
+                HasVirtualDestructor = true,
+            };
+            var Module = new FSTypeScriptModule(ImmutableArray.Create(Contract),
+                ImmutableArray.Create(Echo, SumBytes), ImmutableArray<FSTSStaticValue>.Empty);
+            var Resolved = TypeScriptModuleResolver.Resolve(Module);
+
+            var Declaration = TsDeclarationEmitter.Emit(Resolved, Resolved.Functions);
+            string? Adapter = TsAdapterEmitter.EmitAdapter("Probe", Resolved, ["Test.h"], out _);
+            string Bootstrap = TsBootstrapEmitter.Emit("Probe", Declaration.TopLevel);
+
+            StringAssert.Contains(Declaration.Declaration,
+                "export function EchoVariant(Input: number | string): number | string;");
+            StringAssert.Contains(Declaration.Declaration,
+                "export function SumBytes(Input: Uint8Array): number;");
+            StringAssert.Contains(Declaration.Declaration, "export abstract class Contract");
+            StringAssert.Contains(Declaration.Declaration, "abstract Run(): void;");
+            Assert.IsNotNull(Adapter);
+            StringAssert.Contains(Adapter, "ValueKind::Variant");
+            StringAssert.Contains(Adapter, "ValueKind::Bytes");
+            StringAssert.Contains(Adapter, "Entry.Subclassable = true;");
+            StringAssert.Contains(Adapter, "Entry.ConstructorPublic = {false};");
+            StringAssert.Contains(Bootstrap, "export const Contract = native.Contract;");
+        }
+
+        [TestMethod]
         public void EmptyTypeScriptModuleStillPublishesValidArtifacts()
         {
             var Module = new FSTypeScriptModule(ImmutableArray<FSTSType>.Empty, ImmutableArray<FSTSFunction>.Empty,

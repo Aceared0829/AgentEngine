@@ -323,6 +323,90 @@ test('delegates, events, exception isolation and function literals', (api, modul
     assert(typeof module.DelegateHandle === 'function', 'module must export DelegateHandle');
 });
 
+test('Uint8Array byte buffers and async lifetime', async (api) => {
+    const bytes = new Uint8Array([1, 2, 3]);
+    const echoed = api.EchoBytes(bytes);
+    assert(echoed instanceof Uint8Array, 'EchoBytes must return Uint8Array');
+    deepEqual([...echoed], [1, 2, 3]);
+    deepEqual([...api.EchoByteVector(new Uint8Array([4, 5]))], [4, 5]);
+    equal(api.SumBytes(bytes), 6);
+    deepEqual(api.EchoNumericBytes([1, 2, 3]), [1, 2, 3]);
+    throws(() => api.SumBytes([1, 2, 3]), error => error.code === 'INVALID_VALUE');
+    const asyncBytes = new Uint8Array([1, 2, 3, 4]);
+    const pending = api.SumBytesAsync(asyncBytes, 50);
+    asyncBytes.fill(0);
+    equal(await pending, 10);
+});
+
+test('std::variant unions, nested containers and class handles', (api) => {
+    equal(api.EchoVariant(5), 5);
+    equal(api.EchoVariant('hello'), 'hello');
+    throws(() => api.EchoVariant(true), error => error.code === 'INVALID_VALUE');
+    equal(api.EchoMaybeVariant(undefined), undefined);
+    equal(api.EchoMaybeVariant(7), 7);
+    equal(api.EchoMaybeVariant('x'), 'x');
+    equal(api.EchoOptionalVariant(undefined), undefined);
+    equal(api.EchoOptionalVariant('z'), 'z');
+    deepEqual(api.EchoVariantList([1, 'a', 2]), [1, 'a', 2]);
+    const bag = api.EchoVariantBag({ Value: 'v', Maybe: undefined, List: [1, 'l'] });
+    equal(bag.Value, 'v');
+    equal(bag.Maybe, undefined);
+    deepEqual(bag.List, [1, 'l']);
+    const holder = new api.VariantHolder();
+    equal(holder.Value, 0);
+    holder.Value = 'x';
+    equal(holder.Value, 'x');
+    holder.Value = 3;
+    equal(holder.Value, 3);
+    equal(holder.Maybe, undefined);
+    holder.dispose();
+    const counter = new api.Counter(5);
+    equal(api.CounterOrNumber(counter), counter);
+    equal(api.CounterOrNumber(9), 9);
+    equal(api.CounterOrNumber(null), null);
+    counter.dispose();
+    equal(api.GetGlobalVariant(), 7);
+    api.SetGlobalVariant('g');
+    equal(api.GetGlobalVariant(), 'g');
+    api.SetGlobalVariant(7);
+});
+
+test('AGENT_INTERFACE abstract contracts and lifecycle', (api) => {
+    class WorkerImpl extends api.Worker {
+        constructor() {
+            super();
+        }
+        Run(input) {
+            return input + 10;
+        }
+        Label() {
+            return 'js-worker';
+        }
+    }
+    const worker = new WorkerImpl();
+    assert(worker instanceof api.Worker, 'TS subclass must extend the interface');
+    equal(api.CallWorker(worker, 5), 15);
+    equal(worker.Label(), 'js-worker');
+    throws(() => new api.Worker(), error => /construct|abstract|no matching/i.test(error.message));
+    worker.dispose();
+    throws(() => api.CallWorker(worker, 1), error => error.code === 'DISPOSED_OBJECT');
+
+    class SpanTask extends api.Task {
+        constructor() {
+            super(1);
+        }
+        spanValue(input) {
+            input[0] = 99;
+            return input.length * 10 + 2;
+        }
+    }
+    const spanTask = new SpanTask();
+    const spanInput = new Uint8Array([2, 3, 4]);
+    equal(api.CallSpan(spanTask, spanInput), 32);
+    equal(spanInput[0], 2);
+    spanTask.dispose();
+});
+
 test('TSAsync promises resolve, reject and run concurrently', async (api) => {
     equal(await api.ComputeAsync(3), 6);
     equal(await api.FailAsync(false), 42);

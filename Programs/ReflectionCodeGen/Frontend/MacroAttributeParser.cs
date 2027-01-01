@@ -85,7 +85,7 @@ namespace AgentEngine.ReflectionCodeGen
 
                 if (Option == "TSExport")
                 {
-                    if (Annotation is not ("AGENT_ENUM" or "AGENT_STRUCT" or "AGENT_CLASS" or
+                    if (Annotation is not ("AGENT_ENUM" or "AGENT_STRUCT" or "AGENT_CLASS" or "AGENT_INTERFACE" or
                         "AGENT_PROPERTY" or "AGENT_FUNCTION" or "AGENT_CONSTRUCTOR" or "AGENT_DELEGATE"))
                         return Fail(Diagnostics, Location, DiagnosticCodes.InvalidTypeScriptOption,
                             $"TSExport is not valid on {Annotation}");
@@ -143,7 +143,7 @@ namespace AgentEngine.ReflectionCodeGen
                 }
                 else if (Option.StartsWith("TSName", StringComparison.Ordinal))
                 {
-                    if (Annotation is not ("AGENT_ENUM" or "AGENT_STRUCT" or "AGENT_CLASS" or
+                    if (Annotation is not ("AGENT_ENUM" or "AGENT_STRUCT" or "AGENT_CLASS" or "AGENT_INTERFACE" or
                         "AGENT_PROPERTY" or "AGENT_FUNCTION" or "AGENT_DELEGATE"))
                         return Fail(Diagnostics, Location, DiagnosticCodes.InvalidTypeScriptOption,
                             $"TSName is not valid on {Annotation}");

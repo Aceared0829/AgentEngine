@@ -50,6 +50,7 @@ namespace AgentEngine.ReflectionCodeGen
         ImmutableArray<FMethod> Methods,
         ImmutableArray<FConstructor> Constructors,
         ImmutableArray<(string Name, string Value)> Values,
-        string Origin = "");
+        string Origin = "",
+        bool IsInterface = false);
 
 }

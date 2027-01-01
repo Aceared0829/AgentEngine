@@ -13,6 +13,7 @@ namespace AgentEngine::Detail
 #define AGENT_ENUM(...)
 #define AGENT_CLASS(...)
 #define AGENT_STRUCT(...)
+#define AGENT_INTERFACE(...)
 #define AGENT_PROPERTY(...)
 #define AGENT_DELEGATE(...)
 

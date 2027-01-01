@@ -5,6 +5,7 @@
 
 #include <any>
 #include <atomic>
+#include <cstddef>
 #include <expected>
 #include <functional>
 #include <map>
@@ -107,9 +108,11 @@ namespace AgentEngine::Interop
     {
         std::type_index Type{typeid(void)};
         bool ClassHandle = false;
+
+        bool operator==(const ValueRef&) const = default;
     };
 
-    enum class ValueKind { Optional, Sequence, FixedArray, Map, Set };
+    enum class ValueKind { Optional, Sequence, FixedArray, Map, Set, Bytes, Variant };
 
     /**
      * 复合原生类型的擦除描述。回调只使用 std::any 与原生容器，不接触 N-API；
@@ -133,6 +136,15 @@ namespace AgentEngine::Interop
         std::vector<std::pair<std::any, std::any>> (*GetMap)(const std::any&) = nullptr;
         std::any (*MakeSet)(std::span<const std::any>) = nullptr;
         std::vector<std::any> (*GetSet)(const std::any&) = nullptr;
+        /** Bytes：span 视图参数在异步调用中由后端深拷贝保活；其他容器类型总是拷贝。 */
+        bool bBytesView = false;
+        std::any (*MakeBytes)(std::span<const std::byte>) = nullptr;
+        std::span<const std::byte> (*GetBytes)(const std::any&) = nullptr;
+        /** Variant：按 Alternative 索引构造/读取 std::variant。 */
+        std::vector<ValueRef> Alternatives;
+        std::any (*MakeVariant)(std::size_t Index, const std::any& Value) = nullptr;
+        std::size_t (*GetVariantIndex)(const std::any& Value) = nullptr;
+        std::any (*GetVariantValue)(const std::any& Value) = nullptr;
     };
 
     /** 生成器已经规范化的类对象返回值；borrowed 对象不转移所有权。 */

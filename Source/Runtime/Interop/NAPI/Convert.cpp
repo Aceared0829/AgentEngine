@@ -4,14 +4,18 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <typeindex>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace AgentEngine::Interop::Detail
@@ -140,6 +144,32 @@ namespace AgentEngine::Interop::Detail
                               "Set.prototype.add");
                     }
                     return Result;
+                }
+                case ValueKind::Bytes:
+                {
+                    const std::span<const std::byte> Bytes = Descriptor->GetBytes(Value);
+                    napi_value ArrayBuffer = nullptr;
+                    void* Buffer = nullptr;
+                    Check(napi_create_arraybuffer(Env, Bytes.size(), &Buffer, &ArrayBuffer),
+                          "napi_create_arraybuffer");
+                    if (!Bytes.empty())
+                    {
+                        if (!Buffer)
+                            throw std::runtime_error("napi_create_arraybuffer returned no storage");
+                        std::memcpy(Buffer, Bytes.data(), Bytes.size());
+                    }
+                    napi_value Result = nullptr;
+                    Check(napi_create_typedarray(Env, napi_uint8_array, Bytes.size(), ArrayBuffer, 0,
+                                                 &Result),
+                          "napi_create_typedarray");
+                    return Result;
+                }
+                case ValueKind::Variant:
+                {
+                    const std::size_t Index = Descriptor->GetVariantIndex(Value);
+                    if (Index >= Descriptor->Alternatives.size())
+                        throw std::runtime_error("Variant index is outside descriptor alternatives");
+                    return ToJS(Env, Runtime, Descriptor->GetVariantValue(Value));
                 }
                 default:
                     throw std::runtime_error("Unknown value descriptor kind in Interop conversion");
@@ -272,11 +302,13 @@ namespace AgentEngine::Interop::Detail
 
     std::any ToNative(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type,
                       std::vector<std::shared_ptr<DynamicObject>>* Lifetimes,
-                      std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes);
+                      std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes,
+                      std::vector<std::shared_ptr<AgentEngine::FByteBuffer>>* ByteLifetimes);
     std::any ToNativeWithContext(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type,
                                  std::string_view Context,
                                  std::vector<std::shared_ptr<DynamicObject>>* Lifetimes,
-                                 std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes);
+                                 std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes,
+                                 std::vector<std::shared_ptr<AgentEngine::FByteBuffer>>* ByteLifetimes);
 
     std::any ToNativeClass(napi_env Env, napi_value Value, std::type_index Type,
                            std::vector<std::shared_ptr<DynamicObject>>* Lifetimes,
@@ -316,11 +348,12 @@ namespace AgentEngine::Interop::Detail
 
     std::any ToNativeRef(napi_env Env, Runtime& Runtime, napi_value Value, const ValueRef& Ref,
                          std::vector<std::shared_ptr<DynamicObject>>* Lifetimes,
-                         std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes)
+                         std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes,
+                         std::vector<std::shared_ptr<AgentEngine::FByteBuffer>>* ByteLifetimes)
     {
         if (Ref.ClassHandle)
             return ToNativeClass(Env, Value, Ref.Type, Lifetimes, BorrowScopes);
-        return ToNative(Env, Runtime, Value, Ref.Type, Lifetimes, BorrowScopes);
+        return ToNative(Env, Runtime, Value, Ref.Type, Lifetimes, BorrowScopes, ByteLifetimes);
     }
 
     std::string QualifyPath(std::string_view Path, const std::exception& ConversionError)
@@ -484,7 +517,8 @@ namespace AgentEngine::Interop::Detail
 
     std::any ToNativeImpl(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type,
                           std::vector<std::shared_ptr<DynamicObject>>* Lifetimes,
-                          std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes)
+                          std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes,
+                          std::vector<std::shared_ptr<AgentEngine::FByteBuffer>>* ByteLifetimes)
     {
         if (Type == typeid(void))
             throw std::runtime_error("Cannot convert a JS value to void");
@@ -537,7 +571,7 @@ namespace AgentEngine::Interop::Detail
                 case ValueKind::Optional:
                     if (IsUndefined(Env, Value))
                         return Descriptor->MakeNone();
-                    return Descriptor->MakeSome(ToNativeRef(Env, Runtime, Value, Descriptor->Element, Lifetimes, BorrowScopes));
+                    return Descriptor->MakeSome(ToNativeRef(Env, Runtime, Value, Descriptor->Element, Lifetimes, BorrowScopes, ByteLifetimes));
                 case ValueKind::Sequence:
                 case ValueKind::FixedArray:
                 {
@@ -559,7 +593,7 @@ namespace AgentEngine::Interop::Detail
                         napi_value Element;
                         Check(napi_get_element(Env, Value, Index, &Element), "napi_get_element");
                         Elements.push_back(WithLazyContext(
-                            [&] { return ToNativeRef(Env, Runtime, Element, Descriptor->Element, Lifetimes, BorrowScopes); },
+                            [&] { return ToNativeRef(Env, Runtime, Element, Descriptor->Element, Lifetimes, BorrowScopes, ByteLifetimes); },
                             [&] { return "[" + std::to_string(Index) + "]"; }, true));
                     }
                     return Descriptor->MakeSequence(Elements);
@@ -582,10 +616,10 @@ namespace AgentEngine::Interop::Detail
                         Check(napi_get_element(Env, Entry, 0, &Key), "napi_get_element");
                         Check(napi_get_element(Env, Entry, 1, &MapValue), "napi_get_element");
                         std::any ConvertedKey = WithLazyContext(
-                            [&] { return ToNativeRef(Env, Runtime, Key, Descriptor->Key, Lifetimes, BorrowScopes); },
+                            [&] { return ToNativeRef(Env, Runtime, Key, Descriptor->Key, Lifetimes, BorrowScopes, ByteLifetimes); },
                             [&] { return "[" + DescribeJsKey(Env, Key, Index) + "]"; }, true);
                         std::any ConvertedValue = WithLazyContext(
-                            [&] { return ToNativeRef(Env, Runtime, MapValue, Descriptor->Value, Lifetimes, BorrowScopes); },
+                            [&] { return ToNativeRef(Env, Runtime, MapValue, Descriptor->Value, Lifetimes, BorrowScopes, ByteLifetimes); },
                             [&] { return "[" + DescribeKey(ConvertedKey, Index) + "]"; }, true);
                         Pairs.emplace_back(std::move(ConvertedKey), std::move(ConvertedValue));
                     }
@@ -605,10 +639,92 @@ namespace AgentEngine::Interop::Detail
                         napi_value Element;
                         Check(napi_get_element(Env, Values, Index, &Element), "napi_get_element");
                         Elements.push_back(WithLazyContext(
-                            [&] { return ToNativeRef(Env, Runtime, Element, Descriptor->Element, Lifetimes, BorrowScopes); },
+                            [&] { return ToNativeRef(Env, Runtime, Element, Descriptor->Element, Lifetimes, BorrowScopes, ByteLifetimes); },
                             [&] { return "[" + std::to_string(Index) + "]"; }, true));
                     }
                     return Descriptor->MakeSet(Elements);
+                }
+                case ValueKind::Bytes:
+                {
+                    bool bTypedArray = false;
+                    Check(napi_is_typedarray(Env, Value, &bTypedArray), "napi_is_typedarray");
+                    if (!bTypedArray)
+                        throw std::runtime_error("Byte buffer arguments must be Uint8Array values");
+                    napi_typedarray_type ArrayType = napi_uint8_array;
+                    std::size_t Length = 0;
+                    void* Data = nullptr;
+                    napi_value ArrayBuffer = nullptr;
+                    std::size_t ByteOffset = 0;
+                    Check(napi_get_typedarray_info(Env, Value, &ArrayType, &Length, &Data, &ArrayBuffer,
+                                                   &ByteOffset),
+                          "napi_get_typedarray_info");
+                    if (ArrayType != napi_uint8_array)
+                        throw std::runtime_error("Byte buffer arguments must be Uint8Array values");
+                    std::span<const std::byte> Bytes(static_cast<const std::byte*>(Data), Length);
+                    if (Descriptor->bBytesView && ByteLifetimes)
+                    {
+                        auto Copy = std::make_shared<AgentEngine::FByteBuffer>(Bytes);
+                        ByteLifetimes->push_back(Copy);
+                        Bytes = Copy->Span();
+                    }
+                    return Descriptor->MakeBytes(Bytes);
+                }
+                case ValueKind::Variant:
+                {
+                    std::string LastError;
+                    for (std::size_t Index = 0; Index < Descriptor->Alternatives.size(); ++Index)
+                    {
+                        const ValueRef& Alternative = Descriptor->Alternatives[Index];
+                        std::vector<std::shared_ptr<DynamicObject>> LocalLifetimes;
+                        std::vector<std::shared_ptr<BorrowScope>> LocalBorrows;
+                        std::vector<std::shared_ptr<AgentEngine::FByteBuffer>> LocalBytes;
+                        auto* AttemptLifetimes = Lifetimes ? &LocalLifetimes : nullptr;
+                        auto* AttemptBorrows = BorrowScopes ? &LocalBorrows : nullptr;
+                        auto* AttemptBytes = ByteLifetimes ? &LocalBytes : nullptr;
+                        std::any AlternativeValue;
+                        bool bMatched = false;
+                        try
+                        {
+                            if (Alternative.Type == typeid(std::monostate) && !Alternative.ClassHandle)
+                            {
+                                if (!IsUndefined(Env, Value))
+                                    throw std::runtime_error("std::monostate alternative requires undefined");
+                            }
+                            else
+                            {
+                                AlternativeValue = ToNativeRef(Env, Runtime, Value, Alternative,
+                                                               AttemptLifetimes, AttemptBorrows,
+                                                               AttemptBytes);
+                            }
+                            bMatched = true;
+                        }
+                        catch (const JsErrorPending&)
+                        {
+                            throw;
+                        }
+                        catch (const Error& ConversionError)
+                        {
+                            if (ConversionError.Code != "INVALID_VALUE" &&
+                                ConversionError.Code != "DISPOSED_OBJECT")
+                                throw;
+                            LastError = ConversionError.what();
+                        }
+                        catch (const std::exception& ConversionError)
+                        {
+                            LastError = ConversionError.what();
+                        }
+                        if (!bMatched)
+                            continue;
+                        if (Lifetimes)
+                            Lifetimes->insert(Lifetimes->end(), LocalLifetimes.begin(), LocalLifetimes.end());
+                        if (BorrowScopes)
+                            BorrowScopes->insert(BorrowScopes->end(), LocalBorrows.begin(), LocalBorrows.end());
+                        if (ByteLifetimes)
+                            ByteLifetimes->insert(ByteLifetimes->end(), LocalBytes.begin(), LocalBytes.end());
+                        return Descriptor->MakeVariant(Index, AlternativeValue);
+                    }
+                    throw std::runtime_error("No matching variant alternative" +
+                                             (LastError.empty() ? std::string() : ": " + LastError));
                 }
                 default:
                     throw std::runtime_error("Unknown value descriptor kind in Interop conversion");
@@ -666,7 +782,7 @@ namespace AgentEngine::Interop::Detail
                 if (!Native)
                     throw std::runtime_error("Missing native field description for '" + Property.Name + "'");
                 Fields.push_back(WithLazyContext(
-                    [&] { return ToNative(Env, Runtime, GetProperty(Env, Value, Property.Name), Native->ValueType, Lifetimes, BorrowScopes); },
+                    [&] { return ToNative(Env, Runtime, GetProperty(Env, Value, Property.Name), Native->ValueType, Lifetimes, BorrowScopes, ByteLifetimes); },
                     [&] { return "field " + Info->Name + "." + Property.Name; }, false));
             }
             return Export->Construct(Fields);
@@ -728,11 +844,12 @@ namespace AgentEngine::Interop::Detail
 
     std::any ToNative(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type,
                       std::vector<std::shared_ptr<DynamicObject>>* Lifetimes,
-                      std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes)
+                      std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes,
+                      std::vector<std::shared_ptr<AgentEngine::FByteBuffer>>* ByteLifetimes)
     {
         try
         {
-            return ToNativeImpl(Env, Runtime, Value, Type, Lifetimes, BorrowScopes);
+            return ToNativeImpl(Env, Runtime, Value, Type, Lifetimes, BorrowScopes, ByteLifetimes);
         }
         catch (const JsErrorPending&)
         {
@@ -751,11 +868,12 @@ namespace AgentEngine::Interop::Detail
     std::any ToNativeWithContext(napi_env Env, Runtime& Runtime, napi_value Value, std::type_index Type,
                                  std::string_view Context,
                                  std::vector<std::shared_ptr<DynamicObject>>* Lifetimes,
-                                 std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes)
+                                 std::vector<std::shared_ptr<BorrowScope>>* BorrowScopes,
+                                 std::vector<std::shared_ptr<AgentEngine::FByteBuffer>>* ByteLifetimes)
     {
         try
         {
-            return ToNative(Env, Runtime, Value, Type, Lifetimes, BorrowScopes);
+            return ToNative(Env, Runtime, Value, Type, Lifetimes, BorrowScopes, ByteLifetimes);
         }
         catch (const Error& ConversionError)
         {
@@ -775,12 +893,13 @@ namespace AgentEngine::Interop::Detail
         Result.Count = Count;
         auto* Lifetimes = bRetainLifetimes ? &Result.Lifetimes : nullptr;
         auto* BorrowScopes = bRetainLifetimes ? nullptr : &Result.BorrowScopes;
+        auto* ByteLifetimes = bRetainLifetimes ? &Result.ByteLifetimes : nullptr;
         if (Count <= ConvertedArguments::InlineCapacity)
         {
             for (std::size_t I = 0; I < Count; ++I)
             {
                 Result.Inline[I] = WithLazyContext(
-                    [&] { return ToNative(Env, Runtime, Values[I], Types[I], Lifetimes, BorrowScopes); },
+                    [&] { return ToNative(Env, Runtime, Values[I], Types[I], Lifetimes, BorrowScopes, ByteLifetimes); },
                     [&] { return "argument " + (I < Names.size() && !Names[I].empty() ? Names[I] : std::to_string(I)); },
                     false);
             }
@@ -791,7 +910,7 @@ namespace AgentEngine::Interop::Detail
             for (std::size_t I = 0; I < Count; ++I)
             {
                 Result.Extra.push_back(WithLazyContext(
-                    [&] { return ToNative(Env, Runtime, Values[I], Types[I], Lifetimes, BorrowScopes); },
+                    [&] { return ToNative(Env, Runtime, Values[I], Types[I], Lifetimes, BorrowScopes, ByteLifetimes); },
                     [&] { return "argument " + (I < Names.size() && !Names[I].empty() ? Names[I] : std::to_string(I)); },
                     false));
             }

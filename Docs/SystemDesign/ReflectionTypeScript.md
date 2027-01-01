@@ -2,19 +2,18 @@
 
 [返回 Reflection 设计索引](Reflection.md)
 
-> **状态：阶段一、二、三、D1 委托/事件、D2 异步/跨线程与 D3 后端抽象/QuickJS-NG 已实现。** 当前扫描器接受 `TSExport`、`TSReadOnly`、`TSReadWrite`、`TSName`、`TSSubclassable`、`TSOverride`，以及 `AGENT_DELEGATE` 上的 `TSEvent`，并生成 TypeScript 声明、ESM 入口和 N-API 适配代码；容器、`std::optional<T>`、返回 `std::unique_ptr<T>` 的所有权转移、TypeScript 继承/虚函数重写、委托/事件、`TSAsync`/`ScriptDispatcher`/`TSThreadSafe` 以及 QuickJS-NG 内嵌后端已实现。已实现范围与阶段边界见[实施阶段](#实施阶段)，CLI 能力见 [Reflection CLI 导出设计](ReflectionCLI.md)，构建流程见 [Reflection 构建与代码生成](ReflectionBuild.md)。
+> **状态：阶段一、二、三、D1 委托/事件、D2 异步/跨线程、D3 后端抽象/QuickJS-NG、Stage 6 QuickJS 生产化与 Stage 7 类型能力已实现。** 当前扫描器接受 `TSExport`、`TSReadOnly`、`TSReadWrite`、`TSName`、`TSSubclassable`、`TSOverride`，以及 `AGENT_DELEGATE` 上的 `TSEvent`、`AGENT_INTERFACE`，并生成 TypeScript 声明、ESM 入口和 N-API 适配代码；容器、`std::optional<T>`、`std::variant<Ts...>`、`Uint8Array` 二进制缓冲区、返回 `std::unique_ptr<T>` 的所有权转移、TypeScript 继承/虚函数重写、委托/事件、`TSAsync`/`ScriptDispatcher`/`TSThreadSafe`、`AGENT_INTERFACE` 抽象契约以及 QuickJS-NG 内嵌后端已实现。已实现范围与阶段边界见[实施阶段](#实施阶段)，CLI 能力见 [Reflection CLI 导出设计](ReflectionCLI.md)，构建流程见 [Reflection 构建与代码生成](ReflectionBuild.md)。
 
 ## 目标与范围
 
 TypeScript 绑定以 Node.js 原生扩展（N-API）运行，与宿主 C++ 代码处于同一进程。每个启用 TS 导出的目标生成 TypeScript 类型声明（`.d.ts` 与 Node ESM 使用的 `.d.mts`）、C++ 适配代码（编译为 `.node` 扩展）和一层轻量的 ESM 入口。脚本通过 `import` 取得导出项，同步调用已导出的 C++ 函数、变量、类、枚举和结构体。
 
-设计覆盖从 TypeScript 继承 C++ 类（`TSSubclassable`、`TSOverride`）的完整契约。阶段一值导出与类句柄、阶段二容器/optional/所有权转移、阶段三继承与虚函数重写均已实现。D3 增加可选的 QuickJS-NG 内嵌后端，但默认宿主仍是 Node.js N-API。
+设计覆盖从 TypeScript 继承 C++ 类（`TSSubclassable`、`TSOverride`）与 `AGENT_INTERFACE` 抽象契约的完整契约。阶段一值导出与类句柄、阶段二容器/optional/所有权转移、阶段三继承与虚函数重写、Stage 7 二进制缓冲区/`std::variant`/`AGENT_INTERFACE` 与增量扫描缓存均已实现。D3 增加可选的 QuickJS-NG 内嵌后端，但默认宿主仍是 Node.js N-API。
 
 不在本期范围：
 
 - 浏览器、WASM 与 Node 特有 API（Buffer、Worker、Node 模块加载等）的完整兼容面。
 - 跨进程传输；进程间会话由宿主接入方式另行设计。
-- 接口专用宏（`AGENT_INTERFACE` 保持草案状态）；委托/事件宏 `AGENT_DELEGATE` 已在 D1 实现。
 - QuickJS 宿主未提供的网络和文件系统模块；共享验收套件不依赖这些能力。QuickJS 宿主自身提供 `console` 与单调时钟定时器。
 
 ## 导出声明
@@ -26,6 +25,7 @@ TypeScript 绑定以 Node.js 原生扩展（N-API）运行，与宿主 C++ 代�
 | `AGENT_ENUM(TSExport[, TSName="..."])` | `TSExport`、`TSName` | 导出枚举类型与成员名称 |
 | `AGENT_STRUCT(TSExport[, TSName="..."])` | `TSExport`、`TSName` | 按字段导出结构体，按值传递 |
 | `AGENT_CLASS(TSExport[, TSSubclassable][, TSName="..."])` | `TSExport`、`TSSubclassable`、`TSName` | 导出类；`TSSubclassable` 允许 TS `extends` |
+| `AGENT_INTERFACE(TSExport[, TSName="..."])` | `TSExport`、`TSName` | 导出纯虚抽象契约；TS 侧以 `abstract class` 提供并允许 `extends` |
 | `AGENT_PROPERTY(TSExport, TSReadOnly[, TSName="..."])` / `AGENT_PROPERTY(TSExport, TSReadWrite[, TSName="..."])` | `TSExport` + 访问范围、`TSName` | 导出字段或命名空间变量；属性必须二选一 |
 | `AGENT_FUNCTION(TSExport[, TSOverride][, TSName="..."])` | `TSExport`、`TSOverride`、`TSName` | 导出函数或方法；`TSOverride` 开放虚函数重写 |
 | `AGENT_CONSTRUCTOR(TSExport)` | `TSExport` | 开放该构造重载给 TS |
@@ -169,6 +169,9 @@ console.log(task.Name, task.GetStatus(), imported);
 | `void` | `void` | |
 | `std::expected<T, std::string>` | `T` | 失败抛 `AgentError`，见错误一节 |
 | `std::optional<T>` | `T \| undefined` | `std::nullopt` 映射为 `undefined` |
+| `std::variant<Ts...>` | `T1 \| T2 \| ...` | `std::monostate` 映射为 `undefined`；见 variant 一节 |
+| `AgentEngine::FByteBuffer`、`std::vector<std::byte>` | `Uint8Array` | 按值复制；与 `std::vector<std::uint8_t>` 的 `number[]` 语义分离 |
+| `std::span<const std::byte>`（输入参数） | `Uint8Array` | 同步零拷贝视图，`TSAsync` 深拷贝保活，虚回派拷贝为 Uint8Array |
 | `std::unique_ptr<T>`（返回值） | `T \| null` | 所有权转给 TS；空指针映射为 `null`，仅自由函数/静态成员支持 |
 
 不在表中的类型在生成期报告不支持。参数支持按值、`const&` 以及类对象的指针和引用；可写标量引用和右值引用暂不支持，在生成期诊断。返回标量、字符串和枚举的引用时按值复制；自由函数返回类指针或引用时得到借用包装，成员方法返回类引用在阶段一报告不支持，以避免现有反射结果存储复制对象。`const T*` / `const T&` 得到只读包装，只允许读取属性和调用常量方法。数值输入按目标类型检查范围，非有限值在输入边界拒绝；返回值按原生数值原样输出。
@@ -194,6 +197,31 @@ export type AssetKind = (typeof AssetKind)[keyof typeof AssetKind];
 ### 容器
 
 `std::vector<T>`、`std::deque<T>`、`std::list<T>` → `T[]`；`std::array<T, N>` → `T[]` 且长度固定为 `N`；`std::map<K, V>`、`std::unordered_map<K, V>` → `Map<K, V>`；`std::set<T>`、`std::unordered_set<T>` → `Set<T>`。跨语言边界按值复制，不提供指向原生容器的实时视图。无序容器的顺序由原生遍历顺序决定。键和值需可复制并可按类型映射。容器可嵌套并用于参数、返回值、聚合结构体字段、类属性和静态值；类指针元素映射为可空的包装对象。输入必须是当前 Node realm 的数组、`Map` 或 `Set`；定长数组长度不符、元素类型错误在调用前抛错。`std::unique_ptr` 不能作为容器/optional 的元素。
+
+### 二进制缓冲区（Uint8Array）
+
+`AgentEngine::FByteBuffer` 与 `std::vector<std::byte>` 映射为 TS `Uint8Array`，`std::span<const std::byte>` 仅作为输入参数映射为 `Uint8Array`。`std::vector<std::uint8_t>` 保持 `number[]`，避免破坏既有数值序列绑定。后端无关 `ValueDescriptor` 新增 `ValueKind::Bytes`，Node 与 QuickJS 双后端统一走 N-API `TypedArray`。
+
+- 同步 `std::span<const std::byte>` 参数直接查看 JS Uint8Array 的底层指针，调用期间不复制；调用结束后视图失效。
+- `TSAsync` 的 span 参数在 JS 线程深拷贝到 `FByteBuffer`，由 `ConvertedArguments` 保活至异步工作完成，避免 JS 修改或 GC 造成悬空。
+- 虚回派/委托回派把 C++ span 拷贝成新的 JS Uint8Array，脚本可安全持有或修改；C++ 原缓冲区不受影响。
+- 拥有型 `FByteBuffer`/`std::vector<std::byte>` 参数和返回值按值复制；非 `Uint8Array` 输入在边界抛 `INVALID_VALUE`。
+
+### std::variant 联合类型
+
+`std::variant<Ts...>` 映射为 TS 联合类型 `T1 | T2 | ...`，`std::monostate` 映射为 `undefined`。支持参数、返回值、结构体字段、类属性、容器/optional 嵌套与静态值。生成器为每个 variant 登记 `ValueKind::Variant` 描述符（alternative 的 `ValueRef`、构造、索引读取与值读取回调）；N-API 在输入时按 alternative 顺序尝试转换，输出时按运行时索引取出并递归转换。
+
+生成期严格校验 JS 运行时无法无歧义判别的组合，并追加稳定诊断码：
+
+- `AHT3017`：variant alternatives 在 JS 运行时类别上重叠（多个 `number`、多个 `bigint`、`string` 与枚举、多个结构体/类对象、多个数组/Map/Set/Uint8Array/函数、多个 `undefined` 等）。
+- `AHT3018`：不支持的 alternative（`void`、span 视图、`std::expected`、`std::unique_ptr`、委托等）。
+- 合法的 `number`/`string`/`bigint`/`boolean`/`null`/`undefined` 等类别可并存；class handle 与数值等可区分类别可并存。
+
+### AGENT_INTERFACE 抽象契约
+
+`AGENT_INTERFACE(TSExport[, TSName="..."])` 作为严格纯虚抽象契约基类：静态校验禁止非静态数据成员、要求可访问虚析构、要求所有非静态方法为纯虚，并拒绝直接 `new`。导出纯虚方法自动具备 `TSOverride` 语义；TS 声明生成 `export abstract class`，构造统一为 protected，派生类通过 `extends` 实现。
+
+接口复用现有 `TSSubclassable`/`ProxyState`/`ActiveGuard`/`BorrowScope` 生命周期防护：TS 派生对象关联原生代理，C++ 虚调用回派到 JS 实现；未实现纯虚方法在构造前拒绝；回派期间 dispose 被拒绝，释放后访问抛 `DISPOSED_OBJECT`。没有显式构造的接口生成受保护默认构造供 `super()` 使用，但原生工厂保持不可构造。
 
 ## 对象所有权与生命周期
 
@@ -286,7 +314,7 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 - QuickJS 后端复用 N-API 适配源码，编译时包含 QuickJS 的 `node_api.h`；`Interop/QuickJS/Shim.h/.cpp` 补齐 QuickJS 缺失的 `napi_threadsafe_function` 与 `napi_async_work`，事件循环按 `napi_env` 隔离，`napi_async_work` 由 `Core::FThreadPool` 执行，关闭时等待任务并以 `napi_cancelled` 完成回调。每次回调前打开 N-API handle scope，保证 `napi_resolve_deferred` 等接口可以创建 `napi_value`。
 - 内嵌宿主 `AgentEngine::Interop::QuickJS::Host`：`HostOptions` 可注入线程池、日志器/Sink、worker 数与内存/栈上限；`MountModule(name, Registry)` 把 `Interop::Export` 的结果注册为 C 模块和 `globalThis[name]`，同一 Host 可挂载多个模块；模块加载器优先原生模块，其次 `RegisterVirtualModule` 的内存 VFS，最后 `AddSearchRoot` 的沙箱根目录，规范化 `./`/`../` 并拒绝越界。`ExecuteModule(source, name)` 以 ESM 执行源码；`Tick`/`Pump` 处理定时器、shim 事件与 `JS_ExecutePendingJob`；`NextTimerDelay()` 查询下一个定时器；`Reset()` 清理上下文并重新挂载模块；`ReadGlobalString`/`ReadGlobalBool` 读取结果；`CollectGarbage`、`HasError`、`LastError` 提供诊断。
 - 内嵌 `console.{debug,log,info,warn,error}` 桥接到 `Core::FLogger`/`FLogSink`；`setTimeout`/`clearTimeout`/`setInterval`/`clearInterval` 使用单调时钟并由 `Tick`/`Pump` 推进，宿主销毁或 `Reset()` 时释放全部定时器回调引用。
-- 共享验收 `Source/Tests/Interop/shared-acceptance.mjs` 不依赖 Node 模块或定时器，Node 与 QuickJS 后端执行同一套函数、结构体、容器、类句柄、继承、委托/事件、`TSAsync`、跨线程多播和 `TSThreadSafe` 用例。QuickJS 测试由 C++ 宿主导入挂载模块并循环 `Pump`，不启动 Node；另覆盖多 Host 隔离/并发、异步压力、VFS/沙箱与越界拒绝、`console`、定时器、热重载和异常栈。
+- 共享验收 `Source/Tests/Interop/shared-acceptance.mjs` 不依赖 Node 模块或定时器，Node 与 QuickJS 后端执行同一套函数、结构体、容器、类句柄、继承、委托/事件、`TSAsync`、跨线程多播、`TSThreadSafe`、`Uint8Array`、`std::variant` 与 `AGENT_INTERFACE` 用例。QuickJS 测试由 C++ 宿主导入挂载模块并循环 `Pump`，不启动 Node；另覆盖多 Host 隔离/并发、异步压力、VFS/沙箱与越界拒绝、`console`、定时器、热重载和异常栈。
 - 边界：宿主销毁前仍须让持有原生回调的外部线程停止进入脚本；关闭后 `napi_call_threadsafe_function` 返回 `napi_closing`。QuickJS 的 N-API 不是 Node 的完整实现，Node 特有 API 不在承诺范围。
 
 ## 实施阶段
@@ -303,4 +331,6 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 
 7. **Stage 6：QuickJS-NG 生产化（已实现）。** `Shim` 事件循环按 `napi_env` 隔离，异步工作由 `Core::FThreadPool` 执行；`HostOptions` 支持线程池/日志/资源上限注入；模块加载器支持原生模块、内存 VFS 与沙箱搜索根并拒绝路径穿越；注入 `console` 与单调时钟定时器；支持 `NextTimerDelay()`、`Reset()` 热重载、`LastError()` 完整异常栈以及多 Host 隔离/并发测试。
 
-暂缓：Node 特有 API、浏览器/WASM 宿主和接口专用宏。
+8. **Stage 7：数据类型与语言能力（已实现）。** 新增 `Uint8Array` 二进制缓冲区（`FByteBuffer`/`std::vector<std::byte>`/`std::span<const std::byte>`）、`std::variant` 联合类型与运行时类别重叠诊断、`AGENT_INTERFACE` 纯虚抽象契约，以及按入口头/编译器参数/依赖内容哈希/工具指纹的单头增量扫描缓存（`--cache-dir`）。
+
+暂缓：Node 特有 API 与浏览器/WASM 宿主。

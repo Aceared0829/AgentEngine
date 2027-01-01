@@ -22,6 +22,9 @@ namespace AgentEngine.ReflectionCodeGen
                     Resolved = Resolved with { Key = Resolve(Type.Key, CurrentNamespace) };
                 if (Type.Value != null)
                     Resolved = Resolved with { Value = Resolve(Type.Value, CurrentNamespace) };
+                if (Type.Alternatives != null)
+                    Resolved = Resolved with { Alternatives = Type.Alternatives.Select(Alternative =>
+                        Resolve(Alternative, CurrentNamespace)).ToArray() };
                 string Array(string Element) =>
                     (Element.Contains(" | ", StringComparison.Ordinal) ? "(" + Element + ")" : Element) + "[]";
                 switch (Type.Kind)
@@ -35,6 +38,13 @@ namespace AgentEngine.ReflectionCodeGen
                         return Resolved with { TSType = $"Map<{Resolved.Key!.TSType}, {Resolved.Value!.TSType}>" };
                     case FTSTypeKind.Set:
                         return Resolved with { TSType = $"Set<{Resolved.Element!.TSType}>" };
+                    case FTSTypeKind.Monostate:
+                        return Resolved with { TSType = "undefined" };
+                    case FTSTypeKind.ByteBuffer:
+                        return Resolved with { TSType = "Uint8Array" };
+                    case FTSTypeKind.Variant:
+                        return Resolved with { TSType = string.Join(" | ",
+                            Resolved.Alternatives!.Select(Alternative => Alternative.TSType)) };
                 }
                 if (Type.NativeName == null)
                     return Resolved;

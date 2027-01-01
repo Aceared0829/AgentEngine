@@ -69,6 +69,8 @@ namespace AgentEngine.ReflectionCodeGen
             FTSTypeKind.FixedArray => "FixedArray",
             FTSTypeKind.Map => "Map",
             FTSTypeKind.Set => "Set",
+            FTSTypeKind.ByteBuffer => "Bytes",
+            FTSTypeKind.Variant => "Variant",
             _ => throw new InvalidOperationException("Not a composite TypeScript type")
         };
 
@@ -84,8 +86,12 @@ namespace AgentEngine.ReflectionCodeGen
                     Visit(Type.Key);
                 if (Type.Value != null)
                     Visit(Type.Value);
+                if (Type.Alternatives != null)
+                    foreach (var Alternative in Type.Alternatives)
+                        Visit(Alternative);
                 if ((Type.Kind is FTSTypeKind.Optional or FTSTypeKind.Sequence or FTSTypeKind.FixedArray or
-                    FTSTypeKind.Map or FTSTypeKind.Set) && Seen.Add(Type.ValueType))
+                    FTSTypeKind.Map or FTSTypeKind.Set or FTSTypeKind.ByteBuffer or FTSTypeKind.Variant) &&
+                    Seen.Add(Type.ValueType))
                     Ordered.Add(Type);
             }
             foreach (var Type in Data.Types)
@@ -242,6 +248,77 @@ namespace AgentEngine.ReflectionCodeGen
                     Result.AppendLine("        };");
                     break;
                 }
+                case FTSTypeKind.ByteBuffer:
+                {
+                    Result.AppendLine($"        Descriptor.bBytesView = {Bool(Type.ByteView)};");
+                    Result.AppendLine("        Descriptor.MakeBytes = [](AgentEngine::FByteSpan Input) -> std::any");
+                    Result.AppendLine("        {");
+                    if (Type.ByteView)
+                        Result.AppendLine("            return std::any(std::span<const std::byte>(Input.data(), Input.size()));");
+                    else if (Native.Contains("FByteBuffer", StringComparison.Ordinal))
+                        Result.AppendLine($"            return std::any({Native}(Input));");
+                    else
+                        Result.AppendLine("            return std::any(std::vector<std::byte>(Input.begin(), Input.end()));");
+                    Result.AppendLine("        };");
+                    Result.AppendLine("        Descriptor.GetBytes = [](const std::any& Input) -> AgentEngine::FByteSpan");
+                    Result.AppendLine("        {");
+                    Result.AppendLine($"            auto* Value = std::any_cast<{Native}>(&Input);");
+                    Result.AppendLine("            if (!Value) throw std::runtime_error(\"Byte buffer value type mismatch\");");
+                    if (Type.ByteView)
+                        Result.AppendLine("            return *Value;");
+                    else if (Native.Contains("FByteBuffer", StringComparison.Ordinal))
+                        Result.AppendLine("            return AgentEngine::FByteSpan(Value->Data(), Value->Size());");
+                    else
+                        Result.AppendLine("            return AgentEngine::FByteSpan(Value->data(), Value->size());");
+                    Result.AppendLine("        };");
+                    break;
+                }
+                case FTSTypeKind.Variant:
+                {
+                    var Alternatives = Type.Alternatives!;
+                    Result.AppendLine($"        Descriptor.Alternatives = {{{string.Join(", ", Alternatives.Select(ValueRefCode))}}};");
+                    Result.AppendLine("        Descriptor.MakeVariant = [](std::size_t Index, const std::any& Input) -> std::any");
+                    Result.AppendLine("        {");
+                    Result.AppendLine("            switch (Index)");
+                    Result.AppendLine("            {");
+                    for (int Index = 0; Index < Alternatives.Length; ++Index)
+                    {
+                        var Alternative = Alternatives[Index];
+                        Result.AppendLine($"            case {Index}:");
+                        if (Alternative.Kind == FTSTypeKind.Monostate)
+                            Result.AppendLine($"                return std::any({Native}{{std::in_place_index<{Index}>}});");
+                        else
+                            Result.AppendLine($"                return std::any({Native}{{std::in_place_index<{Index}>, {ChildFromAny(Alternative, "Input", "variant value")}}});");
+                    }
+                    Result.AppendLine("            default: throw std::runtime_error(\"Invalid variant alternative index\");");
+                    Result.AppendLine("            }");
+                    Result.AppendLine("        };");
+                    Result.AppendLine("        Descriptor.GetVariantIndex = [](const std::any& Input) -> std::size_t");
+                    Result.AppendLine("        {");
+                    Result.AppendLine($"            auto* Value = std::any_cast<{Native}>(&Input);");
+                    Result.AppendLine("            if (!Value) throw std::runtime_error(\"Variant value type mismatch\");");
+                    Result.AppendLine("            return static_cast<std::size_t>(Value->index());");
+                    Result.AppendLine("        };");
+                    Result.AppendLine("        Descriptor.GetVariantValue = [](const std::any& Input) -> std::any");
+                    Result.AppendLine("        {");
+                    Result.AppendLine($"            auto* Value = std::any_cast<{Native}>(&Input);");
+                    Result.AppendLine("            if (!Value) throw std::runtime_error(\"Variant value type mismatch\");");
+                    Result.AppendLine("            switch (Value->index())");
+                    Result.AppendLine("            {");
+                    for (int Index = 0; Index < Alternatives.Length; ++Index)
+                    {
+                        var Alternative = Alternatives[Index];
+                        Result.AppendLine($"            case {Index}:");
+                        if (Alternative.Kind == FTSTypeKind.Monostate)
+                            Result.AppendLine("                return {};");
+                        else
+                            Result.AppendLine($"                return {ChildToAny(Alternative, $"std::get<{Index}>(*Value)")};");
+                    }
+                    Result.AppendLine("            default: throw std::runtime_error(\"Invalid variant alternative index\");");
+                    Result.AppendLine("            }");
+                    Result.AppendLine("        };");
+                    break;
+                }
             }
             Result.AppendLine("        Collect(Registry.AddDescriptor(std::move(Descriptor)));");
             Result.AppendLine("    }");
@@ -263,6 +340,7 @@ namespace AgentEngine.ReflectionCodeGen
             var Cpp = new StringBuilder();
             Cpp.AppendLine("// Generated by AgentHeaderTool. Do not edit.");
             Cpp.AppendLine("#include <AgentEngine/Interop/Registry.h>");
+            Cpp.AppendLine("#include <AgentEngine/Core/Memory/ByteBuffer.h>");
             Cpp.AppendLine("#include <algorithm>");
             Cpp.AppendLine("#include <any>");
             Cpp.AppendLine("#include <array>");
@@ -277,6 +355,7 @@ namespace AgentEngine.ReflectionCodeGen
             Cpp.AppendLine("#include <string>");
             Cpp.AppendLine("#include <type_traits>");
             Cpp.AppendLine("#include <utility>");
+            Cpp.AppendLine("#include <variant>");
             Cpp.AppendLine("#include <vector>");
             foreach (string Header in Headers)
                 Cpp.AppendLine($"#include \"{Header.Replace('\\', '/')}\"");

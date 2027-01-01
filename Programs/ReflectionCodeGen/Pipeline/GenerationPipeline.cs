@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using ClangSharp.Interop;
 
 namespace AgentEngine.ReflectionCodeGen
@@ -56,7 +58,9 @@ namespace AgentEngine.ReflectionCodeGen
         string SourceRoot,
         IReadOnlyList<HeaderInput> Headers,
         string? Output,
-        string? TypeScriptDirectory);
+        string? TypeScriptDirectory,
+        string? CacheDirectory = null,
+        string? CompilerFingerprint = null);
 
     internal sealed record HeaderTiming(int Index, string Header, TimeSpan Elapsed);
 
@@ -82,6 +86,147 @@ namespace AgentEngine.ReflectionCodeGen
         string? StampPath);
 
     /// <summary>
+    /// 单头增量扫描缓存。缓存键由入口头、编译器参数、工具指纹与传递依赖内容哈希共同决定；
+    /// 依赖列表来自上一次扫描结果，命中前逐个校验内容，失效则重新扫描并覆盖。
+    /// </summary>
+    internal sealed class HeaderScanCache
+    {
+        private sealed record CacheDependency(string Path, string Hash);
+        private sealed record CacheEntry(
+            int Version,
+            string Header,
+            string? Body,
+            string CompilerFingerprint,
+            string ToolFingerprint,
+            string HeaderHash,
+            CacheDependency[] Dependencies,
+            HeaderScanResult Result);
+
+        private static readonly JsonSerializerOptions SerializerOptions = new()
+        {
+            WriteIndented = false,
+        };
+
+        private readonly string Directory;
+        private readonly string CompilerFingerprint;
+        private readonly string ToolFingerprint;
+
+        public HeaderScanCache(string CacheDirectory, string? CompilerFingerprint)
+        {
+            Directory = Path.GetFullPath(CacheDirectory);
+            this.CompilerFingerprint = CompilerFingerprint ?? "";
+            ToolFingerprint = ComputeToolFingerprint();
+            System.IO.Directory.CreateDirectory(Directory);
+        }
+
+        public HeaderScanResult Scan(IHeaderScanner Scanner, HeaderScanRequest Request)
+        {
+            string Header = Path.GetFullPath(Request.Header);
+            string? Body = Request.Body == null ? null : Path.GetFullPath(Request.Body);
+            string Key = CacheKey(Header, Body);
+            string CachePath = Path.Combine(Directory, Key + ".json");
+            HeaderScanResult? Cached = TryLoad(CachePath, Header, Body);
+            if (Cached != null)
+                return Cached;
+
+            HeaderScanResult Result = Scanner.Scan(Request);
+            TryStore(CachePath, Header, Body, Result);
+            return Result;
+        }
+
+        private string CacheKey(string Header, string? Body)
+        {
+            string Base = string.Join("\u001f", "v1", Header, Body ?? "", CompilerFingerprint, ToolFingerprint);
+            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Base)));
+        }
+
+        private HeaderScanResult? TryLoad(string CachePath, string Header, string? Body)
+        {
+            if (!File.Exists(CachePath))
+                return null;
+            try
+            {
+                CacheEntry? Entry = JsonSerializer.Deserialize<CacheEntry>(
+                    File.ReadAllText(CachePath), SerializerOptions);
+                if (Entry == null || Entry.Version != 1 || Entry.Header != Header || Entry.Body != Body ||
+                    Entry.CompilerFingerprint != CompilerFingerprint || Entry.ToolFingerprint != ToolFingerprint)
+                    return null;
+                string? HeaderHash = FileHash(Header);
+                if (HeaderHash == null || HeaderHash != Entry.HeaderHash)
+                    return null;
+                foreach (CacheDependency Dependency in Entry.Dependencies)
+                {
+                    string? Hash = FileHash(Dependency.Path);
+                    if (Hash == null || Hash != Dependency.Hash)
+                        return null;
+                }
+                return Entry.Result;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private void TryStore(string CachePath, string Header, string? Body, HeaderScanResult Result)
+        {
+            try
+            {
+                string? HeaderHash = FileHash(Header);
+                if (HeaderHash == null)
+                    return;
+                CacheDependency[] Dependencies = Result.Dependencies
+                    .Select(Path => new CacheDependency(Path, FileHash(Path) ?? ""))
+                    .ToArray();
+                CacheEntry Entry = new(1, Header, Body, CompilerFingerprint, ToolFingerprint, HeaderHash,
+                    Dependencies, Result);
+                string Text = JsonSerializer.Serialize(Entry, SerializerOptions);
+                string Temp = CachePath + ".tmp-" + Guid.NewGuid().ToString("N");
+                File.WriteAllText(Temp, Text);
+                File.Move(Temp, CachePath, overwrite: true);
+            }
+            catch (Exception)
+            {
+                // 缓存是加速手段，失败不能改变生成结果或诊断。
+            }
+        }
+
+        private static string? FileHash(string Path)
+        {
+            try
+            {
+                return Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path)));
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private static string ComputeToolFingerprint()
+        {
+            var Locations = new List<string>();
+            string Library = typeof(GenerationPipeline).Assembly.Location;
+            if (Library.Length > 0)
+                Locations.Add(Library);
+            string? Entry = Assembly.GetEntryAssembly()?.Location;
+            if (!string.IsNullOrEmpty(Entry) && Entry != Library)
+                Locations.Add(Entry);
+            if (Locations.Count > 0 && Locations.All(File.Exists))
+            {
+                using var Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                foreach (string Location in Locations)
+                {
+                    Hash.AppendData(Encoding.UTF8.GetBytes(Location));
+                    Hash.AppendData(File.ReadAllBytes(Location));
+                }
+                return Convert.ToHexString(Hash.GetHashAndReset());
+            }
+            return typeof(GenerationPipeline).Assembly.FullName ?? "AgentEngine.ReflectionCodeGen";
+        }
+    }
+
+    /// <summary>
     /// 生成流水线：并行扫描（每头独立 CXIndex）→ 按输入序归并 → 纯内存校验 → 发射。
     /// 输出路径和依赖在这里汇总，发布由 AgentHeaderTool 负责。
     /// </summary>
@@ -101,6 +246,9 @@ namespace AgentEngine.ReflectionCodeGen
             var HeaderTimes = new HeaderTiming[Request.Headers.Count];
             int Workers = Math.Min(Math.Max(1, Environment.ProcessorCount), Math.Max(1, Request.Headers.Count));
 
+            var Cache = Request.CacheDirectory == null
+                ? null
+                : new HeaderScanCache(Request.CacheDirectory, Request.CompilerFingerprint);
             var Scan = Stopwatch.StartNew();
             Parallel.For(0, Request.Headers.Count, new ParallelOptions
             {
@@ -108,8 +256,9 @@ namespace AgentEngine.ReflectionCodeGen
             }, Index =>
             {
                 var Local = Stopwatch.StartNew();
-                Results[Index] = Scanner.Scan(new HeaderScanRequest(Request.Headers[Index].Header,
-                    Request.Headers[Index].Body));
+                var ScanRequest = new HeaderScanRequest(Request.Headers[Index].Header,
+                    Request.Headers[Index].Body);
+                Results[Index] = Cache == null ? Scanner.Scan(ScanRequest) : Cache.Scan(Scanner, ScanRequest);
                 Local.Stop();
                 HeaderTimes[Index] = new HeaderTiming(Index, Request.Headers[Index].Header, Local.Elapsed);
             });

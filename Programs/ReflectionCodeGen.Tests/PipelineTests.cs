@@ -12,9 +12,12 @@ namespace ReflectionCodeGen.Tests
             private int Active;
             public int MaxActive;
             public bool IncludeDiagnostics;
+            public int Calls;
+            public string? Dependency;
 
             public HeaderScanResult Scan(HeaderScanRequest Request)
             {
+                Interlocked.Increment(ref Calls);
                 int Current = Interlocked.Increment(ref Active);
                 while (true)
                 {
@@ -36,7 +39,8 @@ namespace ReflectionCodeGen.Tests
                     Request.Header + ":1", false, ImmutableArray<string?>.Empty, ImmutableArray<string>.Empty,
                     "int", ImmutableArray<FParameter>.Empty,
                     new FResult("int", FValueKind.Integer, ImmutableArray<string>.Empty, false));
-                return new HeaderScanResult(Request.Header, [Command], [], [], [], [], [], [], Diagnostics);
+                return new HeaderScanResult(Request.Header, [Command], [], [], [], [], [],
+                    Dependency == null ? [] : [Dependency], Diagnostics);
             }
         }
 
@@ -86,6 +90,46 @@ namespace ReflectionCodeGen.Tests
 
             Assert.IsTrue(Result.Diagnostics.Any(Diagnostic => Diagnostic.Severity == DiagnosticSeverity.Error));
             Assert.AreEqual(0, Result.Outputs.Count);
+        }
+
+        [TestMethod]
+        public void CachesScansUntilHeaderDependencyOrCompilerFingerprintChanges()
+        {
+            string Root = Path.Combine(Path.GetTempPath(), "agentengine-pipeline-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Root);
+            try
+            {
+                string Header = Path.Combine(Root, "Header.h");
+                string Dependency = Path.Combine(Root, "Dep.h");
+                string CacheDirectory = Path.Combine(Root, "cache");
+                File.WriteAllText(Header, "header-v1");
+                File.WriteAllText(Dependency, "dep-v1");
+
+                var Scanner = new FakeScanner { Dependency = Dependency };
+                var Pipeline = new GenerationPipeline(Scanner);
+                var Request = new GenerationRequest("Test", Root, [new HeaderInput(Header, null)], null, null,
+                    CacheDirectory, "-std=c++23");
+
+                Pipeline.Run(Request);
+                Assert.AreEqual(1, Scanner.Calls);
+                Pipeline.Run(Request);
+                Assert.AreEqual(1, Scanner.Calls, "unchanged header and dependency must hit the cache");
+
+                File.WriteAllText(Dependency, "dep-v2");
+                Pipeline.Run(Request);
+                Assert.AreEqual(2, Scanner.Calls, "changed dependency must invalidate the cache");
+
+                File.WriteAllText(Header, "header-v2");
+                Pipeline.Run(Request);
+                Assert.AreEqual(3, Scanner.Calls, "changed entry header must invalidate the cache");
+
+                Pipeline.Run(Request with { CompilerFingerprint = "-std=c++20" });
+                Assert.AreEqual(4, Scanner.Calls, "changed compiler flags must invalidate the cache");
+            }
+            finally
+            {
+                Directory.Delete(Root, true);
+            }
         }
     }
 }

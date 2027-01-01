@@ -75,7 +75,10 @@ namespace AgentEngine::Interop
                    Left.Key.Type == Right.Key.Type && Left.Key.ClassHandle == Right.Key.ClassHandle &&
                    Left.Value.Type == Right.Value.Type &&
                    Left.Value.ClassHandle == Right.Value.ClassHandle &&
-                   Left.FixedSize == Right.FixedSize;
+                   Left.FixedSize == Right.FixedSize &&
+                   Left.bBytesView == Right.bBytesView &&
+                   Left.Alternatives.size() == Right.Alternatives.size() &&
+                   Left.Alternatives == Right.Alternatives;
         }
 
         std::string DescribeDescriptor(std::type_index Type)
@@ -408,6 +411,23 @@ namespace AgentEngine::Interop
                                            "' has no element type");
                 if (!Entry.MakeSet || !Entry.GetSet)
                     return std::unexpected("Set descriptor for '" + NativeName +
+                                           "' has incomplete callbacks");
+                break;
+            case ValueKind::Bytes:
+                if (!Entry.MakeBytes || !Entry.GetBytes)
+                    return std::unexpected("Bytes descriptor for '" + NativeName +
+                                           "' has incomplete callbacks");
+                break;
+            case ValueKind::Variant:
+                if (Entry.Alternatives.empty())
+                    return std::unexpected("Variant descriptor for '" + NativeName +
+                                           "' has no alternatives");
+                for (const auto& Alternative : Entry.Alternatives)
+                    if (Alternative.Type == typeid(void))
+                        return std::unexpected("Variant descriptor for '" + NativeName +
+                                               "' has an incomplete alternative");
+                if (!Entry.MakeVariant || !Entry.GetVariantIndex || !Entry.GetVariantValue)
+                    return std::unexpected("Variant descriptor for '" + NativeName +
                                            "' has incomplete callbacks");
                 break;
             default:

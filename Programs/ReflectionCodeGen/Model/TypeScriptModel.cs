@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 namespace AgentEngine.ReflectionCodeGen
 {
-    internal enum FTSTypeKind { Void, Boolean, Integer, Number, String, Enum, Struct, Class, Optional, Sequence, FixedArray, Map, Set, Delegate }
+    internal enum FTSTypeKind { Void, Boolean, Integer, Number, String, Enum, Struct, Class, Optional, Sequence, FixedArray, Map, Set, Delegate, Monostate, Variant, ByteBuffer }
 
     internal enum AccessKind { Public, Protected, Private }
 
@@ -28,7 +28,9 @@ namespace AgentEngine.ReflectionCodeGen
         FSType? Value = null,
         int FixedSize = 0,
         bool UniquePtr = false,
-        bool FunctionLiteral = false);
+        bool FunctionLiteral = false,
+        bool ByteView = false,
+        FSType[]? Alternatives = null);
 
     internal sealed record FSTSParameter(string Name, FSType Type, bool Optional);
 
@@ -131,6 +133,8 @@ namespace AgentEngine.ReflectionCodeGen
         public bool IsFinal { get; init; }
         public bool IsAbstract { get; init; }
         public ImmutableArray<(string Key, string Name)> PureVirtuals { get; init; } = [];
+        public bool IsInterface { get; init; }
+        public bool HasVirtualDestructor { get; init; }
 
         internal IEnumerable<FSTSStaticValue> AllStaticValues =>
             StaticValues.Concat(Properties.Where(Property => Property.Static).Select(Property =>

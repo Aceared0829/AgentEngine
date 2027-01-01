@@ -24,7 +24,7 @@ namespace AgentEngine.HeaderTool
             var Headers = new List<HeaderInput>();
             var BodySources = new HashSet<string>(StringComparer.Ordinal);
             var BodyTargets = new HashSet<string>(StringComparer.Ordinal);
-            string? Output = null, Module = null, SourceRoot = null, TypeScriptDirectory = null;
+            string? Output = null, Module = null, SourceRoot = null, TypeScriptDirectory = null, CacheDirectory = null;
             bool Timing = false;
             var Flags = new List<string> { "-xc++", "-std=c++23", "-Wno-pragma-once-outside-header" };
             for (int Index = 0; Index < Args.Length; ++Index)
@@ -32,7 +32,7 @@ namespace AgentEngine.HeaderTool
                 int RequiredCount = Args[Index] switch
                 {
                     "--body" => 2,
-                    "--source-root" or "--header" or "--module" or "--out" or "--ts-dir" or "--virtual-header" => 1,
+                    "--source-root" or "--header" or "--module" or "--out" or "--ts-dir" or "--virtual-header" or "--cache-dir" => 1,
                     _ => 0
                 };
                 if (Args.Length - Index <= RequiredCount)
@@ -56,6 +56,9 @@ namespace AgentEngine.HeaderTool
                         break;
                     case "--ts-dir":
                         TypeScriptDirectory = Path.GetFullPath(Args[++Index]);
+                        break;
+                    case "--cache-dir":
+                        CacheDirectory = Path.GetFullPath(Args[++Index]);
                         break;
                     case "--timing":
                         Timing = true;
@@ -128,7 +131,8 @@ namespace AgentEngine.HeaderTool
             var Pipeline = new GenerationPipeline(Scanner);
             var Result = Pipeline.Run(new GenerationRequest(Module, Root, ExistingHeaders,
                 MissingDiagnostics.HasErrors ? null : Output,
-                MissingDiagnostics.HasErrors ? null : TypeScriptDirectory));
+                MissingDiagnostics.HasErrors ? null : TypeScriptDirectory,
+                CacheDirectory, string.Join("\u001f", Flags)));
 
             var AllDiagnostics = new DiagnosticBag();
             AllDiagnostics.AddRange(MissingDiagnostics.Items);

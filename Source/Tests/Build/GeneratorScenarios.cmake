@@ -25,6 +25,7 @@ foreach(Run IN ITEMS 1 2)
         "${DOTNET}" "${TOOL}"
         --header "${TEST_ROOT}/A.h" --header "${TEST_ROOT}/B.h"
         --source-root "${TEST_ROOT}" --module Probe
+        --cache-dir "${TEST_ROOT}/cache"
         --out "${TEST_ROOT}/run${Run}/Probe.reflection.generated.cpp"
         --ts-dir "${TEST_ROOT}/run${Run}/ts" --timing
         -- "-resource-dir=${RESOURCE}" "-I${INCLUDE}")
@@ -53,6 +54,12 @@ foreach(File IN ITEMS
     endif()
 endforeach()
 
+file(GLOB CacheFiles "${TEST_ROOT}/cache/*.json")
+list(LENGTH CacheFiles CacheCount)
+if(CacheCount LESS 2)
+    message(FATAL_ERROR "Expected cached scan results for both headers, got ${CacheCount}")
+endif()
+
 file(WRITE "${TEST_ROOT}/Multi.h"
     "#include <AgentEngine/Reflection/Annotations.h>\n"
     "AGENT_FUNCTION(TSExport, TSName=\"not-valid\") int BadName();\n"
@@ -69,6 +76,26 @@ if(ErrorCount LESS 3)
 endif()
 if(NOT Err MATCHES "Multi.h:2:[0-9]+: error \\[AHT[0-9]+\\]:")
     message(FATAL_ERROR "Diagnostic does not use file:line:col format:\n${Err}")
+endif()
+
+file(WRITE "${TEST_ROOT}/Invalid.h"
+    "#include <AgentEngine/Reflection/Annotations.h>\n"
+    "#include <variant>\n"
+    "AGENT_INTERFACE(TSExport) class BadInterface {\n"
+    "public:\n"
+    "    virtual ~BadInterface() = default;\n"
+    "    int Data = 0;\n"
+    "    AGENT_FUNCTION(TSExport) virtual int Run() = 0;\n"
+    "};\n"
+    "AGENT_FUNCTION(TSExport) std::variant<int, double> BadVariant(std::variant<int, double> Input);\n")
+run_scan(1 Out Err
+    "${DOTNET}" "${TOOL}" --header "${TEST_ROOT}/Invalid.h" --module Probe
+    -- "-resource-dir=${RESOURCE}" "-I${INCLUDE}")
+if(NOT Err MATCHES "AHT3019")
+    message(FATAL_ERROR "Missing AGENT_INTERFACE diagnostic:\n${Err}")
+endif()
+if(NOT Err MATCHES "AHT3017")
+    message(FATAL_ERROR "Missing ambiguous variant diagnostic:\n${Err}")
 endif()
 
 run_scan(0 Out Err

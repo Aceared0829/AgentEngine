@@ -50,5 +50,8 @@ namespace AgentEngine.ReflectionCodeGen
         public const string InvalidTypeScriptProperty = "AHT3014";
         public const string InvalidTypeScriptFunction = "AHT3015";
         public const string InvalidTypeScriptExport = "AHT3016";
+        public const string AmbiguousTypeScriptVariant = "AHT3017";
+        public const string UnsupportedTypeScriptVariant = "AHT3018";
+        public const string InvalidTypeScriptInterface = "AHT3019";
     }
 }

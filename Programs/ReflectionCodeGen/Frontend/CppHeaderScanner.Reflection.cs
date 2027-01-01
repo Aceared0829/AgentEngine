@@ -167,6 +167,8 @@ namespace AgentEngine.ReflectionCodeGen
                 ("AGENT_CLASS", CXCursor_ClassDecl) => "Class",
                 ("AGENT_STRUCT", CXCursor_StructDecl) => "Struct",
                 ("AGENT_ENUM", CXCursor_EnumDecl) => "Enum",
+                ("AGENT_INTERFACE", CXCursor_ClassDecl) => "Class",
+                ("AGENT_INTERFACE", CXCursor_StructDecl) => "Class",
                 _ => null
             };
             if (Kind == null)
@@ -191,6 +193,37 @@ namespace AgentEngine.ReflectionCodeGen
                 Members.Add(Child);
                 return CXChildVisit_Continue;
             }, default);
+
+            if (Macro == "AGENT_INTERFACE")
+            {
+                bool bVirtualDestructor = false;
+                foreach (var Member in Members)
+                {
+                    if (Member.Kind == CXCursor_FieldDecl &&
+                        clang.Cursor_getStorageClass(Member) != CX_StorageClass.CX_SC_Static)
+                    {
+                        return ErrorReflection<FReflectedType>(Diagnostics, Origin,
+                            $"AGENT_INTERFACE '{Name}' cannot declare non-static data member '{GetSpelling(Member.Spelling)}'",
+                            DiagnosticCodes.InvalidTypeScriptInterface);
+                    }
+                    if (Member.Kind == CXCursor_CXXMethod &&
+                        clang.CXXMethod_isStatic(Member) == 0 &&
+                        clang.CXXMethod_isPureVirtual(Member) == 0)
+                    {
+                        return ErrorReflection<FReflectedType>(Diagnostics, Origin,
+                            $"AGENT_INTERFACE '{Name}' method '{GetSpelling(Member.Spelling)}' must be pure virtual",
+                            DiagnosticCodes.InvalidTypeScriptInterface);
+                    }
+                    if (Member.Kind == CXCursor_Destructor && clang.CXXMethod_isVirtual(Member) != 0)
+                        bVirtualDestructor = true;
+                }
+                if (!bVirtualDestructor)
+                {
+                    return ErrorReflection<FReflectedType>(Diagnostics, Origin,
+                        $"AGENT_INTERFACE '{Name}' requires a virtual destructor",
+                        DiagnosticCodes.InvalidTypeScriptInterface);
+                }
+            }
 
             // 保留声明顺序。每条直接继承边由生成代码完成真实的 C++ 指针调整。
             var Bases = Members.Where(Member => Member.Kind == CXCursor_CXXBaseSpecifier)
@@ -238,7 +271,7 @@ namespace AgentEngine.ReflectionCodeGen
                 }
                 uint StartOffset = GetDeclarationOffset(Marker, Source, Expansions, Members.Select(Member => GetOffset(Member.Extent.Start)));
                 var Target = Members.FirstOrDefault(Member => GetOffset(Member.Extent.Start) == StartOffset);
-                if (Annotation is "AGENT_ENUM" or "AGENT_CLASS" or "AGENT_STRUCT")
+                if (Annotation is "AGENT_ENUM" or "AGENT_CLASS" or "AGENT_STRUCT" or "AGENT_INTERFACE")
                 {
                     continue;
                 }
@@ -320,8 +353,14 @@ namespace AgentEngine.ReflectionCodeGen
             {
                 return ErrorReflection<FReflectedType>(Diagnostics, Origin, $"derived type needs AGENT_GENERATED_BODY()");
             }
+            if (Macro == "AGENT_INTERFACE" && Constructors.Count == 0)
+            {
+                // 抽象接口没有可实例化构造；保留受保护默认签名供 TS 派生类代理选择。
+                Constructors.Add(new FConstructor(Name.Split("::")[^1] + "()", [], 0, []));
+            }
 
-            return new(Name, Kind, BodyLine, [.. Bases], [.. Fields], [.. Methods], [.. Constructors], [.. Values], Origin);
+            return new(Name, Kind, BodyLine, [.. Bases], [.. Fields], [.. Methods], [.. Constructors], [.. Values], Origin,
+                Macro == "AGENT_INTERFACE");
         }
     }
 }

@@ -54,7 +54,15 @@ namespace TsFixture
     std::string NativeTask::Describe() const { return "native"; }
     int NativeTask::ThreadValue(int Input) { return Seed + Input; }
     int NativeTask::ThreadWithCounter(NativeCounter& Counter) { return Counter.Read() + 1; }
+    int NativeTask::SpanValue(std::span<const std::byte> Input)
+    {
+        int Sum = 0;
+        for (std::byte Value : Input)
+            Sum += std::to_integer<int>(Value);
+        return Seed + Sum;
+    }
     int CallTask(NativeTask& Task, int Input) { return Task.Compute(Input); }
+    int CallSpan(NativeTask& Task, std::span<const std::byte> Input) { return Task.SpanValue(Input); }
     int UseTask(NativeTask& Task, const NativeOptions& Input) { return Task.Compute(Input.Count); }
     int TaskDestroyedCount() { return NativeTask::Destroyed.load(std::memory_order_relaxed); }
 
@@ -403,5 +411,73 @@ namespace TsFixture
     int DestroyedCount()
     {
         return NativeCounter::Destroyed.load(std::memory_order_relaxed);
+    }
+
+    int CallWorker(NativeWorker& Worker, int Input)
+    {
+        return Worker.Run(Input);
+    }
+
+    std::variant<int, std::string> EchoVariant(std::variant<int, std::string> Input)
+    {
+        return Input;
+    }
+
+    std::variant<std::monostate, int, std::string> EchoMaybeVariant(
+        std::variant<std::monostate, int, std::string> Input)
+    {
+        return Input;
+    }
+
+    std::variant<NativeCounter*, int> CounterOrNumber(std::variant<NativeCounter*, int> Input)
+    {
+        return Input;
+    }
+
+    std::optional<std::variant<int, std::string>> EchoOptionalVariant(
+        std::optional<std::variant<int, std::string>> Input)
+    {
+        return Input;
+    }
+
+    std::vector<std::variant<int, std::string>> EchoVariantList(
+        std::vector<std::variant<int, std::string>> Input)
+    {
+        return Input;
+    }
+
+    NativeVariantBag EchoVariantBag(NativeVariantBag Input)
+    {
+        return Input;
+    }
+
+    AgentEngine::FByteBuffer EchoBytes(AgentEngine::FByteBuffer Input)
+    {
+        return Input;
+    }
+
+    std::vector<std::byte> EchoByteVector(std::vector<std::byte> Input)
+    {
+        return Input;
+    }
+
+    int SumBytes(std::span<const std::byte> Input)
+    {
+        int Result = 0;
+        for (std::byte Value : Input)
+            Result += std::to_integer<int>(Value);
+        return Result;
+    }
+
+    int SumBytesAsync(std::span<const std::byte> Input, int DelayMs)
+    {
+        if (DelayMs > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(DelayMs));
+        return SumBytes(Input);
+    }
+
+    std::vector<unsigned char> EchoNumericBytes(std::vector<unsigned char> Input)
+    {
+        return Input;
     }
 }
