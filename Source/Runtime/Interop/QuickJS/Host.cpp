@@ -3,11 +3,21 @@
 #include <AgentEngine/Interop/NAPI.h>
 #include "Shim.h"
 
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <exception>
+#include <filesystem>
+#include <fstream>
 #include <memory>
-#include <stdexcept>
 #include <mutex>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -21,15 +31,155 @@ namespace AgentEngine::Interop::QuickJS
         std::vector<std::string> Names;
     };
 
+    namespace
+    {
+        struct TimerEntry
+        {
+            std::uint32_t Id = 0;
+            JSValue Callback = JS_UNDEFINED;
+            std::vector<JSValue> Args;
+            std::chrono::steady_clock::time_point Due{};
+            std::chrono::milliseconds Interval{0};
+            bool bRepeat = false;
+        };
+
+        bool NormalizeModuleName(std::string_view Base, std::string_view Spec, std::string& Out)
+        {
+            if (Spec.empty())
+                return false;
+            if (Spec.front() == '/')
+                return false;
+            for (char Character : Spec)
+                if (Character == '\\' || Character == ':' || Character == '\0')
+                    return false;
+
+            std::string Combined;
+            const bool bRelative = Spec == "." || Spec == ".." ||
+                                   Spec.starts_with("./") || Spec.starts_with("../");
+            if (bRelative)
+            {
+                const auto Slash = Base.find_last_of('/');
+                const std::string_view BaseDirectory =
+                    Slash == std::string_view::npos ? std::string_view{} : Base.substr(0, Slash);
+                Combined.reserve(BaseDirectory.size() + 1 + Spec.size());
+                if (!BaseDirectory.empty())
+                {
+                    Combined.append(BaseDirectory);
+                    Combined.push_back('/');
+                }
+                Combined.append(Spec);
+            }
+            else
+                Combined.assign(Spec);
+
+            std::vector<std::string_view> Parts;
+            std::size_t Start = 0;
+            while (Start <= Combined.size())
+            {
+                const auto End = Combined.find('/', Start);
+                const std::string_view Part = End == std::string::npos
+                    ? std::string_view(Combined).substr(Start)
+                    : std::string_view(Combined).substr(Start, End - Start);
+                if (!Part.empty() && Part != ".")
+                {
+                    if (Part == "..")
+                    {
+                        if (Parts.empty())
+                            return false;
+                        Parts.pop_back();
+                    }
+                    else
+                        Parts.push_back(Part);
+                }
+                if (End == std::string::npos)
+                    break;
+                Start = End + 1;
+            }
+            if (Parts.empty())
+                return false;
+
+            Out.clear();
+            for (std::size_t Index = 0; Index < Parts.size(); ++Index)
+            {
+                if (Index != 0)
+                    Out.push_back('/');
+                Out.append(Parts[Index]);
+            }
+            return true;
+        }
+
+        JSModuleDef* EvaluateModuleSource(JSContext* Context, const std::string& Name,
+                                          std::string_view Source)
+        {
+            JSValue Result = JS_Eval(Context, Source.data(), Source.size(), Name.c_str(),
+                                     JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+            if (JS_IsException(Result))
+                return nullptr;
+            if (!JS_IsModule(Result))
+            {
+                JS_FreeValue(Context, Result);
+                JS_ThrowTypeError(Context, "module source '%s' did not compile to a module",
+                                  Name.c_str());
+                return nullptr;
+            }
+            JSModuleDef* Module = static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(Result));
+            JS_FreeValue(Context, Result);
+            return Module;
+        }
+
+        Host::Impl* OwnerFromFunctionData(JSContext* Context, JSValue* FunctionData)
+        {
+            if (!FunctionData)
+                return nullptr;
+            std::int64_t Raw = 0;
+            if (JS_ToBigInt64(Context, &Raw, FunctionData[0]) < 0)
+            {
+                JS_FreeValue(Context, JS_GetException(Context));
+                return nullptr;
+            }
+            return reinterpret_cast<Host::Impl*>(static_cast<std::uintptr_t>(Raw));
+        }
+
+        JSValue ConsoleFunction(JSContext* Context, JSValueConst, int ArgCount,
+                                JSValueConst* Args, int Magic, JSValue* FunctionData);
+        JSValue TimerFunction(JSContext* Context, JSValueConst, int ArgCount,
+                              JSValueConst* Args, int Magic, JSValue* FunctionData);
+    }
+
     struct Host::Impl
     {
+        explicit Impl(HostOptions InOptions)
+            : Options(std::move(InOptions))
+        {
+            Pool = Options.ThreadPool ? Options.ThreadPool
+                                      : std::make_shared<AgentEngine::FThreadPool>(Options.WorkerThreads);
+            Logger = Options.Logger ? Options.Logger : std::make_shared<AgentEngine::FLogger>();
+            if (Options.LogSink)
+                Logger->AddSink(Options.LogSink);
+        }
+
+        HostOptions Options;
+        std::shared_ptr<AgentEngine::FThreadPool> Pool;
+        std::shared_ptr<AgentEngine::FLogger> Logger;
         JSRuntime* Runtime = nullptr;
         JSContext* Context = nullptr;
         std::unordered_map<std::string, std::unique_ptr<ModuleEntry>> Modules;
         std::unordered_map<JSModuleDef*, ModuleEntry*> ByModule;
         std::vector<JSValue> PendingModules;
+        std::vector<std::pair<std::string, Registry>> Mounted;
+        std::unordered_map<std::string, std::string> VirtualModules;
+        std::vector<std::filesystem::path> SearchRoots;
+        std::vector<napi_env> Envs;
+        napi_env LastCreatedEnv = nullptr;
+        std::unordered_map<std::uint32_t, TimerEntry> Timers;
+        std::uint32_t NextTimerId = 1;
         std::string Error;
         bool bError = false;
+
+        void Log(ELogLevel Level, std::string_view Category, std::string_view Message)
+        {
+            Logger->Log(Level, Category, Message);
+        }
 
         void CheckPendingModules()
         {
@@ -64,9 +214,40 @@ namespace AgentEngine::Interop::QuickJS
         void SetValueError(JSValue Value, const char* Fallback)
         {
             const char* Text = JS_ToCString(Context, Value);
-            SetError(Text && Text[0] != '\0' ? std::string(Text) : std::string(Fallback));
+            std::string Message = Text && Text[0] != '\0' ? std::string(Text) : std::string(Fallback);
             if (Text)
                 JS_FreeCString(Context, Text);
+
+            if (!JS_IsObject(Value))
+            {
+                SetError(std::move(Message));
+                return;
+            }
+            JSValue Stack = JS_GetPropertyStr(Context, Value, "stack");
+            if (JS_IsException(Stack))
+            {
+                JS_FreeValue(Context, JS_GetException(Context));
+                SetError(std::move(Message));
+                return;
+            }
+            if (!JS_IsUndefined(Stack) && !JS_IsNull(Stack))
+            {
+                const char* StackText = JS_ToCString(Context, Stack);
+                if (StackText)
+                {
+                    if (StackText[0] != '\0')
+                    {
+                        if (!Message.empty() && Message.back() != '\n')
+                            Message.push_back('\n');
+                        Message += StackText;
+                    }
+                    JS_FreeCString(Context, StackText);
+                }
+                else
+                    JS_FreeValue(Context, JS_GetException(Context));
+            }
+            JS_FreeValue(Context, Stack);
+            SetError(std::move(Message));
         }
 
         void SetException()
@@ -75,24 +256,221 @@ namespace AgentEngine::Interop::QuickJS
             SetValueError(Exception, "QuickJS exception");
             JS_FreeValue(Context, Exception);
         }
+
+        void FreeTimer(JSContext* Ctx, TimerEntry& Entry)
+        {
+            if (!Ctx)
+                return;
+            if (!JS_IsUndefined(Entry.Callback))
+                JS_FreeValue(Ctx, Entry.Callback);
+            Entry.Callback = JS_UNDEFINED;
+            for (JSValue Arg : Entry.Args)
+                JS_FreeValue(Ctx, Arg);
+            Entry.Args.clear();
+        }
+
+        void ClearTimer(JSContext* Ctx, std::uint32_t Id)
+        {
+            auto It = Timers.find(Id);
+            if (It == Timers.end())
+                return;
+            FreeTimer(Ctx, It->second);
+            Timers.erase(It);
+        }
+
+        void ClearTimers(JSContext* Ctx)
+        {
+            if (!Ctx)
+                return;
+            for (auto& [Id, Entry] : Timers)
+                FreeTimer(Ctx, Entry);
+            Timers.clear();
+        }
+
+        std::uint32_t SetTimer(JSContext* Ctx, JSValueConst Callback,
+                               std::chrono::milliseconds Delay, bool bRepeat,
+                               std::vector<JSValue> Args)
+        {
+            std::uint32_t Id = NextTimerId++;
+            if (NextTimerId == 0)
+                NextTimerId = 1;
+            TimerEntry Entry;
+            Entry.Id = Id;
+            Entry.Callback = JS_DupValue(Ctx, Callback);
+            Entry.Args = std::move(Args);
+            Entry.Due = std::chrono::steady_clock::now() + Delay;
+            Entry.Interval = Delay;
+            Entry.bRepeat = bRepeat;
+            Timers.emplace(Id, std::move(Entry));
+            return Id;
+        }
+
+        std::optional<std::chrono::milliseconds> NextTimerDelay() const
+        {
+            if (Timers.empty())
+                return std::nullopt;
+            auto Earliest = Timers.begin()->second.Due;
+            for (const auto& [Id, Entry] : Timers)
+                if (Entry.Due < Earliest)
+                    Earliest = Entry.Due;
+            const auto Now = std::chrono::steady_clock::now();
+            if (Earliest <= Now)
+                return std::chrono::milliseconds(0);
+            return std::chrono::ceil<std::chrono::milliseconds>(Earliest - Now);
+        }
+
+        bool FireDueTimers()
+        {
+            if (!Context || Timers.empty())
+                return false;
+            const auto Now = std::chrono::steady_clock::now();
+            std::vector<std::uint32_t> Due;
+            for (const auto& [Id, Entry] : Timers)
+                if (Entry.Due <= Now)
+                    Due.push_back(Id);
+            std::sort(Due.begin(), Due.end(), [&](std::uint32_t Left, std::uint32_t Right)
+            {
+                const auto& LeftEntry = Timers.at(Left);
+                const auto& RightEntry = Timers.at(Right);
+                if (LeftEntry.Due != RightEntry.Due)
+                    return LeftEntry.Due < RightEntry.Due;
+                return Left < Right;
+            });
+
+            bool bWork = false;
+            for (std::uint32_t Id : Due)
+            {
+                auto It = Timers.find(Id);
+                if (It == Timers.end())
+                    continue;
+                TimerEntry& Entry = It->second;
+                JSValue Callback = JS_DupValue(Context, Entry.Callback);
+                std::vector<JSValue> Args;
+                Args.reserve(Entry.Args.size());
+                for (JSValue Arg : Entry.Args)
+                    Args.push_back(JS_DupValue(Context, Arg));
+                const bool bRepeat = Entry.bRepeat;
+                const auto Interval = Entry.Interval;
+                if (!bRepeat)
+                {
+                    FreeTimer(Context, Entry);
+                    Timers.erase(It);
+                }
+                else
+                    Entry.Due = std::chrono::steady_clock::now() + Interval;
+
+                JSValue Result = JS_Call(Context, Callback, JS_UNDEFINED,
+                                         static_cast<int>(Args.size()), Args.data());
+                for (JSValue Arg : Args)
+                    JS_FreeValue(Context, Arg);
+                JS_FreeValue(Context, Callback);
+                bWork = true;
+                if (JS_IsException(Result))
+                {
+                    SetException();
+                    JS_FreeValue(Context, Result);
+                    return true;
+                }
+                JS_FreeValue(Context, Result);
+            }
+            return bWork;
+        }
+
+        void OnEnvCreated(napi_env Env)
+        {
+            LastCreatedEnv = Env;
+            AttachEnvThreadPool(Env, Pool);
+        }
+
+        void InstallConsole(JSContext* Ctx)
+        {
+            JSValue Global = JS_GetGlobalObject(Ctx);
+            JSValue Console = JS_NewObject(Ctx);
+            JSValue OwnerValue = JS_NewBigInt64(
+                Ctx, static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(this)));
+            struct FEntry
+            {
+                const char* Name;
+                int Magic;
+            };
+            static constexpr FEntry Entries[] = {
+                {"debug", 0}, {"log", 1}, {"info", 2}, {"warn", 3}, {"error", 4}};
+            for (const FEntry& Entry : Entries)
+            {
+                JSValue Data[1] = {OwnerValue};
+                JSValue Function = JS_NewCFunctionData(Ctx, &ConsoleFunction, 1, Entry.Magic, 1, Data);
+                JS_SetPropertyStr(Ctx, Console, Entry.Name, Function);
+            }
+            JS_FreeValue(Ctx, OwnerValue);
+            JS_SetPropertyStr(Ctx, Global, "console", Console);
+            JS_FreeValue(Ctx, Global);
+        }
+
+        void InstallTimers(JSContext* Ctx)
+        {
+            JSValue Global = JS_GetGlobalObject(Ctx);
+            JSValue OwnerValue = JS_NewBigInt64(
+                Ctx, static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(this)));
+            struct FEntry
+            {
+                const char* Name;
+                int Magic;
+                int Length;
+            };
+            static constexpr FEntry Entries[] = {
+                {"setTimeout", 0, 2},
+                {"clearTimeout", 2, 1},
+                {"setInterval", 1, 2},
+                {"clearInterval", 3, 1}};
+            for (const FEntry& Entry : Entries)
+            {
+                JSValue Data[1] = {OwnerValue};
+                JSValue Function =
+                    JS_NewCFunctionData(Ctx, &TimerFunction, Entry.Length, Entry.Magic, 1, Data);
+                JS_SetPropertyStr(Ctx, Global, Entry.Name, Function);
+            }
+            JS_FreeValue(Ctx, OwnerValue);
+            JS_FreeValue(Ctx, Global);
+        }
+
+        bool InstallGlobals()
+        {
+            const char* Setup =
+                "if (typeof Symbol.dispose === 'undefined') "
+                "{ Object.defineProperty(Symbol, 'dispose', "
+                "{ value: Symbol.for('Symbol.dispose'), configurable: true }); }";
+            JSValue Result = JS_Eval(Context, Setup, std::strlen(Setup), "<setup>",
+                                     JS_EVAL_TYPE_GLOBAL);
+            if (JS_IsException(Result))
+            {
+                SetException();
+                JS_FreeValue(Context, Result);
+                return false;
+            }
+            JS_FreeValue(Context, Result);
+            InstallConsole(Context);
+            InstallTimers(Context);
+            return true;
+        }
+
+        bool MountInternal(const std::string& Name, Registry& Source, bool bRemember);
+        bool ResetContext();
     };
 
     namespace
     {
-        std::mutex ModuleOwnerMutex;
-        std::unordered_map<JSModuleDef*, Host::Impl*> ModuleOwners;
         thread_local Host::Impl* PendingHost = nullptr;
         thread_local Registry* PendingRegistry = nullptr;
 
         extern "C" int ModuleInit(JSContext* Ctx, JSModuleDef* Module)
         {
-            Host::Impl* Owner = nullptr;
-            {
-                std::lock_guard Lock(ModuleOwnerMutex);
-                auto It = ModuleOwners.find(Module);
-                if (It != ModuleOwners.end())
-                    Owner = It->second;
-            }
+            JSValue Private = JS_GetModulePrivateValue(Ctx, Module);
+            std::int64_t Raw = 0;
+            const int Status = JS_ToBigInt64(Ctx, &Raw, Private);
+            JS_FreeValue(Ctx, Private);
+            if (Status < 0)
+                return -1;
+            Host::Impl* Owner = reinterpret_cast<Host::Impl*>(static_cast<std::uintptr_t>(Raw));
             if (!Owner)
                 return -1;
             auto EntryIt = Owner->ByModule.find(Module);
@@ -114,28 +492,332 @@ namespace AgentEngine::Interop::QuickJS
         {
             if (PendingHost && PendingRegistry)
             {
+                PendingHost->OnEnvCreated(Env);
                 if (auto Status = AgentEngine::Interop::Export(*PendingRegistry, Env, &Exports); !Status)
                     PendingHost->SetError(Status.error());
             }
             return Exports;
         }
 
-        JSModuleDef* LoadModule(JSContext*, const char* Name, void* Opaque)
+        extern "C" char* NormalizeModule(JSContext* Ctx, const char* BaseName,
+                                         const char* Name, void* Opaque)
+        {
+            auto* Owner = static_cast<Host::Impl*>(Opaque);
+            if (!Owner || !Name)
+            {
+                JS_ThrowReferenceError(Ctx, "invalid module specifier");
+                return nullptr;
+            }
+            std::string Normalized;
+            if (!NormalizeModuleName(BaseName ? BaseName : "", Name, Normalized))
+            {
+                JS_ThrowReferenceError(Ctx, "invalid module specifier '%s'", Name);
+                return nullptr;
+            }
+            return js_strdup(Ctx, Normalized.c_str());
+        }
+
+        JSModuleDef* LoadModule(JSContext* Ctx, const char* Name, void* Opaque)
         {
             auto* Owner = static_cast<Host::Impl*>(Opaque);
             if (!Owner || !Name)
                 return nullptr;
-            auto It = Owner->Modules.find(Name);
-            return It == Owner->Modules.end() ? nullptr : It->second->Module;
+            std::string Normalized;
+            if (!NormalizeModuleName("", Name, Normalized))
+            {
+                JS_ThrowReferenceError(Ctx, "invalid module specifier '%s'", Name);
+                return nullptr;
+            }
+            if (auto It = Owner->Modules.find(Normalized); It != Owner->Modules.end())
+                return It->second->Module;
+            if (auto It = Owner->VirtualModules.find(Normalized); It != Owner->VirtualModules.end())
+                return EvaluateModuleSource(Ctx, Normalized, It->second);
+
+            for (const auto& Root : Owner->SearchRoots)
+            {
+                std::error_code ErrorCode;
+                const auto Candidate = Root / std::filesystem::path(Normalized);
+                if (!std::filesystem::is_regular_file(Candidate, ErrorCode) || ErrorCode)
+                    continue;
+                const auto Canonical = std::filesystem::canonical(Candidate, ErrorCode);
+                if (ErrorCode)
+                    continue;
+                const auto RootCanonical = std::filesystem::canonical(Root, ErrorCode);
+                if (ErrorCode)
+                    continue;
+                const auto Relative = Canonical.lexically_relative(RootCanonical);
+                bool bEscapes = Relative.empty() || Relative.is_absolute();
+                if (!bEscapes)
+                    for (const auto& Part : Relative)
+                        if (Part == "..")
+                        {
+                            bEscapes = true;
+                            break;
+                        }
+                if (bEscapes)
+                    continue;
+                std::ifstream Stream(Canonical, std::ios::binary);
+                if (!Stream)
+                    continue;
+                std::ostringstream Buffer;
+                Buffer << Stream.rdbuf();
+                if (!Stream.good() && !Stream.eof())
+                    continue;
+                return EvaluateModuleSource(Ctx, Normalized, Buffer.str());
+            }
+            JS_ThrowReferenceError(Ctx, "could not load module '%s'", Normalized.c_str());
+            return nullptr;
+        }
+
+        JSValue ConsoleFunction(JSContext* Context, JSValueConst, int ArgCount,
+                                JSValueConst* Args, int Magic, JSValue* FunctionData)
+        {
+            Host::Impl* Owner = OwnerFromFunctionData(Context, FunctionData);
+            if (!Owner)
+                return JS_UNDEFINED;
+            std::string Message;
+            for (int Index = 0; Index < ArgCount; ++Index)
+            {
+                if (Index != 0)
+                    Message.push_back(' ');
+                const char* Text = JS_ToCString(Context, Args[Index]);
+                if (Text)
+                {
+                    Message += Text;
+                    JS_FreeCString(Context, Text);
+                }
+                else
+                {
+                    JS_FreeValue(Context, JS_GetException(Context));
+                    Message += "<unprintable>";
+                }
+            }
+            ELogLevel Level = ELogLevel::Info;
+            switch (Magic)
+            {
+                case 0: Level = ELogLevel::Debug; break;
+                case 1: Level = ELogLevel::Info; break;
+                case 2: Level = ELogLevel::Info; break;
+                case 3: Level = ELogLevel::Warn; break;
+                case 4: Level = ELogLevel::Error; break;
+                default: break;
+            }
+            Owner->Log(Level, "console", Message);
+            return JS_UNDEFINED;
+        }
+
+        JSValue TimerFunction(JSContext* Context, JSValueConst, int ArgCount,
+                              JSValueConst* Args, int Magic, JSValue* FunctionData)
+        {
+            Host::Impl* Owner = OwnerFromFunctionData(Context, FunctionData);
+            if (!Owner)
+                return JS_UNDEFINED;
+            if (Magic == 2 || Magic == 3)
+            {
+                if (ArgCount >= 1)
+                {
+                    std::uint32_t Id = 0;
+                    if (JS_ToUint32(Context, &Id, Args[0]) < 0)
+                        JS_FreeValue(Context, JS_GetException(Context));
+                    else
+                        Owner->ClearTimer(Context, Id);
+                }
+                return JS_UNDEFINED;
+            }
+            if (ArgCount < 1 || !JS_IsFunction(Context, Args[0]))
+            {
+                JS_ThrowTypeError(Context, "timer callback must be a function");
+                return JS_EXCEPTION;
+            }
+            std::int32_t Delay = 0;
+            if (ArgCount >= 2 && JS_ToInt32(Context, &Delay, Args[1]) < 0)
+                JS_FreeValue(Context, JS_GetException(Context));
+            if (Delay < 0)
+                Delay = 0;
+            std::vector<JSValue> TimerArgs;
+            TimerArgs.reserve(static_cast<std::size_t>(std::max(0, ArgCount - 2)));
+            for (int Index = 2; Index < ArgCount; ++Index)
+                TimerArgs.push_back(JS_DupValue(Context, Args[Index]));
+            const std::uint32_t Id = Owner->SetTimer(
+                Context, Args[0], std::chrono::milliseconds(Delay), Magic == 1, std::move(TimerArgs));
+            return JS_NewUint32(Context, Id);
         }
     }
 
+    bool Host::Impl::MountInternal(const std::string& Name, Registry& Source, bool bRemember)
+    {
+        Error.clear();
+        bError = false;
+        std::string Normalized;
+        if (!NormalizeModuleName("", Name, Normalized))
+        {
+            SetError("Invalid module name: " + Name);
+            return false;
+        }
+        if (Modules.find(Normalized) != Modules.end())
+        {
+            SetError("Module already mounted: " + Normalized);
+            return false;
+        }
+
+        LastCreatedEnv = nullptr;
+        PendingHost = this;
+        PendingRegistry = &Source;
+        JSValue Exports = JS_NewNapiAddon(Context, &InitAddon);
+        PendingHost = nullptr;
+        PendingRegistry = nullptr;
+
+        const auto CleanupEnv = [this]()
+        {
+            if (LastCreatedEnv)
+            {
+                ShutdownEnv(LastCreatedEnv);
+                LastCreatedEnv = nullptr;
+            }
+        };
+
+        if (JS_IsException(Exports))
+        {
+            SetException();
+            CleanupEnv();
+            return false;
+        }
+        if (bError)
+        {
+            JS_FreeValue(Context, Exports);
+            CleanupEnv();
+            return false;
+        }
+
+        auto Entry = std::make_unique<ModuleEntry>();
+        Entry->Exports = Exports;
+        JSPropertyEnum* Properties = nullptr;
+        std::uint32_t Count = 0;
+        if (JS_GetOwnPropertyNames(Context, &Properties, &Count, Exports, JS_GPN_STRING_MASK) < 0)
+        {
+            SetException();
+            JS_FreeValue(Context, Exports);
+            CleanupEnv();
+            return false;
+        }
+        for (std::uint32_t Index = 0; Index < Count; ++Index)
+        {
+            const char* Text = JS_AtomToCString(Context, Properties[Index].atom);
+            if (Text)
+                Entry->Names.emplace_back(Text);
+            if (Text)
+                JS_FreeCString(Context, Text);
+        }
+        JS_FreePropertyEnum(Context, Properties, Count);
+
+        JSModuleDef* Module = JS_NewCModule(Context, Normalized.c_str(), &ModuleInit);
+        if (!Module)
+        {
+            SetException();
+            JS_FreeValue(Context, Exports);
+            CleanupEnv();
+            return false;
+        }
+        JSValue OwnerValue = JS_NewBigInt64(
+            Context, static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(this)));
+        if (JS_IsException(OwnerValue))
+        {
+            SetException();
+            JS_FreeValue(Context, Exports);
+            CleanupEnv();
+            return false;
+        }
+        JS_SetModulePrivateValue(Context, Module, OwnerValue);
+        for (const std::string& ExportName : Entry->Names)
+        {
+            if (JS_AddModuleExport(Context, Module, ExportName.c_str()) < 0)
+            {
+                SetException();
+                JS_FreeValue(Context, Exports);
+                CleanupEnv();
+                return false;
+            }
+        }
+
+        Entry->Module = Module;
+        ModuleEntry* RawEntry = Entry.get();
+        ByModule.emplace(Module, RawEntry);
+        Modules.emplace(Normalized, std::move(Entry));
+        if (LastCreatedEnv)
+        {
+            Envs.push_back(LastCreatedEnv);
+            LastCreatedEnv = nullptr;
+        }
+        if (bRemember)
+            Mounted.emplace_back(Normalized, Source);
+
+        JSValue Global = JS_GetGlobalObject(Context);
+        JS_SetPropertyStr(Context, Global, Normalized.c_str(), JS_DupValue(Context, Exports));
+        JS_FreeValue(Context, Global);
+        return true;
+    }
+
+    bool Host::Impl::ResetContext()
+    {
+        Error.clear();
+        bError = false;
+        ClearTimers(Context);
+        for (napi_env Env : Envs)
+            ShutdownEnv(Env);
+        Envs.clear();
+        if (LastCreatedEnv)
+        {
+            ShutdownEnv(LastCreatedEnv);
+            LastCreatedEnv = nullptr;
+        }
+        if (Context)
+        {
+            for (JSValue Pending : PendingModules)
+                JS_FreeValue(Context, Pending);
+            PendingModules.clear();
+            for (auto& [Name, Entry] : Modules)
+                if (Entry)
+                    JS_FreeValue(Context, Entry->Exports);
+        }
+        Modules.clear();
+        ByModule.clear();
+        if (Context)
+        {
+            JS_FreeContext(Context);
+            Context = nullptr;
+        }
+        Context = JS_NewContext(Runtime);
+        if (!Context)
+        {
+            SetError("JS_NewContext failed");
+            return false;
+        }
+        if (!InstallGlobals())
+            return false;
+        for (auto& [Name, Source] : Mounted)
+        {
+            if (!MountInternal(Name, Source, false))
+                return false;
+        }
+        return true;
+    }
+
     Host::Host()
-        : State(std::make_unique<Impl>())
+        : Host(HostOptions{})
+    {
+    }
+
+    Host::Host(HostOptions Options)
+        : State(std::make_unique<Impl>(std::move(Options)))
     {
         State->Runtime = JS_NewRuntime();
         if (!State->Runtime)
             throw std::runtime_error("JS_NewRuntime failed");
+        if (State->Options.MemoryLimitBytes)
+            JS_SetMemoryLimit(State->Runtime, State->Options.MemoryLimitBytes);
+        if (State->Options.MaxStackSizeBytes)
+            JS_SetMaxStackSize(State->Runtime, State->Options.MaxStackSizeBytes);
+        JS_SetModuleLoaderFunc(State->Runtime, &NormalizeModule, &LoadModule, State.get());
         State->Context = JS_NewContext(State->Runtime);
         if (!State->Context)
         {
@@ -143,109 +825,102 @@ namespace AgentEngine::Interop::QuickJS
             State->Runtime = nullptr;
             throw std::runtime_error("JS_NewContext failed");
         }
-        JS_SetModuleLoaderFunc(State->Runtime, nullptr, &LoadModule, State.get());
-        // QuickJS-NG 可能没有显式资源管理符号；为 dispose/Symbol.dispose 提供稳定符号。
-        const char* Setup =
-            "if (typeof Symbol.dispose === 'undefined') "
-            "{ Object.defineProperty(Symbol, 'dispose', "
-            "{ value: Symbol.for('Symbol.dispose'), configurable: true }); }";
-        JSValue Result = JS_Eval(State->Context, Setup, std::strlen(Setup), "<setup>", JS_EVAL_TYPE_GLOBAL);
-        if (JS_IsException(Result))
-            State->SetException();
-        JS_FreeValue(State->Context, Result);
+        if (!State->InstallGlobals())
+        {
+            const std::string Error = State->Error;
+            JS_FreeContext(State->Context);
+            JS_FreeRuntime(State->Runtime);
+            State->Context = nullptr;
+            State->Runtime = nullptr;
+            throw std::runtime_error(Error.empty() ? "QuickJS global setup failed" : Error);
+        }
     }
 
     Host::~Host()
     {
-        if (!State || !State->Context)
-        {
-            if (State && State->Runtime)
-                JS_FreeRuntime(State->Runtime);
+        if (!State)
             return;
-        }
-        ShutdownPending();
+        if (State->Context)
         {
-            std::lock_guard Lock(ModuleOwnerMutex);
+            State->ClearTimers(State->Context);
+            for (napi_env Env : State->Envs)
+                ShutdownEnv(Env);
+            State->Envs.clear();
+            if (State->LastCreatedEnv)
+            {
+                ShutdownEnv(State->LastCreatedEnv);
+                State->LastCreatedEnv = nullptr;
+            }
+            for (JSValue Pending : State->PendingModules)
+                JS_FreeValue(State->Context, Pending);
+            State->PendingModules.clear();
             for (auto& [Name, Entry] : State->Modules)
-                if (Entry->Module)
-                    ModuleOwners.erase(Entry->Module);
+                if (Entry)
+                    JS_FreeValue(State->Context, Entry->Exports);
+            State->Modules.clear();
+            State->ByModule.clear();
+            JS_FreeContext(State->Context);
+            State->Context = nullptr;
         }
-        for (JSValue Pending : State->PendingModules)
-            JS_FreeValue(State->Context, Pending);
-        State->PendingModules.clear();
-        for (auto& [Name, Entry] : State->Modules)
-            JS_FreeValue(State->Context, Entry->Exports);
-        State->Modules.clear();
-        State->ByModule.clear();
-        JS_FreeContext(State->Context);
-        JS_FreeRuntime(State->Runtime);
-        State->Context = nullptr;
-        State->Runtime = nullptr;
+        if (State->Runtime)
+        {
+            JS_FreeRuntime(State->Runtime);
+            State->Runtime = nullptr;
+        }
     }
 
     bool Host::MountModule(std::string Name, Registry Source)
     {
+        if (!State || !State->Context)
+            return false;
+        return State->MountInternal(Name, Source, true);
+    }
+
+    bool Host::RegisterVirtualModule(std::string Name, std::string Source)
+    {
+        if (!State)
+            return false;
         State->Error.clear();
         State->bError = false;
-        if (State->Modules.find(Name) != State->Modules.end())
+        std::string Normalized;
+        if (!NormalizeModuleName("", Name, Normalized))
         {
-            State->SetError("Module already mounted: " + Name);
+            State->SetError("Invalid virtual module name: " + Name);
             return false;
         }
-        PendingHost = State.get();
-        PendingRegistry = &Source;
-        JSValue Exports = JS_NewNapiAddon(State->Context, &InitAddon);
-        PendingHost = nullptr;
-        PendingRegistry = nullptr;
-        if (JS_IsException(Exports))
+        if (State->Modules.find(Normalized) != State->Modules.end() ||
+            State->VirtualModules.find(Normalized) != State->VirtualModules.end())
         {
-            State->SetException();
+            State->SetError("Module already registered: " + Normalized);
             return false;
         }
-        if (State->bError)
+        State->VirtualModules.emplace(Normalized, std::move(Source));
+        return true;
+    }
+
+    bool Host::AddSearchRoot(std::string Root)
+    {
+        if (!State)
+            return false;
+        State->Error.clear();
+        State->bError = false;
+        std::error_code ErrorCode;
+        auto Absolute = std::filesystem::absolute(Root, ErrorCode);
+        if (ErrorCode)
         {
-            JS_FreeValue(State->Context, Exports);
+            State->SetError("Invalid search root: " + Root);
             return false;
         }
-        auto Entry = std::make_unique<ModuleEntry>();
-        Entry->Exports = Exports;
-        JSPropertyEnum* Properties = nullptr;
-        uint32_t Count = 0;
-        if (JS_GetOwnPropertyNames(State->Context, &Properties, &Count, Exports, JS_GPN_STRING_MASK) < 0)
+        auto Canonical = std::filesystem::canonical(Absolute, ErrorCode);
+        if (ErrorCode || !std::filesystem::is_directory(Canonical, ErrorCode) || ErrorCode)
         {
-            State->SetException();
-            JS_FreeValue(State->Context, Exports);
+            State->SetError("Search root is not a directory: " + Root);
             return false;
         }
-        for (uint32_t Index = 0; Index < Count; ++Index)
-        {
-            const char* Text = JS_AtomToCString(State->Context, Properties[Index].atom);
-            if (Text)
-                Entry->Names.emplace_back(Text);
-            if (Text)
-                JS_FreeCString(State->Context, Text);
-        }
-        JS_FreePropertyEnum(State->Context, Properties, Count);
-        JSModuleDef* Module = JS_NewCModule(State->Context, Name.c_str(), &ModuleInit);
-        if (!Module)
-        {
-            State->SetException();
-            JS_FreeValue(State->Context, Exports);
-            return false;
-        }
-        for (const std::string& ExportName : Entry->Names)
-            JS_AddModuleExport(State->Context, Module, ExportName.c_str());
-        Entry->Module = Module;
-        ModuleEntry* RawEntry = Entry.get();
-        State->ByModule.emplace(Module, RawEntry);
-        State->Modules.emplace(Name, std::move(Entry));
-        {
-            std::lock_guard Lock(ModuleOwnerMutex);
-            ModuleOwners.emplace(Module, State.get());
-        }
-        JSValue Global = JS_GetGlobalObject(State->Context);
-        JS_SetPropertyStr(State->Context, Global, Name.c_str(), JS_DupValue(State->Context, Exports));
-        JS_FreeValue(State->Context, Global);
+        for (const auto& Existing : State->SearchRoots)
+            if (Existing == Canonical)
+                return true;
+        State->SearchRoots.push_back(std::move(Canonical));
         return true;
     }
 
@@ -255,7 +930,8 @@ namespace AgentEngine::Interop::QuickJS
         State->bError = false;
         std::string Code(Source);
         std::string Filename(Name);
-        JSValue Result = JS_Eval(State->Context, Code.data(), Code.size(), Filename.c_str(), JS_EVAL_TYPE_MODULE);
+        JSValue Result = JS_Eval(State->Context, Code.data(), Code.size(), Filename.c_str(),
+                                 JS_EVAL_TYPE_MODULE);
         if (JS_IsException(Result))
         {
             State->SetException();
@@ -276,7 +952,6 @@ namespace AgentEngine::Interop::QuickJS
             }
             if (PromiseState == JS_PROMISE_PENDING)
             {
-                // 延迟求值的顶层 await 模块可能稍后拒绝，保留 Promise 并在后续 Tick/Pump 中持续检查。
                 State->PendingModules.push_back(Result);
                 return !State->bError;
             }
@@ -287,9 +962,11 @@ namespace AgentEngine::Interop::QuickJS
 
     bool Host::Tick()
     {
-        bool bWork = AgentEngine::Interop::QuickJS::PumpPending();
+        bool bWork = State->FireDueTimers();
+        for (napi_env Env : State->Envs)
+            bWork = PumpEnv(Env) || bWork;
         JSContext* JobContext = nullptr;
-        int Status = JS_ExecutePendingJob(State->Runtime, &JobContext);
+        const int Status = JS_ExecutePendingJob(State->Runtime, &JobContext);
         if (Status < 0)
         {
             State->SetException();
@@ -371,6 +1048,18 @@ namespace AgentEngine::Interop::QuickJS
             State->SetException();
         JS_FreeValue(State->Context, Value);
         return Result > 0;
+    }
+
+    std::optional<std::chrono::milliseconds> Host::NextTimerDelay() const
+    {
+        return State ? State->NextTimerDelay() : std::nullopt;
+    }
+
+    bool Host::Reset()
+    {
+        if (!State || !State->Context)
+            return false;
+        return State->ResetContext();
     }
 
     bool Host::HasError() const { return State && State->bError; }

@@ -181,18 +181,25 @@ ctest --test-dir build/quickjs-debug -R '^AgentEngine\.InteropQuickJS$' --output
 内嵌宿主 API 位于 `<AgentEngine/Interop/QuickJS/Host.h>`：
 
 ```cpp
-AgentEngine::Interop::QuickJS::Host Host;
+AgentEngine::Interop::QuickJS::HostOptions Options;
+Options.ThreadPool = SharedPool;          // 可选：注入共享 FThreadPool
+Options.LogSink = [](const AgentEngine::FLogRecord& Record) { /* 宿主日志回调 */ };
+AgentEngine::Interop::QuickJS::Host Host(Options);
 Host.MountModule("AgentTsFixture", std::move(Registry));
-Host.ExecuteModule(SuiteSource, "shared-acceptance.mjs");
+Host.RegisterVirtualModule("app/util.mjs", "export const value = 42;");
+Host.AddSearchRoot("/sandbox/modules");   // 可选：本地沙箱根目录
+Host.ExecuteModule(SuiteSource, "app/main.mjs");
 while (!Host.ReadGlobalBool("__agentAcceptanceDone"))
     Host.Pump();
 ```
 
-`MountModule` 把 Registry 导出同时注册为 C 模块和 `globalThis[name]`；`ExecuteModule` 以 ESM 执行源码；`Tick`/`Pump` 处理当前已就绪的微任务、TSFN 调用和异步工作完成回调，不等待未来到达的工作线程事件，宿主需在自己的事件循环中重复驱动。QuickJS 的 N-API 缺少线程安全函数与异步工作接口，由 `Interop/QuickJS/Shim` 补齐，并在回调前打开 N-API handle scope。
+`HostOptions` 可注入共享 `Core::FThreadPool`、`Core::FLogger`/`FLogSink`、自有 worker 数以及 QuickJS 内存/栈上限；未注入线程池时每个 Host 创建自有线程池。`MountModule` 把 Registry 导出注册为 C 模块和 `globalThis[name]`，同一 Host 可挂载多个模块；模块加载器优先命中已挂载原生模块，其次查 `RegisterVirtualModule` 的内存 VFS，最后在 `AddSearchRoot` 的沙箱根目录中查找文件，`./`/`../` 会被规范化并拒绝越界路径。`ExecuteModule` 以 ESM 执行源码；`Tick`/`Pump` 推进定时器、TSFN 调用、异步工作完成回调和 QuickJS 微任务；`NextTimerDelay()` 返回下一个定时器到期时间。宿主销毁或 `Reset()` 时取消未完成异步工作、等待任务结束、释放定时器回调并清理环境；`Reset()` 会重建上下文并按原顺序重新挂载模块。`LastError()` 保留 JS 异常的 `error.stack`。
 
-共享验收套件位于 `Source/Tests/Interop/shared-acceptance.mjs`，不依赖 Node 模块或定时器；Node 后端的 `AgentEngine.InteropSharedNode` 和 QuickJS 后端的 `AgentEngine.InteropQuickJS` 执行同一套函数、结构体、容器、类句柄、继承、委托/事件、`TSAsync`、跨线程多播和 `TSThreadSafe` 用例。QuickJS 测试不启动 Node，也不需要 Node 头文件。
+`Shim` 的事件队列已按 `napi_env` 隔离为 `EnvEventLoop`，不再使用进程级全局队列/锁；`napi_queue_async_work` 由 `Core::FThreadPool` 执行，关闭时等待任务结束并以 `napi_cancelled` 完成回调。同一进程内多个 Host 可并发或交替 `Pump` 并独立销毁。`console.{debug,log,info,warn,error}` 桥接到 `Core::FLogger`，`setTimeout`/`clearTimeout`/`setInterval`/`clearInterval` 由单调时钟驱动。
 
-边界：shim 的事件队列按单宿主/进程设计；宿主销毁前必须让仍持有原生回调的外部线程停止进入脚本。QuickJS 的 N-API 不是 Node 的完整实现，Node 特有 API 不在承诺范围。
+共享验收套件位于 `Source/Tests/Interop/shared-acceptance.mjs`，不依赖 Node 模块或定时器；Node 后端的 `AgentEngine.InteropSharedNode` 和 QuickJS 后端的 `AgentEngine.InteropQuickJS` 执行同一套函数、结构体、容器、类句柄、继承、委托/事件、`TSAsync`、跨线程多播和 `TSThreadSafe` 用例。QuickJS 测试还覆盖多 Host 隔离/并发、异步压力、VFS/沙箱加载与越界拒绝、`console`、定时器、热重载和 `LastError` 栈。QuickJS 测试不启动 Node，也不需要 Node 头文件。
+
+边界：宿主销毁前仍须让持有原生回调的外部线程停止进入脚本（`napi_call_threadsafe_function` 在关闭后返回 `napi_closing`）；QuickJS 的 N-API 不是 Node 的完整实现，Node 特有 API 不在承诺范围。
 
 ## C++ 动态属性与方法
 

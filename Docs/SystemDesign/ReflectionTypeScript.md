@@ -15,7 +15,7 @@ TypeScript 绑定以 Node.js 原生扩展（N-API）运行，与宿主 C++ 代�
 - 浏览器、WASM 与 Node 特有 API（Buffer、Worker、Node 模块加载等）的完整兼容面。
 - 跨进程传输；进程间会话由宿主接入方式另行设计。
 - 接口专用宏（`AGENT_INTERFACE` 保持草案状态）；委托/事件宏 `AGENT_DELEGATE` 已在 D1 实现。
-- QuickJS 宿主未提供的定时器、网络和文件系统模块；共享验收套件不依赖这些能力。
+- QuickJS 宿主未提供的网络和文件系统模块；共享验收套件不依赖这些能力。QuickJS 宿主自身提供 `console` 与单调时钟定时器。
 
 ## 导出声明
 
@@ -217,7 +217,7 @@ TS 创建的实例可以作为指针或引用参数传回 C++，与 C++ 实例�
 - `InvokeSync` 在 JS 线程内联执行，其他线程带超时等待；JS 线程不得同步等待调用方线程，否则返回可能的死锁错误。环境关闭时 `Post` 返回 false、`InvokeSync` 返回 `INTERNAL_ERROR`。
 - 借用对象与宿主服务在调用期间必须有效；`TSAsync` 参数转换在 JS 线程同步完成，并为 JS 持有的对象（含容器、`optional` 与结构体字段内的类句柄）保留保活引用直至异步工作结束。跨线程回派传入的临时借用对象禁止逃逸到 `TSAsync` 调用，否则抛 `INVALID_VALUE`。
 - 同步调用只在参数转换（可能执行 JS getter）全部完成后才进入 `BorrowScope` 活动计数，避免超时清理与 JS getter 重入形成循环等待。
-- QuickJS 后端由 `Interop/QuickJS/Shim` 提供等价的 TSFN、async work、环境清理钩子与类型标签声明，由 JS 线程上的 `PumpPending` 驱动 `CallJs`/`Complete`；延迟求值的顶层 `await` 模块 Promise 由宿主持续追踪，拒绝后通过 `HasError()`/`LastError()` 上报。宿主必须按 D3 宿主 API 循环驱动 `Pump`，否则异步完成不会执行。
+- QuickJS 后端由 `Interop/QuickJS/Shim` 提供等价的 TSFN、async work、环境清理钩子与类型标签声明；事件循环按 `napi_env` 隔离为 `EnvEventLoop`，由 `PumpEnv` 驱动 `CallJs`/`Complete`。延迟求值的顶层 `await` 模块 Promise 由宿主持续追踪，拒绝后通过 `HasError()`/`LastError()` 上报；`LastError()` 保留 `error.stack`。宿主必须按 D3 宿主 API 循环驱动 `Pump`，否则异步完成不会执行。
 
 ## 运行时热路径
 
@@ -283,10 +283,11 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 ## 后端抽象与 QuickJS-NG（D3）
 
 - 三个目标：`AgentEngine::Interop`（后端无关核心）、`AgentEngine::InteropNAPI`（Node 后端）、`AgentEngine::InteropQuickJS`（QuickJS-NG 后端）。生成代码只链接核心目标，`Registry.h` 与 `*.ts.generated.cpp` 不包含 `<node_api.h>` 或 QuickJS 头文件。
-- QuickJS 后端复用 N-API 适配源码，编译时包含 QuickJS 的 `node_api.h`；`Interop/QuickJS/Shim.h/.cpp` 补齐 QuickJS 缺失的 `napi_threadsafe_function` 与 `napi_async_work`，由 JS 线程上的 `PumpPending` 调用 `CallJs`/`Complete`。每次回调前打开 N-API handle scope，保证 `napi_resolve_deferred` 等接口可以创建 `napi_value`。
-- 内嵌宿主 `AgentEngine::Interop::QuickJS::Host`：`MountModule(name, Registry)` 把 `Interop::Export` 的结果注册为 C 模块和 `globalThis[name]`；`ExecuteModule(source, name)` 以 ESM 执行源码；`Tick`/`Pump` 处理 shim 事件与 `JS_ExecutePendingJob`；`ReadGlobalString`/`ReadGlobalBool` 读取结果；`CollectGarbage`、`HasError`、`LastError` 提供诊断。`Pump` 只处理当前已就绪事件，不等待未来到达的工作线程事件，宿主应接入自身事件循环。
-- 共享验收 `Source/Tests/Interop/shared-acceptance.mjs` 不依赖 Node 模块或定时器，Node 与 QuickJS 后端执行同一套函数、结构体、容器、类句柄、继承、委托/事件、`TSAsync`、跨线程多播和 `TSThreadSafe` 用例。QuickJS 测试由 C++ 宿主导入挂载模块并循环 `Pump`，不启动 Node。
-- 边界：shim 的事件队列按单宿主/进程设计；宿主销毁前必须让仍持有原生回调的外部线程停止进入脚本。QuickJS 的 N-API 不是 Node 的完整实现，Node 特有 API 不在承诺范围。
+- QuickJS 后端复用 N-API 适配源码，编译时包含 QuickJS 的 `node_api.h`；`Interop/QuickJS/Shim.h/.cpp` 补齐 QuickJS 缺失的 `napi_threadsafe_function` 与 `napi_async_work`，事件循环按 `napi_env` 隔离，`napi_async_work` 由 `Core::FThreadPool` 执行，关闭时等待任务并以 `napi_cancelled` 完成回调。每次回调前打开 N-API handle scope，保证 `napi_resolve_deferred` 等接口可以创建 `napi_value`。
+- 内嵌宿主 `AgentEngine::Interop::QuickJS::Host`：`HostOptions` 可注入线程池、日志器/Sink、worker 数与内存/栈上限；`MountModule(name, Registry)` 把 `Interop::Export` 的结果注册为 C 模块和 `globalThis[name]`，同一 Host 可挂载多个模块；模块加载器优先原生模块，其次 `RegisterVirtualModule` 的内存 VFS，最后 `AddSearchRoot` 的沙箱根目录，规范化 `./`/`../` 并拒绝越界。`ExecuteModule(source, name)` 以 ESM 执行源码；`Tick`/`Pump` 处理定时器、shim 事件与 `JS_ExecutePendingJob`；`NextTimerDelay()` 查询下一个定时器；`Reset()` 清理上下文并重新挂载模块；`ReadGlobalString`/`ReadGlobalBool` 读取结果；`CollectGarbage`、`HasError`、`LastError` 提供诊断。
+- 内嵌 `console.{debug,log,info,warn,error}` 桥接到 `Core::FLogger`/`FLogSink`；`setTimeout`/`clearTimeout`/`setInterval`/`clearInterval` 使用单调时钟并由 `Tick`/`Pump` 推进，宿主销毁或 `Reset()` 时释放全部定时器回调引用。
+- 共享验收 `Source/Tests/Interop/shared-acceptance.mjs` 不依赖 Node 模块或定时器，Node 与 QuickJS 后端执行同一套函数、结构体、容器、类句柄、继承、委托/事件、`TSAsync`、跨线程多播和 `TSThreadSafe` 用例。QuickJS 测试由 C++ 宿主导入挂载模块并循环 `Pump`，不启动 Node；另覆盖多 Host 隔离/并发、异步压力、VFS/沙箱与越界拒绝、`console`、定时器、热重载和异常栈。
+- 边界：宿主销毁前仍须让持有原生回调的外部线程停止进入脚本；关闭后 `napi_call_threadsafe_function` 返回 `napi_closing`。QuickJS 的 N-API 不是 Node 的完整实现，Node 特有 API 不在承诺范围。
 
 ## 实施阶段
 
@@ -299,5 +300,7 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 5. **D2：调度与异步（已实现）。** `ScriptDispatcher`、N-API TSFN、`TSAsync` Promise（自由函数/实例方法/静态方法）、跨线程多播参数快照、`TSThreadSafe` 单播/`TSOverride` 同步回派、Worker/环境关闭竞态测试通过。
 
 6. **D3：后端抽象与 QuickJS-NG（已实现）。** 拆分 `Interop` 核心/NAPI/QuickJS 目标，增加 `AGENT_ENABLE_QUICKJS`、QuickJS-NG 宿主 API、缺失的 TSFN/async work shim，以及 Node/QuickJS 共享验收套件。QuickJS 测试在 C++ 宿主中驱动事件循环，不依赖 Node 进程。
+
+7. **Stage 6：QuickJS-NG 生产化（已实现）。** `Shim` 事件循环按 `napi_env` 隔离，异步工作由 `Core::FThreadPool` 执行；`HostOptions` 支持线程池/日志/资源上限注入；模块加载器支持原生模块、内存 VFS 与沙箱搜索根并拒绝路径穿越；注入 `console` 与单调时钟定时器；支持 `NextTimerDelay()`、`Reset()` 热重载、`LastError()` 完整异常栈以及多 Host 隔离/并发测试。
 
 暂缓：Node 特有 API、浏览器/WASM 宿主和接口专用宏。

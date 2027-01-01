@@ -180,19 +180,26 @@ ctest --preset debug -R '^AgentEngine\.TypeScript' --output-on-failure
 
 `AGENT_ENABLE_QUICKJS`（默认 OFF）启用可选的 QuickJS-NG 后端。`AGENT_QUICKJS_SOURCE_DIR` 可指向本地源码目录；未设置时 CMake `FetchContent` 从 `https://github.com/quickjs-ng/quickjs.git` 获取固定提交 `56499f410f593162fe2b64c782ca684fe0a3617d`。QuickJS 只构建 `qjs` 静态库并启用 `QJS_ENABLE_NAPI`，关闭安装、libc、示例和 CLI；第三方目标加 `-w`，仓库自身仍受 `AGENT_ENABLE_WARNINGS` 门槛约束。
 
-`AgentEngine::InteropQuickJS` 复用 `Interop/NAPI` 适配源码，包含 QuickJS 的 `node_api.h`。由于 QuickJS-NG 的 N-API 没有线程安全函数与异步工作接口，`Source/Runtime/Interop/QuickJS/Shim.h/.cpp` 补齐 `napi_threadsafe_function` 和 `napi_async_work`，由 JS 线程上的 `PumpPending` 驱动回调，并在每次回调前后打开/关闭 N-API handle scope。`ShutdownPending` 在宿主销毁前取消队列、调用 TSFN finalizer 并 join 异步工作线程。
+`AgentEngine::InteropQuickJS` 复用 `Interop/NAPI` 适配源码，包含 QuickJS 的 `node_api.h`。由于 QuickJS-NG 的 N-API 没有线程安全函数与异步工作接口，`Source/Runtime/Interop/QuickJS/Shim.h/.cpp` 补齐 `napi_threadsafe_function` 和 `napi_async_work`。每个 `napi_env` 通过 instance data 绑定独立的 `EnvEventLoop`，不再使用进程级全局队列/锁；`AttachEnvThreadPool` 可注入宿主 `Core::FThreadPool`，`PumpEnv` 驱动该 env 的 TSFN 调用与异步完成回调，`ShutdownEnv` 取消剩余事件、等待异步任务结束、以 `napi_cancelled` 完成未完成工作、调用 TSFN finalizer/清理钩子并释放事件循环。每次回调前后仍打开/关闭 N-API handle scope。
 
 内嵌宿主 API 位于 `Source/Runtime/Interop/QuickJS/Host.h`，以 `<AgentEngine/Interop/QuickJS/Host.h>` 暴露：
 
 ```cpp
-AgentEngine::Interop::QuickJS::Host Host;
+AgentEngine::Interop::QuickJS::HostOptions Options;
+Options.ThreadPool = SharedPool;
+Options.LogSink = [](const AgentEngine::FLogRecord& Record) { /* 宿主回调 */ };
+AgentEngine::Interop::QuickJS::Host Host(Options);
 Host.MountModule("AgentTsFixture", std::move(Registry));
-Host.ExecuteModule(SuiteSource, "shared-acceptance.mjs");
+Host.RegisterVirtualModule("app/util.mjs", "export const value = 42;");
+Host.AddSearchRoot("/sandbox/modules");
+Host.ExecuteModule(SuiteSource, "app/main.mjs");
 while (!Host.ReadGlobalBool("__agentAcceptanceDone"))
     Host.Pump();
 ```
 
-`MountModule` 同时把导出对象注册为 C 模块和 `globalThis[name]`；`ExecuteModule` 以 ESM 执行源码并调用一次 `Pump`；`Tick`/`Pump` 只处理当前已就绪的 shim 事件和 QuickJS job，不等待未来到达的工作线程事件。宿主需要在自己的事件循环中重复调用 `Pump`。`Host.h` 公开包含 `<quickjs.h>`，因此链接 `AgentEngine::InteropQuickJS` 的宿主会自动获得 QuickJS 头文件包含目录。
+`HostOptions` 支持注入共享 `FThreadPool`、`FLogger`/`FLogSink`、自有 worker 数以及 QuickJS 内存/栈上限。`MountModule` 把导出对象注册为 C 模块和 `globalThis[name]`，同一 Host 可挂载多个模块；模块加载器优先解析已挂载原生模块，其次查找 `RegisterVirtualModule` 的内存 VFS，最后在 `AddSearchRoot` 的本地沙箱根目录中读取文件；`./`/`../` 按 POSIX 规则规范化并拒绝越界路径/符号链接。`ExecuteModule` 以 ESM 执行源码并调用一次 `Pump`；`Tick`/`Pump` 只处理当前已就绪的定时器、shim 事件和 QuickJS job，不等待未来到达的工作线程事件；`NextTimerDelay()` 报告下一个定时器到期毫秒数。`Reset()` 释放定时器回调、取消并等待异步工作、清理旧上下文，再重建上下文并按原顺序重新挂载模块。`LastError()` 保留 `error.stack`。`Host.h` 公开包含 `<quickjs.h>`，因此链接 `AgentEngine::InteropQuickJS` 的宿主会自动获得 QuickJS 头文件包含目录。
+
+`console.{debug,log,info,warn,error}` 桥接到 `FLogger`/`FLogSink`；`setTimeout`/`clearTimeout`/`setInterval`/`clearInterval` 基于单调时钟，由 `Tick`/`Pump` 推进，宿主销毁或 `Reset` 时释放全部 JS 回调引用。同一进程中的多个 Host 拥有独立 Runtime、线程池与事件循环，可并发/交替 `Pump` 并独立销毁。
 
 QuickJS 后端可独立于 Node 构建和测试；Node 头文件缺失时仍会构建 `AgentTsFixture` 和 `AgentEngine.InteropQuickJS`。共享验收套件 `Source/Tests/Interop/shared-acceptance.mjs` 不依赖 Node 模块或定时器，由 Node runner 与 QuickJS C++ 宿主测试分别执行：
 

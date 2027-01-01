@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 // QuickJS-NG 的 N-API 覆盖同步接口；这里补齐 AgentEngine 使用的线程安全函数
 // 与异步工作接口，由内嵌宿主的 Pump/Tick 驱动完成回调。
 #ifdef __cplusplus
@@ -45,11 +47,18 @@ NAPI_EXTERN napi_status NAPI_CDECL napi_delete_async_work(napi_env env, napi_asy
 #ifdef __cplusplus
 }
 
+namespace AgentEngine
+{
+    class FThreadPool;
+}
+
 namespace AgentEngine::Interop::QuickJS
 {
-    /** 处理一批 TSFN 调用与异步工作完成回调；返回是否处理了事件。 */
-    bool PumpPending();
-    /** 环境销毁前取消剩余事件并释放异步工作/线程。 */
-    void ShutdownPending();
+    /** 为某个 napi_env 注入共享线程池；未注入时该 env 会按需创建自有线程池。 */
+    void AttachEnvThreadPool(napi_env Env, std::shared_ptr<AgentEngine::FThreadPool> Pool);
+    /** 处理该 env 自己的 TSFN 调用与异步工作完成回调；返回是否处理了事件。 */
+    bool PumpEnv(napi_env Env);
+    /** 取消该 env 的剩余事件、等待任务结束并释放 EnvEventLoop。 */
+    void ShutdownEnv(napi_env Env);
 }
 #endif
