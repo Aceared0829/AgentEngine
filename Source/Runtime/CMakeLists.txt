@@ -53,6 +53,7 @@ set(agent_interop_napi_sources
     Interop/NAPI.cpp
     Interop/NAPI/Common.cpp
     Interop/NAPI/EnvTypeHub.cpp
+    Interop/NAPI/TypeHubRuntime.cpp
     Interop/NAPI/BorrowScope.cpp
     Interop/NAPI/Convert.cpp
     Interop/NAPI/Delegate.cpp

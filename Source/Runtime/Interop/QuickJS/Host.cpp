@@ -425,10 +425,12 @@ namespace AgentEngine::Interop::QuickJS
         if (Status < 0)
         {
             State->SetException();
-            State->CheckPendingModules();
+            if (!State->PendingModules.empty())
+                State->CheckPendingModules();
             return true;
         }
-        State->CheckPendingModules();
+        if (!State->PendingModules.empty())
+            State->CheckPendingModules();
         return bWork || Status > 0;
     }
 
