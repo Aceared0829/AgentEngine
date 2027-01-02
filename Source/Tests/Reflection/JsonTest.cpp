@@ -430,7 +430,184 @@ int main()
             PublishJsonType(*RegisteredBase);
             Expect(Encoded && Encoded->AsObject().at("Value").AsInteger() == 7,
                    "virtual base reuses one metadata snapshot across diamond paths");
+            auto DiamondSchema = BuildJsonSchema(DerivedRegistry, "Test::VirtualDiamond");
+            Expect(DiamondSchema.has_value(), "virtual diamond schema merges the shared virtual field");
         }
+    }
+
+    {
+        Test::LeafLayer Leaf;
+        auto Property = Registry.GetProperty(Leaf, "Value");
+        const int* Seen = Property ? std::any_cast<int>(&*Property) : nullptr;
+        Expect(Seen && *Seen == 2, "GetProperty resolves the middle field that hides the base");
+        auto Encoded = ToJson(Leaf);
+        Expect(Encoded && Encoded->AsObject().size() == 3 && Encoded->AsObject().at("Value").AsInteger() == 2 &&
+                   Encoded->AsObject().at("BaseOnly").AsInteger() == 10 && Encoded->AsObject().at("LeafOnly").AsInteger() == 3,
+               "three-level hiding keeps the middle value and unhidden base fields");
+        auto Decoded = FromJson<Test::LeafLayer>(MustParse(R"({"BaseOnly":11,"LeafOnly":5,"Value":4})", "parse leaf"));
+        Expect(Decoded && Decoded->Value == 4 && Decoded->BaseOnly == 11 && Decoded->LeafOnly == 5 &&
+                   static_cast<const Test::GrandBase&>(*Decoded).Value == 1,
+               "deserialization writes the visible field and leaves the hidden base field unchanged");
+        auto Schema = BuildJsonSchema<Test::LeafLayer>();
+        auto DynamicSchema = BuildJsonSchema(Registry, "Test::LeafLayer");
+        const auto LeafProperties = [](const FJsonValue& Value) -> const FJsonValue::Object*
+        {
+            if (!Value.IsObject() || !Value.AsObject().contains("$defs"))
+                return nullptr;
+            const auto& Definitions = Value.AsObject().at("$defs").AsObject();
+            auto It = Definitions.find("Test::LeafLayer");
+            if (It == Definitions.end() || !It->second.IsObject())
+                return nullptr;
+            auto Properties = It->second.AsObject().find("properties");
+            if (Properties == It->second.AsObject().end() || !Properties->second.IsObject())
+                return nullptr;
+            return &Properties->second.AsObject();
+        };
+        const FJsonValue::Object* SchemaProperties = Schema ? LeafProperties(*Schema) : nullptr;
+        const FJsonValue::Object* DynamicProperties = DynamicSchema ? LeafProperties(*DynamicSchema) : nullptr;
+        Expect(SchemaProperties && SchemaProperties->size() == 3 && SchemaProperties->contains("BaseOnly") &&
+                   SchemaProperties->contains("LeafOnly") && SchemaProperties->contains("Value"),
+               "leaf schema applies hiding before merging inherited fields");
+        Expect(DynamicProperties && DynamicProperties->size() == 3 && DynamicProperties->contains("BaseOnly") &&
+                   DynamicProperties->contains("LeafOnly") && DynamicProperties->contains("Value"),
+               "dynamic leaf schema applies the same hiding rule");
+    }
+
+    {
+        struct ManualBase
+        {
+            int Value = 1;
+        };
+        struct BranchA : ManualBase
+        {
+        };
+        struct BranchB : ManualBase
+        {
+        };
+        struct NvDiamond : BranchA, BranchB
+        {
+        };
+        struct HiddenDiamond : BranchA, BranchB
+        {
+            int Value = 9;
+        };
+        struct PlainBranch : Test::GrandBase
+        {
+        };
+        struct Fork : PlainBranch, Test::MiddleLayer
+        {
+        };
+
+        TypeRegistry DiamondRegistry;
+        TypeInfo Base;
+        Base.Name = "Test::ManualBase";
+        Base.Kind = TypeKind::Struct;
+        Base.NativeType = typeid(ManualBase);
+        auto BaseValue = BindProperty<ManualBase, &ManualBase::Value>("Value", "int");
+        BaseValue.JsonCodec = Detail::JsonPropertyCodec<int>();
+        Base.Properties.push_back(std::move(BaseValue));
+        Expect(bool(DiamondRegistry.Add(std::move(Base))), "manual base registers");
+
+        TypeInfo BranchAInfo;
+        BranchAInfo.Name = "Test::NvBranchA";
+        BranchAInfo.Kind = TypeKind::Struct;
+        BranchAInfo.NativeType = typeid(BranchA);
+        BranchAInfo.Bases.push_back(BaseInfo{"Test::ManualBase", [](const ObjectView& View)
+        {
+            const auto* Value = static_cast<const BranchA*>(View.Address());
+            return TypeRegistry::MakeView(static_cast<const ManualBase*>(Value), typeid(ManualBase), false);
+        }});
+        Expect(bool(DiamondRegistry.Add(std::move(BranchAInfo))), "non-virtual branch A registers");
+
+        TypeInfo BranchBInfo;
+        BranchBInfo.Name = "Test::NvBranchB";
+        BranchBInfo.Kind = TypeKind::Struct;
+        BranchBInfo.NativeType = typeid(BranchB);
+        BranchBInfo.Bases.push_back(BaseInfo{"Test::ManualBase", [](const ObjectView& View)
+        {
+            const auto* Value = static_cast<const BranchB*>(View.Address());
+            return TypeRegistry::MakeView(static_cast<const ManualBase*>(Value), typeid(ManualBase), false);
+        }});
+        Expect(bool(DiamondRegistry.Add(std::move(BranchBInfo))), "non-virtual branch B registers");
+
+        TypeInfo DiamondInfo;
+        DiamondInfo.Name = "Test::NvDiamond";
+        DiamondInfo.Kind = TypeKind::Struct;
+        DiamondInfo.NativeType = typeid(NvDiamond);
+        DiamondInfo.Bases.push_back(BaseInfo{"Test::NvBranchA", [](const ObjectView& View)
+        {
+            const auto* Value = static_cast<const NvDiamond*>(View.Address());
+            return TypeRegistry::MakeView(static_cast<const BranchA*>(Value), typeid(BranchA), false);
+        }});
+        DiamondInfo.Bases.push_back(BaseInfo{"Test::NvBranchB", [](const ObjectView& View)
+        {
+            const auto* Value = static_cast<const NvDiamond*>(View.Address());
+            return TypeRegistry::MakeView(static_cast<const BranchB*>(Value), typeid(BranchB), false);
+        }});
+        Expect(bool(DiamondRegistry.Add(std::move(DiamondInfo))), "non-virtual diamond registers");
+        ExpectCode(ToJson(DiamondRegistry, NvDiamond{}), TypeMismatch, "", "non-virtual diamond value is ambiguous");
+        ExpectCode(BuildJsonSchema(DiamondRegistry, "Test::NvDiamond"), TypeMismatch, "",
+                   "non-virtual diamond schema is ambiguous");
+
+        TypeRegistry HiddenRegistry;
+        Expect(bool(HiddenRegistry.MergeFrom(DiamondRegistry)), "hidden diamond reuses the manual bases");
+        TypeInfo HiddenInfo;
+        HiddenInfo.Name = "Test::HiddenDiamond";
+        HiddenInfo.Kind = TypeKind::Struct;
+        HiddenInfo.NativeType = typeid(HiddenDiamond);
+        HiddenInfo.Bases.push_back(BaseInfo{"Test::NvBranchA", [](const ObjectView& View)
+        {
+            const auto* Value = static_cast<const HiddenDiamond*>(View.Address());
+            return TypeRegistry::MakeView(static_cast<const BranchA*>(Value), typeid(BranchA), false);
+        }});
+        HiddenInfo.Bases.push_back(BaseInfo{"Test::NvBranchB", [](const ObjectView& View)
+        {
+            const auto* Value = static_cast<const HiddenDiamond*>(View.Address());
+            return TypeRegistry::MakeView(static_cast<const BranchB*>(Value), typeid(BranchB), false);
+        }});
+        auto HiddenValue = BindProperty<HiddenDiamond, &HiddenDiamond::Value>("Value", "int");
+        HiddenValue.JsonCodec = Detail::JsonPropertyCodec<int>();
+        HiddenInfo.Properties.push_back(std::move(HiddenValue));
+        Expect(bool(HiddenRegistry.Add(std::move(HiddenInfo))), "hiding diamond registers");
+        auto Hidden = ToJson(HiddenRegistry, HiddenDiamond{});
+        Expect(Hidden && Hidden->AsObject().size() == 1 && Hidden->AsObject().at("Value").AsInteger() == 9,
+               "a leaf field hides both non-virtual copies");
+        auto HiddenSchema = BuildJsonSchema(HiddenRegistry, "Test::HiddenDiamond");
+        Expect(HiddenSchema && HiddenSchema->AsObject().at("$defs").AsObject().at("Test::HiddenDiamond").AsObject()
+                                    .at("properties").AsObject().size() == 1,
+               "hiding diamond schema keeps the leaf field");
+
+        TypeRegistry ForkRegistry;
+        Expect(bool(ForkRegistry.MergeFrom(Registry)), "fork registry copies reflected bases");
+        TypeInfo PlainInfo;
+        PlainInfo.Name = "Test::PlainBranch";
+        PlainInfo.Kind = TypeKind::Struct;
+        PlainInfo.NativeType = typeid(PlainBranch);
+        PlainInfo.Bases.push_back(BaseInfo{"Test::GrandBase", [](const ObjectView& View)
+        {
+            const auto* Value = static_cast<const PlainBranch*>(View.Address());
+            return TypeRegistry::MakeView(static_cast<const Test::GrandBase*>(Value), typeid(Test::GrandBase), false);
+        }});
+        Expect(bool(ForkRegistry.Add(std::move(PlainInfo))), "plain sibling registers");
+        TypeInfo ForkInfo;
+        ForkInfo.Name = "Test::Fork";
+        ForkInfo.Kind = TypeKind::Struct;
+        ForkInfo.NativeType = typeid(Fork);
+        ForkInfo.Bases.push_back(BaseInfo{"Test::PlainBranch", [](const ObjectView& View)
+        {
+            const auto* Value = static_cast<const Fork*>(View.Address());
+            return TypeRegistry::MakeView(static_cast<const PlainBranch*>(Value), typeid(PlainBranch), false);
+        }});
+        ForkInfo.Bases.push_back(BaseInfo{"Test::MiddleLayer", [](const ObjectView& View)
+        {
+            const auto* Value = static_cast<const Fork*>(View.Address());
+            return TypeRegistry::MakeView(static_cast<const Test::MiddleLayer*>(Value), typeid(Test::MiddleLayer), false);
+        }});
+        Expect(bool(ForkRegistry.Add(std::move(ForkInfo))), "mixed hiding fork registers");
+        ExpectCode(ToJson(ForkRegistry, Fork{}), TypeMismatch, "",
+                   "a hidden field stays ambiguous beside an unhidden sibling");
+        ExpectCode(BuildJsonSchema(ForkRegistry, "Test::Fork"), TypeMismatch, "",
+                   "mixed hiding fork schema is ambiguous");
     }
 
     ExpectCode(FromJson<Test::Locked>(MustParse(R"({"Value":1})", "parse locked")), NotConstructible, "",

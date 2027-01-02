@@ -163,4 +163,30 @@ namespace Test
         AGENT_PROPERTY()
         int Value = 0;
     };
+
+    AGENT_STRUCT()
+    struct GrandBase
+    {
+        AGENT_GENERATED_BODY()
+        AGENT_PROPERTY()
+        int Value = 1;
+        AGENT_PROPERTY()
+        int BaseOnly = 10;
+    };
+
+    AGENT_STRUCT()
+    struct MiddleLayer : GrandBase
+    {
+        AGENT_GENERATED_BODY()
+        AGENT_PROPERTY()
+        int Value = 2;
+    };
+
+    AGENT_STRUCT()
+    struct LeafLayer : MiddleLayer
+    {
+        AGENT_GENERATED_BODY()
+        AGENT_PROPERTY()
+        int LeafOnly = 3;
+    };
 }

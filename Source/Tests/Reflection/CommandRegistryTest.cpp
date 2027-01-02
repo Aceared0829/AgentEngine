@@ -73,5 +73,37 @@ int main()
     CHECK(Registry.Run(std::vector<std::string_view>{"test", "legacy", "--json"}, {}, Out, Err) == 4);
     CHECK(Out.str().find("OBJECT_NOT_FOUND") != std::string::npos &&
           Out.str().find("--asset") != std::string::npos);
+
+    auto WideNumber = MakeCommand("wide-number", "seventh.cpp:1");
+    WideNumber.ReturnsVoid = false;
+    WideNumber.ResultType = AgentEngine::ValueType::Number;
+    WideNumber.Invoke = [](const AgentEngine::CommandContext&, std::span<const std::string>) -> AgentEngine::InvocationResult
+    {
+        return std::string("1e309");
+    };
+    CHECK(Registry.Add(std::move(WideNumber)));
+    Out.str("");
+    Err.str("");
+    CHECK(Registry.Run(std::vector<std::string_view>{"test", "wide-number", "--json"}, {}, Out, Err) == 4);
+    CHECK(Out.str().find("\"ok\":false") != std::string::npos &&
+          Out.str().find("INVALID_VALUE") != std::string::npos);
+    auto WideInvoked = Registry.InvokeJson("test", "wide-number", {}, {});
+    CHECK(!WideInvoked && WideInvoked.error().Kind == AgentEngine::CommandErrorKind::InvalidValue);
+
+    auto BadInteger = MakeCommand("bad-integer", "eighth.cpp:1");
+    BadInteger.ReturnsVoid = false;
+    BadInteger.ResultType = AgentEngine::ValueType::Integer;
+    BadInteger.Invoke = [](const AgentEngine::CommandContext&, std::span<const std::string>) -> AgentEngine::InvocationResult
+    {
+        return std::string("not-an-int");
+    };
+    CHECK(Registry.Add(std::move(BadInteger)));
+    Out.str("");
+    Err.str("");
+    CHECK(Registry.Run(std::vector<std::string_view>{"test", "bad-integer", "--json"}, {}, Out, Err) == 4);
+    CHECK(Out.str().find("\"ok\":false") != std::string::npos &&
+          Out.str().find("INVALID_VALUE") != std::string::npos);
+    auto IntegerInvoked = Registry.InvokeJson("test", "bad-integer", {}, {});
+    CHECK(!IntegerInvoked && IntegerInvoked.error().Kind == AgentEngine::CommandErrorKind::InvalidValue);
     return 0;
 }

@@ -15,7 +15,15 @@
 #include <utility>
 #include <vector>
 
-#if defined(_WIN32)
+#if !defined(AGENT_LOCAL_IPC_SUPPORTED)
+#if defined(__linux__)
+#define AGENT_LOCAL_IPC_SUPPORTED 1
+#else
+#define AGENT_LOCAL_IPC_SUPPORTED 0
+#endif
+#endif
+
+#if !AGENT_LOCAL_IPC_SUPPORTED
 
 namespace AgentEngine
 {
@@ -23,7 +31,7 @@ namespace AgentEngine
     {
         [[nodiscard]] FLocalIpcError NotImplemented()
         {
-            return {ELocalIpcError::Unavailable, "local IPC is not implemented on Windows"};
+            return {ELocalIpcError::Unavailable, "local IPC is not implemented on this platform"};
         }
 
         const std::string& EmptyString()

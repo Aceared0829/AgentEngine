@@ -107,4 +107,11 @@ namespace StructuredCli
     {
         return Value;
     }
+
+    /** 返回超出 double 范围的 long double，用于验证 JSON 数值输出错误处理。 */
+    AGENT_FUNCTION(CLIImport, CLICategory = "struct", CLIName = "wide-long-double")
+    inline long double WideLongDouble()
+    {
+        return static_cast<long double>(std::numeric_limits<double>::max()) * 10.0L;
+    }
 }

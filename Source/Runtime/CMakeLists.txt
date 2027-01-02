@@ -53,6 +53,15 @@ add_library(AgentEngineIPC STATIC EXCLUDE_FROM_ALL
     IPC/RemoteCli.h)
 add_library(AgentEngine::IPC ALIAS AgentEngineIPC)
 target_link_libraries(AgentEngineIPC PUBLIC AgentEngine::Protocol)
+if(NOT DEFINED AGENT_LOCAL_IPC_SUPPORTED)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(AGENT_LOCAL_IPC_SUPPORTED ON)
+    else()
+        set(AGENT_LOCAL_IPC_SUPPORTED OFF)
+    endif()
+endif()
+target_compile_definitions(AgentEngineIPC PUBLIC
+    AGENT_LOCAL_IPC_SUPPORTED=$<BOOL:${AGENT_LOCAL_IPC_SUPPORTED}>)
 
 if(NOT AGENT_NODE_INCLUDE_DIR)
     unset(AGENT_NODE_INCLUDE_DIR CACHE)

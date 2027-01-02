@@ -181,6 +181,27 @@ int main()
         "struct", "long-double", "--input-json", R"({"Value":1e309})", "--json"}, {}, Out, Err) == 4);
     CHECK(Parse(Out.str()).AsObject().at("error").AsObject().at("code").AsString() == "INVALID_VALUE");
 
+    if constexpr (std::numeric_limits<long double>::max_exponent > std::numeric_limits<double>::max_exponent)
+    {
+        Out.str("");
+        CHECK(Registry.Run(std::vector<std::string_view>{"struct", "wide-long-double", "--json"}, {}, Out, Err) == 4);
+        CHECK(Parse(Out.str()).AsObject().at("ok").AsBoolean() == false);
+        CHECK(Parse(Out.str()).AsObject().at("error").AsObject().at("code").AsString() == "INVALID_VALUE");
+        Out.str("");
+        CHECK(Registry.Run(std::vector<std::string_view>{
+            "struct", "wide-long-double", "--input-json", "{}", "--json"}, {}, Out, Err) == 4);
+        CHECK(Parse(Out.str()).AsObject().at("ok").AsBoolean() == false);
+        CHECK(Parse(Out.str()).AsObject().at("error").AsObject().at("code").AsString() == "INVALID_VALUE");
+        Out.str("");
+        CHECK(Registry.Run(std::vector<std::string_view>{
+            "struct", "long-double", "--value", "1e309", "--json"}, {}, Out, Err) == 4);
+        CHECK(Parse(Out.str()).AsObject().at("error").AsObject().at("code").AsString() == "INVALID_VALUE");
+        Out.str("");
+        CHECK(Registry.Run(std::vector<std::string_view>{"struct", "long-double", "--value", "1e309"}, {}, Out, Err) == 0);
+        auto Wide = Registry.InvokeJson("struct", "wide-long-double", {}, {});
+        CHECK(!Wide && Wide.error().Kind == AgentEngine::CommandErrorKind::InvalidValue);
+    }
+
     Registry.SetTypeRegistry(nullptr);
     auto Missing = Registry.InvokeJson("struct", "sum", {}, SumInput);
     CHECK(!Missing && Missing.error().Message.find("Type registry is not set") != std::string::npos);

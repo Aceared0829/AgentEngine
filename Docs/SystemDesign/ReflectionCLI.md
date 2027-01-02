@@ -94,7 +94,7 @@ public:
 | 参数名生成 `--json` 或 `--input-json` | `AHT2002` |
 | 结构化 `CLIDefault` 不是合法 JSON | `AHT2003` |
 
-单个选项可以直接接收 JSON 文本，例如 `--config '{"retries":3}'`。也可以用 `--input-json '{...}'` 一次提交全部参数；对象的键是 C++ 形参名，不是选项名。`--input-json -` 从 stdin 读到 EOF。`--input-json` 与任何其他业务选项同时出现时退出码为 2，错误码为 `INVALID_USAGE`。`--json` 仍只选择输出信封，可以和 `--input-json` 共存。JSON 数字解析先匹配 `int64_t`，超出后再匹配 `uint64_t`，因此 `[0, UINT64_MAX]` 内的整数不会落入 `double`；生成的 CLI 转换和 JSON 返回入口都保留无符号 64 位的完整精度。浮点 JSON 文本以 `double` 存储，因此结构化入口和结构化 JSON 结果只接受 `double` 的有限范围；`long double` 文本选项仍按目标宽度解析更宽的值。生成的 `long double` 参数与结果 Schema 以 `minimum` / `maximum` 标出 `±DBL_MAX`，调用方据此选择文本入口或结构化入口。结构化转换需要 `CommandRegistry::SetTypeRegistry`；指针为空时返回 “Type registry is not set”，命令行路径的退出码是 4。
+单个选项可以直接接收 JSON 文本，例如 `--config '{"retries":3}'`。也可以用 `--input-json '{...}'` 一次提交全部参数；对象的键是 C++ 形参名，不是选项名。`--input-json -` 从 stdin 读到 EOF。`--input-json` 与任何其他业务选项同时出现时退出码为 2，错误码为 `INVALID_USAGE`。`--json` 仍只选择输出信封，可以和 `--input-json` 共存。JSON 数字解析先匹配 `int64_t`，超出后再匹配 `uint64_t`，因此 `[0, UINT64_MAX]` 内的整数不会落入 `double`；生成的 CLI 转换和 JSON 返回入口都保留无符号 64 位的完整精度。浮点 JSON 文本以 `double` 存储，因此结构化入口和结构化 JSON 结果只接受 `double` 的有限范围；`long double` 文本选项仍按目标宽度解析更宽的值。生成的 `long double` 参数与结果 Schema 以 `minimum` / `maximum` 标出 `±DBL_MAX`，调用方据此选择文本入口或结构化入口。数值结果无法转换成该 JSON number（例如 `long double` 超出有限 `double` 范围）时，`--json` 与 `--input-json` 都返回退出码 4 和 `INVALID_VALUE`，而不是把原始文本当作成功字符串。结构化转换需要 `CommandRegistry::SetTypeRegistry`；指针为空时返回 “Type registry is not set”，命令行路径的退出码是 4。
 
 每条生成的命令还带三个入口：
 

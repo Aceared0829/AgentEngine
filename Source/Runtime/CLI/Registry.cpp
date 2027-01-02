@@ -32,20 +32,29 @@ namespace
         return AgentEngine::FJsonValue(std::move(Items));
     }
 
-    AgentEngine::FJsonValue ResultValue(const std::string& Output, AgentEngine::ValueType Type, bool ReturnsVoid)
+    std::expected<AgentEngine::FJsonValue, AgentEngine::CommandError> ResultValue(
+        const std::string& Output, AgentEngine::ValueType Type, bool ReturnsVoid)
     {
         if (ReturnsVoid)
-            return nullptr;
+            return AgentEngine::FJsonValue(nullptr);
         if (Type == AgentEngine::ValueType::Boolean)
-            return Output == "true";
+            return AgentEngine::FJsonValue(Output == "true");
         if (Type == AgentEngine::ValueType::Integer || Type == AgentEngine::ValueType::Number ||
             Type == AgentEngine::ValueType::Structured)
         {
             if (Output == "null")
-                return nullptr;
+                return AgentEngine::FJsonValue(nullptr);
             auto Parsed = AgentEngine::FJsonValue::Parse(Output);
-            if (Parsed)
-                return std::move(*Parsed);
+            if (!Parsed)
+                return std::unexpected(AgentEngine::CommandError{{}, std::move(Parsed.error()),
+                                                                 AgentEngine::CommandErrorKind::InvalidValue});
+            if (Type == AgentEngine::ValueType::Integer && !Parsed->IsInteger())
+                return std::unexpected(AgentEngine::CommandError{{}, "Result cannot be represented as JSON integer",
+                                                                 AgentEngine::CommandErrorKind::InvalidValue});
+            if (Type == AgentEngine::ValueType::Number && !Parsed->IsInteger() && !Parsed->IsNumber())
+                return std::unexpected(AgentEngine::CommandError{{}, "Result cannot be represented as JSON number",
+                                                                 AgentEngine::CommandErrorKind::InvalidValue});
+            return std::move(*Parsed);
         }
         return AgentEngine::FJsonValue(Output);
     }
@@ -251,6 +260,20 @@ namespace AgentEngine
                 Err << Message << " " << Parameter << '\n';
             return Exit;
         };
+        auto FailCommand = [&](const CommandError& Error) {
+            if (Error.Kind == CommandErrorKind::MissingParameter)
+                return Fail(2, "MISSING_PARAMETER", Error.Message, Error.Flag);
+            if (Error.Kind == CommandErrorKind::UnknownOption)
+                return Fail(2, "UNKNOWN_OPTION", Error.Message, Error.Flag);
+            if (Error.Kind == CommandErrorKind::InvalidValue)
+                return Fail(4, "INVALID_VALUE", Error.Message, Error.Flag);
+            if (Error.Kind == CommandErrorKind::ObjectNotFound)
+                return Fail(4, "OBJECT_NOT_FOUND", Error.Message, Error.Flag);
+            // 兼容旧宿主：未设置 Kind 但带选项名的错误沿用对象解析失败语义。
+            if (Error.Kind == CommandErrorKind::Business && !Error.Flag.empty())
+                return Fail(4, "OBJECT_NOT_FOUND", Error.Message, Error.Flag);
+            return Fail(5, "COMMAND_FAILED", Error.Message);
+        };
         auto Success = [&](const FJsonValue& Result) {
             if (Json)
             {
@@ -407,20 +430,7 @@ namespace AgentEngine
         }
 
         if (!Invoked)
-        {
-            if (Invoked.error().Kind == CommandErrorKind::MissingParameter)
-                return Fail(2, "MISSING_PARAMETER", Invoked.error().Message, Invoked.error().Flag);
-            if (Invoked.error().Kind == CommandErrorKind::UnknownOption)
-                return Fail(2, "UNKNOWN_OPTION", Invoked.error().Message, Invoked.error().Flag);
-            if (Invoked.error().Kind == CommandErrorKind::InvalidValue)
-                return Fail(4, "INVALID_VALUE", Invoked.error().Message, Invoked.error().Flag);
-            if (Invoked.error().Kind == CommandErrorKind::ObjectNotFound)
-                return Fail(4, "OBJECT_NOT_FOUND", Invoked.error().Message, Invoked.error().Flag);
-            // 兼容旧宿主：未设置 Kind 但带选项名的错误沿用对象解析失败语义。
-            if (Invoked.error().Kind == CommandErrorKind::Business && !Invoked.error().Flag.empty())
-                return Fail(4, "OBJECT_NOT_FOUND", Invoked.error().Message, Invoked.error().Flag);
-            return Fail(5, "COMMAND_FAILED", Invoked.error().Message);
-        }
+            return FailCommand(Invoked.error());
         if (bJsonResult)
         {
             if (Json)
@@ -429,7 +439,12 @@ namespace AgentEngine
             return 0;
         }
         if (Json)
-            return Success(ResultValue(*Invoked, Entry.ResultType, Entry.ReturnsVoid));
+        {
+            auto Converted = ResultValue(*Invoked, Entry.ResultType, Entry.ReturnsVoid);
+            if (!Converted)
+                return FailCommand(Converted.error());
+            return Success(*Converted);
+        }
         Out << *Invoked << '\n';
         return 0;
     }

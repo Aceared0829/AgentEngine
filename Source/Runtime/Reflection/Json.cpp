@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <memory>
 #include <mutex>
-#include <set>
 #include <shared_mutex>
 #include <utility>
 
@@ -95,15 +94,18 @@ namespace AgentEngine
             std::shared_ptr<const TypeInfo> Owner;
             const PropertyInfo* Property = nullptr;
             ObjectView View;
+            std::size_t SubobjectId = 0;
         };
 
         std::expected<std::vector<FMergedField>, FJsonError> MergeFields(const TypeRegistry* Registry, const TypeInfo& Type,
                                                                          const ObjectView& View, bool bNeedView,
                                                                          std::string_view Path)
         {
-            std::map<std::string, std::vector<FMergedField>, std::less<>> Candidates;
-            std::set<std::type_index> SeenNonVirtualBases;
+            using FCandidateMap = std::map<std::string, std::vector<FMergedField>, std::less<>>;
             std::map<std::string, std::shared_ptr<const TypeInfo>, std::less<>> ResolvedBases;
+            std::size_t NextSubobjectId = 1;
+            std::map<std::type_index, std::size_t> VirtualSubobjects;
+            std::map<std::pair<std::size_t, std::size_t>, std::size_t> NonVirtualSubobjects;
 
             auto ResolveBase = [&](std::string_view Name) -> std::shared_ptr<const TypeInfo>
             {
@@ -116,22 +118,42 @@ namespace AgentEngine
                 return Found;
             };
 
-            auto MergeBase = [&](auto& Self, const TypeInfo& Current, const ObjectView& CurrentView,
-                                 bool bVirtualPath) -> std::expected<void, FJsonError>
+            auto SameCandidate = [&](const FMergedField& Left, const FMergedField& Right)
             {
-                for (const BaseInfo& Base : Current.Bases)
+                if (Left.Property != Right.Property)
+                    return false;
+                return bNeedView ? Left.View.Address() == Right.View.Address() : Left.SubobjectId == Right.SubobjectId;
+            };
+
+            auto ChildSubobjectId = [&](std::size_t CurrentSubobjectId, std::size_t BaseIndex, const BaseInfo& Base,
+                                        const TypeInfo& Parent) -> std::size_t
+            {
+                if (Base.bVirtualBase)
                 {
+                    auto [It, Inserted] = VirtualSubobjects.try_emplace(Parent.NativeType, NextSubobjectId);
+                    if (Inserted)
+                        ++NextSubobjectId;
+                    return It->second;
+                }
+                auto [It, Inserted] = NonVirtualSubobjects.try_emplace({CurrentSubobjectId, BaseIndex}, NextSubobjectId);
+                if (Inserted)
+                    ++NextSubobjectId;
+                return It->second;
+            };
+
+            // 每条继承路径先应用本层字段隐藏，再与兄弟路径合并。同名且不同子对象的字段仍是歧义。
+            auto CollectFields = [&](auto& Self, const TypeInfo& Current, const std::shared_ptr<const TypeInfo>& OwnerSnapshot,
+                                     const ObjectView& CurrentView,
+                                     std::size_t CurrentSubobjectId) -> std::expected<FCandidateMap, FJsonError>
+            {
+                FCandidateMap Local;
+                for (std::size_t BaseIndex = 0; BaseIndex < Current.Bases.size(); ++BaseIndex)
+                {
+                    const BaseInfo& Base = Current.Bases[BaseIndex];
                     auto Parent = ResolveBase(Base.Name);
                     if (!Parent)
                         return std::unexpected(Detail::MakeJsonError(EJsonErrorCode::UnknownType, Path,
                                                                      "reflected base is not registered"));
-                    const bool bThroughVirtual = bVirtualPath || Base.bVirtualBase;
-                    if (!bNeedView && !bThroughVirtual)
-                    {
-                        if (!SeenNonVirtualBases.insert(Parent->NativeType).second)
-                            return std::unexpected(Detail::MakeJsonError(EJsonErrorCode::TypeMismatch, Path,
-                                                                         "ambiguous non-virtual base"));
-                    }
                     ObjectView ParentView = TypeRegistry::EmptyView();
                     if (bNeedView && CurrentView.Address())
                     {
@@ -140,45 +162,47 @@ namespace AgentEngine
                             return std::unexpected(Detail::MakeJsonError(EJsonErrorCode::TypeMismatch, Path,
                                                                          "base object is unavailable"));
                     }
-                    if (auto Merged = Self(Self, *Parent, ParentView, bThroughVirtual); !Merged)
-                        return Merged;
-                    for (const PropertyInfo& Property : Parent->Properties)
+                    auto Inherited = Self(Self, *Parent, Parent, ParentView,
+                                          ChildSubobjectId(CurrentSubobjectId, BaseIndex, Base, *Parent));
+                    if (!Inherited)
+                        return std::unexpected(Inherited.error());
+                    for (auto& [Name, Fields] : *Inherited)
                     {
-                        if (Property.bStatic)
-                            continue;
-                        Candidates[Property.Name].push_back(FMergedField{Parent, &Property, ParentView});
+                        auto& LocalFields = Local[Name];
+                        for (FMergedField& Field : Fields)
+                        {
+                            const bool bDuplicate = std::any_of(LocalFields.begin(), LocalFields.end(),
+                                                                [&](const FMergedField& Existing)
+                                                                { return SameCandidate(Existing, Field); });
+                            if (!bDuplicate)
+                                LocalFields.push_back(std::move(Field));
+                        }
                     }
                 }
-                return {};
+                for (const PropertyInfo& Property : Current.Properties)
+                {
+                    if (Property.bStatic)
+                        continue;
+                    Local[Property.Name].assign(1, FMergedField{OwnerSnapshot, &Property, CurrentView, CurrentSubobjectId});
+                }
+                return Local;
             };
 
-            if (auto Merged = MergeBase(MergeBase, Type, View, false); !Merged)
-                return std::unexpected(Merged.error());
-
-            for (const PropertyInfo& Property : Type.Properties)
-            {
-                if (Property.bStatic)
-                    continue;
-                Candidates[Property.Name].assign(1, FMergedField{{}, &Property, View});
-            }
+            auto Collected = CollectFields(CollectFields, Type, {}, View, 0);
+            if (!Collected)
+                return std::unexpected(Collected.error());
 
             std::vector<FMergedField> Result;
-            Result.reserve(Candidates.size());
-            for (auto& [Name, List] : Candidates)
+            Result.reserve(Collected->size());
+            for (auto& [Name, List] : *Collected)
             {
                 (void)Name;
                 if (List.empty())
                     continue;
-                const FMergedField& First = List.front();
-                for (std::size_t Index = 1; Index < List.size(); ++Index)
-                {
-                    const bool bSameProperty = List[Index].Property == First.Property;
-                    const bool bSameView = !bNeedView || List[Index].View.Address() == First.View.Address();
-                    if (!bSameProperty || !bSameView)
-                        return std::unexpected(Detail::MakeJsonError(EJsonErrorCode::TypeMismatch, Path,
-                                                                     "ambiguous property"));
-                }
-                Result.push_back(First);
+                if (List.size() > 1)
+                    return std::unexpected(Detail::MakeJsonError(EJsonErrorCode::TypeMismatch, Path,
+                                                                 "ambiguous property"));
+                Result.push_back(std::move(List.front()));
             }
             return Result;
         }

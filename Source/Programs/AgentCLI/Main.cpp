@@ -7,7 +7,15 @@
 #include "Commands/Assets.h"
 #include "Commands/Members.h"
 
-#if !defined(_WIN32)
+#if !defined(AGENT_LOCAL_IPC_SUPPORTED)
+#if defined(__linux__)
+#define AGENT_LOCAL_IPC_SUPPORTED 1
+#else
+#define AGENT_LOCAL_IPC_SUPPORTED 0
+#endif
+#endif
+
+#if AGENT_LOCAL_IPC_SUPPORTED
 #include <poll.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -26,7 +34,7 @@
 
 namespace
 {
-#if !defined(_WIN32)
+#if AGENT_LOCAL_IPC_SUPPORTED
     volatile sig_atomic_t StopRequested = 0;
 
     void HandleStop(int)
@@ -141,7 +149,7 @@ namespace
         return Mode;
     }
 
-#if !defined(_WIN32)
+#if AGENT_LOCAL_IPC_SUPPORTED
     [[nodiscard]] std::int64_t CurrentProcessId()
     {
         return static_cast<std::int64_t>(::getpid());
@@ -202,13 +210,13 @@ namespace
         }
     }
 
-#if defined(_WIN32)
+#if !AGENT_LOCAL_IPC_SUPPORTED
     int Serve(const AgentEngine::CommandRegistry&, const AgentEngine::CommandContext&,
               const AgentEngine::TypeRegistry&, const FCliInvocation& Mode)
     {
         if (Mode.bMcp || Mode.Connect || !Mode.Rest.empty())
             return Usage("--serve cannot be combined with --connect, --mcp, or a command");
-        std::cerr << "Local IPC server is not implemented on Windows\n";
+        std::cerr << "Local IPC server is not implemented on this platform\n";
         return 1;
     }
 #else
@@ -288,7 +296,7 @@ AgentEngine::RegistrationResult RegisterAgentCLICommandsCLI(AgentEngine::Command
 
 int main(int argc, char** argv)
 {
-#if !defined(_WIN32)
+#if AGENT_LOCAL_IPC_SUPPORTED
     ::signal(SIGPIPE, SIG_IGN);
 #endif
     const std::vector<std::string_view> Arguments(argv + 1, argv + argc);

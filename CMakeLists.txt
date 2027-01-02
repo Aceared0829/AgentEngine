@@ -71,6 +71,12 @@ elseif(AGENT_ENABLE_SANITIZERS OR AGENT_ENABLE_WARNINGS)
     message(STATUS "AGENT_ENABLE_SANITIZERS and AGENT_ENABLE_WARNINGS only apply to top-level AgentEngine builds; ignoring for embedded build")
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(AGENT_LOCAL_IPC_SUPPORTED ON)
+else()
+    set(AGENT_LOCAL_IPC_SUPPORTED OFF)
+endif()
+
 add_subdirectory(Source/Runtime)
 
 option(AGENT_BUILD_CLI "Build AgentCLI and the C# reflection generator" ${PROJECT_IS_TOP_LEVEL})
