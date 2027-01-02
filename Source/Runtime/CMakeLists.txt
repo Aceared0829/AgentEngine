@@ -33,6 +33,27 @@ add_library(AgentEngineCLI STATIC EXCLUDE_FROM_ALL CLI/Registry.h CLI/Registry.c
 add_library(AgentEngine::CLI ALIAS AgentEngineCLI)
 target_link_libraries(AgentEngineCLI PUBLIC AgentEngine::AgentEngine)
 
+add_library(AgentEngineProtocol STATIC EXCLUDE_FROM_ALL
+    Protocol/JsonRpc.cpp
+    Protocol/JsonRpc.h
+    Protocol/Framing.cpp
+    Protocol/Framing.h
+    Protocol/CommandRpc.cpp
+    Protocol/CommandRpc.h
+    Protocol/CommandExecutor.h
+    Protocol/McpServer.cpp
+    Protocol/McpServer.h)
+add_library(AgentEngine::Protocol ALIAS AgentEngineProtocol)
+target_link_libraries(AgentEngineProtocol PUBLIC AgentEngine::CLI)
+
+add_library(AgentEngineIPC STATIC EXCLUDE_FROM_ALL
+    IPC/LocalIpc.cpp
+    IPC/LocalIpc.h
+    IPC/RemoteCli.cpp
+    IPC/RemoteCli.h)
+add_library(AgentEngine::IPC ALIAS AgentEngineIPC)
+target_link_libraries(AgentEngineIPC PUBLIC AgentEngine::Protocol)
+
 if(NOT AGENT_NODE_INCLUDE_DIR)
     unset(AGENT_NODE_INCLUDE_DIR CACHE)
     find_path(AGENT_NODE_INCLUDE_DIR
@@ -130,7 +151,7 @@ set(agent_forward_headers
     Core/Async/Cancellation.h Core/Async/ThreadPool.h Core/Logging/Log.h Core/Memory/ByteBuffer.h
     Core/Serialization/Json.h Core/Serialization/Base64.h Core/Version/Version.h Reflection/Annotations.h Reflection/Delegate.h
     Reflection/Value.h Reflection/Containers.h Reflection/Bindings.h Reflection/DynamicObject.h
-    Reflection/Types.h Reflection/Json.h CLI/Registry.h Interop/Registry.h Interop/NAPI.h)
+    Reflection/Types.h Reflection/Json.h CLI/Registry.h Protocol/JsonRpc.h Protocol/Framing.h Protocol/CommandExecutor.h Protocol/CommandRpc.h Protocol/McpServer.h IPC/LocalIpc.h IPC/RemoteCli.h Interop/Registry.h Interop/NAPI.h)
 if(AGENT_ENABLE_QUICKJS)
     list(APPEND agent_forward_headers Interop/QuickJS/Host.h)
 endif()
