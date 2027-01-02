@@ -73,7 +73,20 @@ int main()
         Expect(Integer && Integer->IsInteger() &&
                Integer->AsInteger() == 9223372036854775807LL, "max int64 parses as integer");
         auto Overflow = FJsonValue::Parse("9223372036854775808");
-        Expect(Overflow && Overflow->IsNumber(), "integer overflow falls back to double");
+        Expect(Overflow && Overflow->IsInteger() && Overflow->IsUnsignedInteger() &&
+               Overflow->AsUnsignedInteger() == 9223372036854775808ULL,
+               "integer above int64 stays an exact unsigned integer");
+        auto MaxUnsigned = FJsonValue::Parse("18446744073709551615");
+        Expect(MaxUnsigned && MaxUnsigned->IsUnsignedInteger() &&
+               MaxUnsigned->AsUnsignedInteger() == 18446744073709551615ULL &&
+               MaxUnsigned->Serialize() == "18446744073709551615",
+               "max uint64 round-trips without precision loss");
+        auto TooLarge = FJsonValue::Parse("18446744073709551616");
+        Expect(!TooLarge.has_value() && TooLarge.error().find("integer is out of range") != std::string::npos,
+               "integer above uint64 is rejected instead of falling back to double");
+        auto TooSmall = FJsonValue::Parse("-9223372036854775809");
+        Expect(!TooSmall.has_value() && TooSmall.error().find("integer is out of range") != std::string::npos,
+               "integer below int64 is rejected instead of falling back to double");
         auto LeadingZero = FJsonValue::Parse("01");
         Expect(!LeadingZero.has_value(), "leading zero is rejected");
         auto Trailing = FJsonValue::Parse("1 2");

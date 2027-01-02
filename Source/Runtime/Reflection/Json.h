@@ -293,6 +293,15 @@ namespace AgentEngine
             return static_cast<std::int64_t>(AsDouble) == Value;
         }
 
+        inline bool IntegerFitsDouble(std::uint64_t Value)
+        {
+            const double AsDouble = static_cast<double>(Value);
+            constexpr double Limit = 18446744073709551616.0;
+            if (!(AsDouble >= 0.0 && AsDouble < Limit))
+                return false;
+            return static_cast<std::uint64_t>(AsDouble) == Value;
+        }
+
         struct FSchemaState
         {
             std::vector<std::type_index> Stack;
@@ -393,10 +402,7 @@ namespace AgentEngine
                 else
                 {
                     const auto Number = static_cast<std::uint64_t>(Value);
-                    if (Number > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
-                        return std::unexpected(MakeJsonError(EJsonErrorCode::OutOfRange, Path,
-                                                             "unsigned value does not fit in a JSON integer"));
-                    return FJsonValue(static_cast<std::int64_t>(Number));
+                    return FJsonValue::FromUnsignedInteger(Number);
                 }
             }
             else if constexpr (std::is_same_v<T, float> || std::is_same_v<T, double>)
@@ -435,15 +441,29 @@ namespace AgentEngine
             {
                 if (!Value.IsInteger())
                     return std::unexpected(MakeJsonError(EJsonErrorCode::TypeMismatch, Path, "JSON type does not match the target"));
-                const std::int64_t Number = Value.AsInteger();
                 if constexpr (std::is_unsigned_v<T>)
                 {
-                    if (Number < 0 || static_cast<std::uint64_t>(Number) > static_cast<std::uint64_t>(std::numeric_limits<T>::max()))
+                    std::uint64_t Number = 0;
+                    if (Value.IsUnsignedInteger())
+                        Number = Value.AsUnsignedInteger();
+                    else
+                    {
+                        const std::int64_t Signed = Value.AsInteger();
+                        if (Signed < 0)
+                            return std::unexpected(MakeJsonError(EJsonErrorCode::OutOfRange, Path,
+                                                                 "value is outside the representable range"));
+                        Number = static_cast<std::uint64_t>(Signed);
+                    }
+                    if (Number > static_cast<std::uint64_t>(std::numeric_limits<T>::max()))
                         return std::unexpected(MakeJsonError(EJsonErrorCode::OutOfRange, Path, "value is outside the representable range"));
                     return static_cast<T>(Number);
                 }
                 else
                 {
+                    if (Value.IsUnsignedInteger())
+                        return std::unexpected(MakeJsonError(EJsonErrorCode::OutOfRange, Path,
+                                                             "value is outside the representable range"));
+                    const std::int64_t Number = Value.AsInteger();
                     const auto Minimum = static_cast<std::int64_t>(std::numeric_limits<T>::min());
                     const auto Maximum = static_cast<std::int64_t>(std::numeric_limits<T>::max());
                     if (Number < Minimum || Number > Maximum)
@@ -455,11 +475,23 @@ namespace AgentEngine
             {
                 if (Value.IsInteger())
                 {
-                    const std::int64_t Number = Value.AsInteger();
-                    if (!IntegerFitsDouble(Number))
-                        return std::unexpected(MakeJsonError(EJsonErrorCode::OutOfRange, Path,
-                                                             "integer is not exactly representable"));
-                    const double AsDouble = static_cast<double>(Number);
+                    double AsDouble = 0.0;
+                    if (Value.IsUnsignedInteger())
+                    {
+                        const std::uint64_t Number = Value.AsUnsignedInteger();
+                        if (!IntegerFitsDouble(Number))
+                            return std::unexpected(MakeJsonError(EJsonErrorCode::OutOfRange, Path,
+                                                                 "integer is not exactly representable"));
+                        AsDouble = static_cast<double>(Number);
+                    }
+                    else
+                    {
+                        const std::int64_t Number = Value.AsInteger();
+                        if (!IntegerFitsDouble(Number))
+                            return std::unexpected(MakeJsonError(EJsonErrorCode::OutOfRange, Path,
+                                                                 "integer is not exactly representable"));
+                        AsDouble = static_cast<double>(Number);
+                    }
                     if constexpr (std::is_same_v<T, float>)
                     {
                         const float AsFloat = static_cast<float>(AsDouble);
@@ -527,13 +559,8 @@ namespace AgentEngine
                 else
                 {
                     Schema.emplace("minimum", FJsonValue(std::int64_t{0}));
-                    constexpr auto Maximum = std::numeric_limits<T>::max();
-                    if constexpr (static_cast<std::uintmax_t>(Maximum) <=
-                                  static_cast<std::uintmax_t>(std::numeric_limits<std::int64_t>::max()))
-                        Schema.emplace("maximum", FJsonValue(static_cast<std::int64_t>(Maximum)));
-                    else
-                        Schema.emplace("maximum", FJsonValue(static_cast<std::int64_t>(
-                            std::numeric_limits<std::int64_t>::max())));
+                    Schema.emplace("maximum", FJsonValue::FromUnsignedInteger(
+                        static_cast<std::uint64_t>(std::numeric_limits<T>::max())));
                 }
             }
             else if constexpr (std::is_same_v<T, float> || std::is_same_v<T, double>)

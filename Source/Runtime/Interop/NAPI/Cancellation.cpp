@@ -257,18 +257,6 @@ namespace AgentEngine::Interop::Detail
             return Function;
         }
 
-        constexpr std::string_view NamespaceMarker = "__agentengine_namespace__";
-
-        bool IsNamespaceObject(napi_env Env, napi_value Object)
-        {
-            if (!IsPlainObject(Env, Object) || !HasOwn(Env, Object, NamespaceMarker))
-                return false;
-            napi_value Marker = GetProperty(Env, Object, NamespaceMarker);
-            bool bMarker = false;
-            return KindOf(Env, Marker) == napi_boolean &&
-                   napi_get_value_bool(Env, Marker, &bMarker) == napi_ok && bMarker;
-        }
-
         void AttachConstructors(napi_env Env, napi_value Object, napi_value Token, napi_value Source)
         {
             if (!Object || IsNull(Env, Object) || IsUndefined(Env, Object))
@@ -277,18 +265,6 @@ namespace AgentEngine::Interop::Detail
                 SetProperty(Env, Object, "CancellationToken", Token);
             if (!HasOwn(Env, Object, "CancellationSource"))
                 SetProperty(Env, Object, "CancellationSource", Source);
-        }
-
-        void AttachToNamespaces(napi_env Env, napi_value Object, napi_value Token, napi_value Source)
-        {
-            for (const auto& Key : OwnKeys(Env, Object))
-            {
-                napi_value Child = GetProperty(Env, Object, Key);
-                if (!IsNamespaceObject(Env, Child))
-                    continue;
-                AttachConstructors(Env, Child, Token, Source);
-                AttachToNamespaces(Env, Child, Token, Source);
-            }
         }
 
         AgentEngine::FCancellationToken BridgeAbortSignal(napi_env Env, Runtime& Runtime, napi_value Value,
@@ -522,7 +498,8 @@ namespace AgentEngine::Interop::Detail
         delete Bindings.CallbackData;
     }
 
-    void ExportCancellationTypes(napi_env Env, napi_value* Exports, const std::shared_ptr<Runtime>& Runtime)
+    void ExportCancellationTypes(napi_env Env, napi_value* Exports, const std::shared_ptr<Runtime>& Runtime,
+                                 std::span<napi_value> Namespaces)
     {
         if (!Env || !Exports || !Runtime || !Runtime->Hub)
             return;
@@ -588,6 +565,7 @@ namespace AgentEngine::Interop::Detail
             throw std::runtime_error("Missing shared cancellation constructors");
         SetExport(Env, *Exports, "CancellationToken", TokenValue);
         SetExport(Env, *Exports, "CancellationSource", SourceValue);
-        AttachToNamespaces(Env, *Exports, TokenValue, SourceValue);
+        for (napi_value Namespace : Namespaces)
+            AttachConstructors(Env, Namespace, TokenValue, SourceValue);
     }
 }

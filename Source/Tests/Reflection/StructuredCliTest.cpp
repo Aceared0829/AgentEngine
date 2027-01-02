@@ -154,6 +154,14 @@ int main()
     CHECK(Registry.Run(std::vector<std::string_view>{"struct", "bytes", "--bytes", "\"AQID\"", "--json"}, {}, Out, Err) == 0);
     CHECK(Parse(Out.str()).AsObject().at("result").AsString() == "AQID");
 
+    Out.str("");
+    CHECK(Registry.Run(std::vector<std::string_view>{"struct", "wide", "--json"}, {}, Out, Err) == 0);
+    CHECK(Parse(Out.str()).AsObject().at("result").IsUnsignedInteger());
+    CHECK(Parse(Out.str()).AsObject().at("result").AsUnsignedInteger() == UINT64_MAX);
+    Out.str("");
+    CHECK(Registry.Run(std::vector<std::string_view>{"--json", "struct", "wide", "--input-json", "{}"}, {}, Out, Err) == 0);
+    CHECK(Parse(Out.str()).AsObject().at("result").AsUnsignedInteger() == UINT64_MAX);
+
     Registry.SetTypeRegistry(nullptr);
     auto Missing = Registry.InvokeJson("struct", "sum", {}, SumInput);
     CHECK(!Missing && Missing.error().Message.find("Type registry is not set") != std::string::npos);

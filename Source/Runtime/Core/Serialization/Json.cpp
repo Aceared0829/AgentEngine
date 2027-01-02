@@ -97,7 +97,10 @@ namespace AgentEngine
                     Output += Value.AsBoolean() ? "true" : "false";
                     break;
                 case FJsonValue::EType::Integer:
-                    Output += std::to_string(Value.AsInteger());
+                    if (Value.IsUnsignedInteger())
+                        Output += std::to_string(Value.AsUnsignedInteger());
+                    else
+                        Output += std::to_string(Value.AsInteger());
                     break;
                 case FJsonValue::EType::Number:
                     AppendNumber(Output, Value.AsNumber());
@@ -524,6 +527,15 @@ namespace AgentEngine
                                                               NumberText.data() + NumberText.size(), Integer);
                     if (Error == std::errc{} && End == NumberText.data() + NumberText.size())
                         return FJsonValue(Integer);
+                    if (NumberText.front() != '-')
+                    {
+                        std::uint64_t Unsigned = 0;
+                        const auto [UnsignedEnd, UnsignedError] = std::from_chars(
+                            NumberText.data(), NumberText.data() + NumberText.size(), Unsigned);
+                        if (UnsignedError == std::errc{} && UnsignedEnd == NumberText.data() + NumberText.size())
+                            return FJsonValue::FromUnsignedInteger(Unsigned);
+                    }
+                    return Fail("integer is out of range");
                 }
 
                 double Number = 0.0;
@@ -627,7 +639,18 @@ namespace AgentEngine
 
     FJsonValue::EType FJsonValue::Type() const noexcept
     {
-        return static_cast<EType>(Data.index());
+        switch (Data.index())
+        {
+            case 0: return EType::Null;
+            case 1: return EType::Boolean;
+            case 2:
+            case 4: return EType::Integer;
+            case 3: return EType::Number;
+            case 5: return EType::String;
+            case 6: return EType::Array;
+            case 7: return EType::Object;
+            default: return EType::Null;
+        }
     }
 
     bool FJsonValue::AsBoolean() const
@@ -637,6 +660,11 @@ namespace AgentEngine
         ThrowType("boolean", TypeName(Type()));
     }
 
+    bool FJsonValue::IsUnsignedInteger() const noexcept
+    {
+        return std::holds_alternative<std::uint64_t>(Data);
+    }
+
     std::int64_t FJsonValue::AsInteger() const
     {
         if (const auto* Value = std::get_if<std::int64_t>(&Data))
@@ -644,10 +672,21 @@ namespace AgentEngine
         ThrowType("integer", TypeName(Type()));
     }
 
+    std::uint64_t FJsonValue::AsUnsignedInteger() const
+    {
+        if (const auto* Value = std::get_if<std::uint64_t>(&Data))
+            return *Value;
+        if (const auto* Signed = std::get_if<std::int64_t>(&Data); Signed && *Signed >= 0)
+            return static_cast<std::uint64_t>(*Signed);
+        ThrowType("non-negative integer", TypeName(Type()));
+    }
+
     double FJsonValue::AsNumber() const
     {
         if (const auto* Integer = std::get_if<std::int64_t>(&Data))
             return static_cast<double>(*Integer);
+        if (const auto* Unsigned = std::get_if<std::uint64_t>(&Data))
+            return static_cast<double>(*Unsigned);
         if (const auto* Number = std::get_if<double>(&Data))
             return *Number;
         ThrowType("number", TypeName(Type()));
@@ -705,5 +744,14 @@ namespace AgentEngine
     std::expected<FJsonValue, std::string> FJsonValue::Parse(std::string_view Text)
     {
         return FParser(Text).Parse();
+    }
+
+    FJsonValue FJsonValue::FromUnsignedInteger(std::uint64_t Value)
+    {
+        if (Value <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+            return FJsonValue(static_cast<std::int64_t>(Value));
+        FJsonValue Result;
+        Result.Data = Value;
+        return Result;
     }
 }

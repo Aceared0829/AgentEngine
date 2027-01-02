@@ -61,7 +61,7 @@ namespace
             return Value.IsBoolean() && Value.AsBoolean() ? "true" : "false";
         if ((Entry.ResultType == AgentEngine::ValueType::Integer || Entry.ResultType == AgentEngine::ValueType::Number) &&
             Value.IsInteger())
-            return std::to_string(Value.AsInteger());
+            return AgentEngine::Detail::JsonIntegerText(Value);
         return Value.Serialize();
     }
 

@@ -581,11 +581,15 @@ namespace AgentEngine
             const auto Socket = Object.find("socket");
             const auto Pid = Object.find("pid");
             const auto StartTime = Object.find("startTime");
-            if (Version == Object.end() || !Version->second.IsInteger() || Version->second.AsInteger() != 1 ||
+            if (Version == Object.end() || !Version->second.IsInteger() || Version->second.IsUnsignedInteger() ||
+                Version->second.AsInteger() != 1 ||
                 Name == Object.end() || !Name->second.IsString() ||
                 Socket == Object.end() || !Socket->second.IsString() ||
-                Pid == Object.end() || !Pid->second.IsInteger() ||
-                (StartTime != Object.end() && (!StartTime->second.IsInteger() || StartTime->second.AsInteger() < 0)))
+                Pid == Object.end() || !Pid->second.IsInteger() || Pid->second.IsUnsignedInteger() ||
+                Pid->second.AsInteger() < 0 ||
+                (StartTime != Object.end() &&
+                 (!StartTime->second.IsInteger() || StartTime->second.IsUnsignedInteger() ||
+                  StartTime->second.AsInteger() < 0)))
             {
                 return std::unexpected(MakeError(ELocalIpcError::Protocol, "instance metadata is invalid"));
             }
@@ -691,7 +695,13 @@ namespace AgentEngine
             {
                 case FJsonValue::EType::Null: return true;
                 case FJsonValue::EType::Boolean: return Left.AsBoolean() == Right.AsBoolean();
-                case FJsonValue::EType::Integer: return Left.AsInteger() == Right.AsInteger();
+                case FJsonValue::EType::Integer:
+                    if (Left.IsUnsignedInteger() || Right.IsUnsignedInteger())
+                    {
+                        return Left.IsUnsignedInteger() && Right.IsUnsignedInteger() &&
+                               Left.AsUnsignedInteger() == Right.AsUnsignedInteger();
+                    }
+                    return Left.AsInteger() == Right.AsInteger();
                 case FJsonValue::EType::Number: return Left.AsNumber() == Right.AsNumber();
                 case FJsonValue::EType::String: return Left.AsString() == Right.AsString();
                 case FJsonValue::EType::Array:
@@ -1417,7 +1427,12 @@ namespace AgentEngine
             const std::string Text = FJsonValue(std::move(Request)).Serialize();
             auto Encoded = Impl->Codec.Encode(Text);
             if (!Encoded)
-                return Fail(MakeError(ELocalIpcError::Protocol, Encoded.error().Message));
+            {
+                const auto Code = Encoded.error().Message == "frame exceeds limit"
+                                      ? ELocalIpcError::FrameTooLarge
+                                      : ELocalIpcError::Protocol;
+                return Fail(MakeError(Code, Encoded.error().Message));
+            }
             FLocalIpcError WriteError;
             if (!SendAll(Impl->Fd, *Encoded, Deadline, WriteError))
                 return Fail(std::move(WriteError));
@@ -1502,7 +1517,8 @@ namespace AgentEngine
                             Message = TextIt->second.AsString();
                         }
                         if (const auto CodeIt = ErrorObject.find("code");
-                            CodeIt != ErrorObject.end() && CodeIt->second.IsInteger())
+                            CodeIt != ErrorObject.end() && CodeIt->second.IsInteger() &&
+                            !CodeIt->second.IsUnsignedInteger())
                         {
                             Message = "JSON-RPC error " + std::to_string(CodeIt->second.AsInteger()) + ": " + Message;
                         }

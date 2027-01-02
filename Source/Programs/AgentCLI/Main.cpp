@@ -7,12 +7,15 @@
 #include "Commands/Assets.h"
 #include "Commands/Members.h"
 
+#if !defined(_WIN32)
 #include <poll.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <cerrno>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -23,12 +26,14 @@
 
 namespace
 {
+#if !defined(_WIN32)
     volatile sig_atomic_t StopRequested = 0;
 
     void HandleStop(int)
     {
         StopRequested = 1;
     }
+#endif
 
     struct FCliInvocation
     {
@@ -136,6 +141,12 @@ namespace
         return Mode;
     }
 
+#if !defined(_WIN32)
+    [[nodiscard]] std::int64_t CurrentProcessId()
+    {
+        return static_cast<std::int64_t>(::getpid());
+    }
+
     void WaitUntilStop()
     {
         bool bWatchStdin = false;
@@ -173,6 +184,7 @@ namespace
                 break;
         }
     }
+#endif
 
     [[nodiscard]] std::optional<std::filesystem::path> AbsolutePath(const std::optional<std::string>& Text,
                                                                     std::string& Error)
@@ -190,6 +202,16 @@ namespace
         }
     }
 
+#if defined(_WIN32)
+    int Serve(const AgentEngine::CommandRegistry&, const AgentEngine::CommandContext&,
+              const AgentEngine::TypeRegistry&, const FCliInvocation& Mode)
+    {
+        if (Mode.bMcp || Mode.Connect || !Mode.Rest.empty())
+            return Usage("--serve cannot be combined with --connect, --mcp, or a command");
+        std::cerr << "Local IPC server is not implemented on Windows\n";
+        return 1;
+    }
+#else
     int Serve(const AgentEngine::CommandRegistry& Registry, const AgentEngine::CommandContext& Context,
               const AgentEngine::TypeRegistry& Types, const FCliInvocation& Mode)
     {
@@ -206,7 +228,7 @@ namespace
         AgentEngine::FJsonRpcRouter Router;
         AgentEngine::RegisterCommandRpc(Router, Registry, Context, &Types);
         AgentEngine::FLocalIpcServerOptions Options;
-        Options.InstanceName = Mode.Instance ? *Mode.Instance : "pid-" + std::to_string(::getpid());
+        Options.InstanceName = Mode.Instance ? *Mode.Instance : "pid-" + std::to_string(CurrentProcessId());
         Options.SocketPath = Socket->string();
         if (Runtime)
             Options.RuntimeDirectory = std::move(*Runtime);
@@ -229,6 +251,7 @@ namespace
         Server->Stop();
         return 0;
     }
+#endif
 
     [[nodiscard]] AgentEngine::FLocalIpcResolveRequest ResolveRequest(const FCliInvocation& Mode, const char* Endpoint,
                                                                      std::string& Error)
@@ -265,7 +288,9 @@ AgentEngine::RegistrationResult RegisterAgentCLICommandsCLI(AgentEngine::Command
 
 int main(int argc, char** argv)
 {
+#if !defined(_WIN32)
     ::signal(SIGPIPE, SIG_IGN);
+#endif
     const std::vector<std::string_view> Arguments(argv + 1, argv + argc);
     const FCliInvocation Mode = ParseInvocation(Arguments);
     if (!Mode.UsageError.empty())

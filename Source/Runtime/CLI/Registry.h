@@ -171,6 +171,13 @@ namespace AgentEngine
             CliTypeRegistryScope& operator=(const CliTypeRegistryScope&) = delete;
         };
 
+        inline std::string JsonIntegerText(const FJsonValue& Value)
+        {
+            if (Value.IsUnsignedInteger())
+                return std::to_string(Value.AsUnsignedInteger());
+            return std::to_string(Value.AsInteger());
+        }
+
         /** 把 JSON 标量还原成现有文本解析器能接受的词法。对象和数组保持 JSON 文本。 */
         inline std::string JsonScalarText(const FJsonValue& Value)
         {
@@ -179,7 +186,7 @@ namespace AgentEngine
             if (Value.IsBoolean())
                 return Value.AsBoolean() ? "true" : "false";
             if (Value.IsInteger())
-                return std::to_string(Value.AsInteger());
+                return JsonIntegerText(Value);
             return Value.Serialize();
         }
     }

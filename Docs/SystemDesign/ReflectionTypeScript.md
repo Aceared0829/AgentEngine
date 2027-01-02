@@ -318,7 +318,7 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 运行时支持两种装配模式：
 
 - **统一 Registry 聚合**：按依赖顺序对同一个 `Registry` 调用多个 `Register<Module>TS`，再统一 `Export`；类型解析、值描述符、委托描述符与对象身份表共享。
-- **同环境多模块独立挂载**：同一 JS 环境（Node 同一环境中的多个 `.node` 扩展，或 QuickJS 同一 `Host` 的多个 `MountModule`）由 N-API 内部层通过带类型标签的 external 句柄共享 `EnvTypeHub`，合并各模块类型/描述符/委托并共享对象身份表；合并按模块隔离导出名，允许不同模块导出同名 TS 类型，反射-only 类型与导出类型的合并顺序不影响结果，合并失败不会污染 Hub。Hub 类型使用不可变快照（COW 替换并保留历史快照），`TSAsync` 工作线程持有派发时的快照；身份表由独立互斥保护，`WrapObject` 使用创建包装的 env 读取弱引用，构造器与只读视图跨模块保持一致。每个参与的 env 注册 cleanup hook，清理时不调用 JS 函数。
+- **同环境多模块独立挂载**：同一 JS 环境（Node 同一环境中的多个 `.node` 扩展，或 QuickJS 同一 `Host` 的多个 `MountModule`）由 N-API 内部层通过带类型标签的 external 句柄共享 `EnvTypeHub`，合并各模块类型/描述符/委托并共享对象身份表；合并按模块隔离导出名，允许不同模块导出同名 TS 类型，反射-only 类型与导出类型的合并顺序不影响结果，合并失败不会污染 Hub。Hub 类型使用不可变快照（COW 替换并保留历史快照），`TSAsync` 工作线程持有派发时的快照；身份表由独立互斥保护，`WrapObject` 使用创建包装的 env 读取弱引用，构造器与只读视图跨模块保持一致。每个参与的 env 注册 cleanup hook，清理时不调用 JS 函数。模块挂载创建命名空间时直接记录对象并为其附加取消构造器，不枚举导出或读取属性，因此尚未被脚本访问的静态属性 getter 不会在挂载期间执行，其抛错也不会导致 `MountModule` 失败。
 
 `Source/Tests/CrossModule/` 以上游 `AgentCoreModule`（导出 `FByteBuffer`/`FCancellationSource` 封装、接口、枚举、结构体、委托）和下游 `AgentAppModule`（通过 `DEPENDS` 引用上游函数/方法/`TSAsync`/容器/`variant`/`AGENT_INTERFACE`/继承）验证两种装配模式、`===` 身份、只读视图、原生派生类/接口、下游容器与 NodeNext 声明编译。
 

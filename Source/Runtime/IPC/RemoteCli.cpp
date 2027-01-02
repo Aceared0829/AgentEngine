@@ -84,6 +84,28 @@ namespace AgentEngine
                 return std::unexpected(TransportError(Result.error()));
             return std::move(*Result);
         }
+
+        int ReportInputFailure(std::string_view Message, bool bJson, std::ostream& Out, std::ostream& Err)
+        {
+            if (bJson)
+            {
+                FJsonValue::Object Body;
+                Body.emplace("code", FJsonValue("INPUT_TOO_LARGE"));
+                Body.emplace("message", FJsonValue(std::string(Message)));
+                FJsonValue::Object Envelope;
+                Envelope.emplace("error", FJsonValue(std::move(Body)));
+                Envelope.emplace("ok", FJsonValue(false));
+                Envelope.emplace("schemaVersion", FJsonValue(std::int64_t{1}));
+                Out << FJsonValue(std::move(Envelope)).Serialize() << '\n';
+                Out.flush();
+            }
+            else
+            {
+                Err << "INPUT_TOO_LARGE " << Message << '\n';
+                Err.flush();
+            }
+            return 4;
+        }
     }
 
     bool RemoteCliUsesJson(std::span<const std::string_view> Arguments) noexcept
@@ -136,9 +158,7 @@ namespace AgentEngine
                     break;
                 if (Stdin.size() + static_cast<std::size_t>(Count) > MaxStdinBytes)
                 {
-                    return ReportHostFailure(
-                        FLocalIpcError{ELocalIpcError::Protocol, "stdin exceeds 16 MiB limit"},
-                        RemoteCliUsesJson(Arguments), Out, Err);
+                    return ReportInputFailure("stdin exceeds 16 MiB limit", RemoteCliUsesJson(Arguments), Out, Err);
                 }
                 Stdin.append(Buffer, static_cast<std::size_t>(Count));
             }
@@ -147,7 +167,11 @@ namespace AgentEngine
         const FJsonValue ParamsValue(std::move(Params));
         auto Result = Client.Call("commands.run", &ParamsValue);
         if (!Result)
+        {
+            if (Result.error().Code == ELocalIpcError::FrameTooLarge)
+                return ReportInputFailure("request exceeds 16 MiB frame limit", RemoteCliUsesJson(Arguments), Out, Err);
             return ReportHostFailure(Result.error(), RemoteCliUsesJson(Arguments), Out, Err);
+        }
         if (!Result->IsObject())
         {
             return ReportHostFailure(FLocalIpcError{ELocalIpcError::Protocol, "commands.run result is not an object"},
@@ -157,7 +181,8 @@ namespace AgentEngine
         const auto Exit = Object.find("exitCode");
         const auto Stdout = Object.find("stdout");
         const auto Stderr = Object.find("stderr");
-        if (Exit == Object.end() || !Exit->second.IsInteger() || Stdout == Object.end() || !Stdout->second.IsString() ||
+        if (Exit == Object.end() || !Exit->second.IsInteger() || Exit->second.IsUnsignedInteger() ||
+            Stdout == Object.end() || !Stdout->second.IsString() ||
             Stderr == Object.end() || !Stderr->second.IsString())
         {
             return ReportHostFailure(FLocalIpcError{ELocalIpcError::Protocol, "commands.run result is incomplete"},

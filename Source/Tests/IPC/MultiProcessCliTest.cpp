@@ -433,6 +433,29 @@ int main()
         const FOutput JsonFirst = RunCli({"--json", "--connect", SocketA.string(), "counter", "get"});
         Expect(JsonFirst.Exit == 0 && JsonFirst.Out.find("\"result\":5") != std::string::npos,
                "--json before --connect keeps remote json semantics");
+
+        constexpr std::size_t EscapedQuotes = 5u * 1024u * 1024u;
+        std::string EncodedOverflow = R"({"Text":")";
+        EncodedOverflow.reserve(EscapedQuotes * 2 + 32);
+        for (std::size_t Index = 0; Index < EscapedQuotes; ++Index)
+            EncodedOverflow += R"(\")";
+        EncodedOverflow += R"(","Count":1})";
+        const FOutput TooLargeFrame = RunCli(
+            {"--connect", SocketA.string(), "--json", "test", "repeat", "--input-json", "-"},
+            EncodedOverflow, 15000);
+        Expect(TooLargeFrame.Exit == 4 &&
+               TooLargeFrame.Out.find("INPUT_TOO_LARGE") != std::string::npos &&
+               TooLargeFrame.Out.find("HOST_UNAVAILABLE") == std::string::npos,
+               "encoded stdin frame limit is reported as input too large");
+
+        const std::string RawOverflow(16u * 1024u * 1024u + 1, ' ');
+        const FOutput TooLargeStdin = RunCli(
+            {"--connect", SocketA.string(), "test", "repeat", "--input-json", "-"},
+            RawOverflow, 15000);
+        Expect(TooLargeStdin.Exit == 4 &&
+               TooLargeStdin.Err.find("INPUT_TOO_LARGE") != std::string::npos &&
+               TooLargeStdin.Err.find("HOST_UNAVAILABLE") == std::string::npos,
+               "raw stdin limit is distinct from host failure");
     }
 
     Compare(SocketA, Runtime, {"--json", "test", "add", "--left", "2", "--right", "3"}, "exit 0 json parity");

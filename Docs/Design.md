@@ -39,7 +39,7 @@ AgentEngine/
 
 `Core/Async/` 提供线程安全且值语义的取消令牌 `FCancellationToken`/`FCancellationSource` 与支持 move-only 任务、安全排空/join 的 `FThreadPool`；`Core/Logging/` 提供线程安全多 Sink 日志器；`Core/Memory/` 提供强类型 `FByteBuffer`/`FByteSpan`；`Core/Serialization/` 提供零依赖 RFC 8259 `FJsonValue` 和严格 RFC 4648 Base64。`Reflection/Json.h` 在此之上提供反射驱动的 `ToJson` / `FromJson` / JSON Schema。这些原语只依赖 C++23 与 STL，不接触具体 JS 引擎或 UI 库，详细契约见 [Core 基础原语](SystemDesign/Core.md) 与 [Reflection 层设计](SystemDesign/Reflection.md)。
 
-`Protocol` 与 `IPC` 是按需链接的静态库。`AgentEngine::Protocol` 依赖 `AgentEngine::CLI`，提供 JSON-RPC 2.0、NDJSON / `Content-Length` 帧、命令 RPC 和 MCP Server，不包含操作系统 socket 类型。`AgentEngine::IPC` 依赖 Protocol，用 POSIX Unix Domain Socket 实现本地服务端、客户端和远程 CLI 转发；公开头不泄露 socket 类型。Windows 源码留有未实现边界。
+`Protocol` 与 `IPC` 是按需链接的静态库。`AgentEngine::Protocol` 依赖 `AgentEngine::CLI`，提供 JSON-RPC 2.0、NDJSON / `Content-Length` 帧、命令 RPC 和 MCP Server，不包含操作系统 socket 类型。`AgentEngine::IPC` 依赖 Protocol，用 POSIX Unix Domain Socket 实现本地服务端、客户端和远程 CLI 转发；公开头不泄露 socket 类型。Windows 构建保留平台无关的本地 CLI 命令和可执行入口，IPC 提供 stub；可执行入口将 POSIX 信号、stdin 监视和本地服务端实现隔离在非 Windows 分支，`--serve` 在 Windows 明确报告不支持。
 
 `Programs/ReflectionCodeGen` 和 `Programs/AgentHeaderTool` 属于构建环节。生成器按 `Diagnostics`（统一诊断和 `AHT1xxx`/`AHT2xxx`/`AHT3xxx` 稳定码）、`Frontend`（注释/宏解析与 libclang 扫描）、`Model`（只读 IR，含 Delegate/Async 节点）、`Validation`（不依赖 libclang 的纯内存校验）和 `Emission`（各类产物发射）分层；`GenerationPipeline` 按入口头并行扫描并按输入序归并，保证输出确定。`AgentHeaderTool` 支持 `--timing` 输出阶段耗时。生成工具读取宿主声明，产物随宿主编译并接入运行时。发布的宿主程序只需携带运行时及所需的生成产物。`Runtime/` 无需依赖源码扫描工具或独立程序。`Source/Programs/AgentCLI` 提供可选的独立命令入口，宿主也可以把 CLI 接到自己的程序里。
 

@@ -141,6 +141,53 @@ globalThis.__vfs = String(value + again + twice(3));
         return true;
     }
 
+    bool RunStaticGetterMountTests(std::string& Error)
+    {
+        using namespace AgentEngine;
+        using namespace AgentEngine::Interop;
+        static int GetterCalls = 0;
+        Registry Source;
+        StaticValue Entry;
+        Entry.Name = "Demo.configValue";
+        Entry.NativeName = "configValue";
+        Entry.Type = typeid(int);
+        Entry.ReadOnly = true;
+        Entry.Get = [](const Registry&) -> std::any {
+            ++GetterCalls;
+            throw AgentEngine::Interop::Error("TEST_FAILURE", "static getter boom");
+        };
+        if (auto Status = Source.AddStaticValue(std::move(Entry)); !Status)
+        {
+            Error = "register throwing static getter: " + Status.error();
+            return false;
+        }
+        QuickJS::Host Host;
+        if (!Require(Host.MountModule("ThrowingStatic", std::move(Source)), Error,
+                     "mount module with throwing static getter: " + Host.LastError()))
+            return false;
+        if (!Require(GetterCalls == 0, Error, "mount must not invoke static getters"))
+            return false;
+        if (!Require(Host.ExecuteModule(
+                         "globalThis.__hasStatic = Object.prototype.hasOwnProperty.call("
+                         "ThrowingStatic.Demo, 'configValue');",
+                         "static-getter-check.mjs"),
+                     Error, "check mounted static property: " + Host.LastError()))
+            return false;
+        if (!Require(Host.ReadGlobalBool("__hasStatic") && GetterCalls == 0, Error,
+                     "static getter remains lazy after mount"))
+            return false;
+        if (!Require(Host.ExecuteModule(
+                         "try { void ThrowingStatic.Demo.configValue; globalThis.__caughtStatic = false; } "
+                         "catch (error) { globalThis.__caughtStatic = error.message === 'static getter boom'; }",
+                         "static-getter-access.mjs"),
+                     Error, "access throwing static getter: " + Host.LastError()))
+            return false;
+        if (!Require(Host.ReadGlobalBool("__caughtStatic") && GetterCalls == 1, Error,
+                     "static getter runs only when explicitly read"))
+            return false;
+        return true;
+    }
+
     bool RunConsoleTests(std::string& Error)
     {
         using namespace AgentEngine;
@@ -653,7 +700,8 @@ throw new Error('delayed module boom');
             return Fail("Move-only task did not preserve captured unique_ptr value");
 
         std::string Error;
-        if (!RunLoaderTests(Error) || !RunConsoleTests(Error) || !RunTimerTests(Error) ||
+        if (!RunLoaderTests(Error) || !RunStaticGetterMountTests(Error) || !RunConsoleTests(Error) ||
+            !RunTimerTests(Error) ||
             !RunResetTests(Error) || !RunMultiHostTests(Error) || !RunAsyncStressTests(Error) ||
             !RunErrorStackTests(Error) || !RunErrorValueTests(Error) ||
             !RunTimerEdgeTests(Error) || !RunLoggerTests(Error))

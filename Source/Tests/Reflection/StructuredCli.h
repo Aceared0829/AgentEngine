@@ -3,6 +3,8 @@
 #include <AgentEngine/Core/Memory/ByteBuffer.h>
 #include <AgentEngine/Reflection/Annotations.h>
 
+#include <cstdint>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -90,5 +92,12 @@ namespace StructuredCli
             Total += Value;
         }
         return Total;
+    }
+
+    /** 返回无损的无符号 64 位整数。 */
+    AGENT_FUNCTION(CLIImport, CLICategory = "struct", CLIName = "wide")
+    inline std::uint64_t Wide()
+    {
+        return std::numeric_limits<std::uint64_t>::max();
     }
 }

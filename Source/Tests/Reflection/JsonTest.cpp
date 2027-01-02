@@ -22,6 +22,19 @@ namespace
 
     enum class LocalColor { A };
 
+    AgentEngine::TypeInfo ReplacementBase;
+
+    std::expected<AgentEngine::FJsonValue, AgentEngine::FJsonError> SwapBaseSnapshot(
+        const std::any&, const AgentEngine::TypeRegistry*, const AgentEngine::FJsonSerializeOptions&,
+        std::string_view, int)
+    {
+        AgentEngine::PublishJsonType(ReplacementBase);
+        return AgentEngine::FJsonValue("label");
+    }
+
+    const AgentEngine::FJsonPropertyCodec SnapshotSwapCodec{
+        nullptr, nullptr, nullptr, &SwapBaseSnapshot, nullptr, nullptr, false};
+
     bool operator<(LocalColor Left, LocalColor Right)
     {
         return static_cast<int>(Left) < static_cast<int>(Right);
@@ -114,6 +127,11 @@ int main()
     ExpectCode(FromJson<std::uint8_t>(MustParse("256", "parse 256")), OutOfRange, "", "uint8 above max");
     ExpectCode(FromJson<std::uint8_t>(MustParse("-1", "parse negative")), OutOfRange, "", "uint8 rejects negative");
     Expect(FromJson<std::uint8_t>(MustParse("255", "parse 255")) == static_cast<std::uint8_t>(255), "uint8 max");
+    Expect(FromJson<std::uint64_t>(MustParse("18446744073709551615", "parse max uint64")) ==
+               std::numeric_limits<std::uint64_t>::max(),
+           "uint64 max is accepted exactly");
+    ExpectCode(FromJson<std::int64_t>(MustParse("9223372036854775808", "parse above int64")), OutOfRange, "",
+               "signed int64 rejects values above its maximum");
     ExpectCode(FromJson<int>(MustParse("1.5", "parse fraction")), TypeMismatch, "", "integer rejects a fraction");
     ExpectCode(FromJson<int>(MustParse("1.0", "parse one point zero")), TypeMismatch, "", "integer rejects a floating token");
     ExpectCode(FromJson<int>(MustParse("1e2", "parse exponent")), TypeMismatch, "", "integer rejects an exponent token");
@@ -159,6 +177,12 @@ int main()
         Expect(Axis.at("description").AsString() == "横坐标。", "field description is copied into the schema");
         Expect(Axis.at("type").AsString() == "integer", "point field stays an integer");
         Expect(Definition.at("additionalProperties").AsBoolean() == false, "object schema rejects unknown fields");
+    }
+    {
+        auto Schema = BuildJsonSchema<std::uint64_t>();
+        Expect(Schema && Schema->AsObject().at("maximum").IsUnsignedInteger() &&
+               Schema->AsObject().at("maximum").AsUnsignedInteger() == std::numeric_limits<std::uint64_t>::max(),
+               "uint64 schema keeps its exact maximum");
     }
     {
         auto Missing = FromJson<Test::Point>(MustParse(R"({"X":1})", "parse missing point"));
@@ -287,6 +311,45 @@ int main()
         auto Allowed = FromJson(Registry, "Test::Circle",
                                 MustParse(R"({"Label":"a","Radius":1,"Shared":2,"Extra":true})", "parse loose circle"), Loose);
         Expect(Allowed && Allowed->Get<Test::Circle>() && Allowed->Get<Test::Circle>()->Radius == 1, "dynamic unknown fields can be ignored");
+    }
+
+    {
+        struct SnapshotDerived : Test::BaseShape {};
+        const auto* RegisteredBase = Registry.Find("Test::BaseShape");
+        Expect(RegisteredBase != nullptr, "base description is registered");
+        if (RegisteredBase)
+        {
+            ReplacementBase = *RegisteredBase;
+            TypeInfo OldBase = *RegisteredBase;
+            for (PropertyInfo& Property : OldBase.Properties)
+            {
+                if (Property.Name == "Label")
+                    Property.JsonCodec = &SnapshotSwapCodec;
+            }
+            {
+                TypeRegistry PublishedOld;
+                Expect(bool(PublishedOld.Add(std::move(OldBase))), "temporary base snapshot publishes");
+            }
+            TypeRegistry DerivedRegistry;
+            TypeInfo Derived;
+            Derived.Name = "Test::SnapshotDerived";
+            Derived.Kind = TypeKind::Class;
+            Derived.NativeType = typeid(SnapshotDerived);
+            Derived.Bases.push_back(BaseInfo{"Test::BaseShape", [](const ObjectView& View)
+            {
+                const auto* Value = static_cast<const SnapshotDerived*>(View.Address());
+                return TypeRegistry::MakeView(static_cast<const Test::BaseShape*>(Value),
+                                              typeid(Test::BaseShape), false);
+            }});
+            Expect(bool(DerivedRegistry.Add(std::move(Derived))), "derived snapshot test type registers");
+            SnapshotDerived Value;
+            Value.Label = "label";
+            Value.Shared = 7;
+            auto Encoded = ToJson(DerivedRegistry, Value);
+            Expect(Encoded && Encoded->AsObject().at("Label").AsString() == "label" &&
+                   Encoded->AsObject().at("Shared").AsInteger() == 7,
+                   "merged base fields keep their snapshot alive during serialization");
+        }
     }
 
     ExpectCode(FromJson<Test::Locked>(MustParse(R"({"Value":1})", "parse locked")), NotConstructible, "",

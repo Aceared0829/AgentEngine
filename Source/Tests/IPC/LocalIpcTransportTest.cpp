@@ -39,6 +39,7 @@ namespace
             case ELocalIpcError::Unavailable: return "Unavailable";
             case ELocalIpcError::Timeout: return "Timeout";
             case ELocalIpcError::Protocol: return "Protocol";
+            case ELocalIpcError::FrameTooLarge: return "FrameTooLarge";
             case ELocalIpcError::Io: return "Io";
             case ELocalIpcError::AmbiguousInstance: return "AmbiguousInstance";
             case ELocalIpcError::NotFound: return "NotFound";

@@ -92,6 +92,7 @@ namespace AgentEngine
 
         struct FMergedField
         {
+            std::shared_ptr<const TypeInfo> Owner;
             const PropertyInfo* Property = nullptr;
             ObjectView View;
         };
@@ -133,7 +134,7 @@ namespace AgentEngine
                     {
                         if (Property.bStatic)
                             continue;
-                        Candidates[Property.Name].push_back(FMergedField{&Property, ParentView});
+                        Candidates[Property.Name].push_back(FMergedField{Parent, &Property, ParentView});
                     }
                 }
                 return {};
@@ -146,7 +147,7 @@ namespace AgentEngine
             {
                 if (Property.bStatic)
                     continue;
-                Candidates[Property.Name].assign(1, FMergedField{&Property, View});
+                Candidates[Property.Name].assign(1, FMergedField{{}, &Property, View});
             }
 
             std::vector<FMergedField> Result;

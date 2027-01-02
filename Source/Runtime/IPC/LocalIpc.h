@@ -26,6 +26,7 @@ namespace AgentEngine
         NotFound,
         PathTooLong,
         Permission,
+        FrameTooLarge,
     };
 
     struct FLocalIpcError

@@ -157,6 +157,7 @@ namespace AgentEngine
         const auto Exit = Object.find("exitCode");
         const auto Message = Object.find("message");
         if (Code == Object.end() || !Code->second.IsString() || Exit == Object.end() || !Exit->second.IsInteger() ||
+            Exit->second.IsUnsignedInteger() ||
             Message == Object.end() || !Message->second.IsString())
         {
             return std::nullopt;

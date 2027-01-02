@@ -557,7 +557,8 @@ namespace AgentEngine::Interop::Detail
     ObjectRecord& GetObject(napi_env Env, napi_value Object);
     napi_value ConstructCallback(napi_env Env, napi_callback_info Info);
     std::any ConvertCancellationArgument(napi_env Env, Runtime& Runtime, napi_value Value);
-    void ExportCancellationTypes(napi_env Env, napi_value* Exports, const std::shared_ptr<Runtime>& Runtime);
+    void ExportCancellationTypes(napi_env Env, napi_value* Exports, const std::shared_ptr<Runtime>& Runtime,
+                                 std::span<napi_value> Namespaces);
     void ReleaseCancellationConstructors(EnvTypeHub& Hub, napi_env Env) noexcept;
     void TrackCancellationSource(napi_env Env, const std::shared_ptr<AgentEngine::FCancellationSource>& Source);
     void CancelTrackedCancellationSources(napi_env Env) noexcept;
@@ -573,7 +574,8 @@ namespace AgentEngine::Interop::Detail
     void ExportDelegateClasses(napi_env Env, napi_value* Exports, const std::shared_ptr<Runtime>& Runtime);
     void ClearPendingException(napi_env Env);
     [[noreturn]] void ThrowPendingException(napi_env Env, std::string_view Context);
-    void SetExport(napi_env Env, napi_value Exports, const std::string& Name, napi_value Value);
+    void SetExport(napi_env Env, napi_value Exports, const std::string& Name, napi_value Value,
+                   std::vector<napi_value>* Namespaces = nullptr);
     napi_value DisposeCallback(napi_env Env, napi_callback_info Info);
     std::shared_ptr<ProxyState> MakeProxyState(napi_env Env, const std::shared_ptr<Runtime>& Owner,
                                                const TypeExport* Export, napi_value Object);

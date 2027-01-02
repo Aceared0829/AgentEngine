@@ -273,12 +273,12 @@ namespace AgentEngine.ReflectionCodeGen
                             break;
                         case FValueKind.Integer:
                             Output.AppendLine($"                if (!Found{Index}->second.IsInteger()) return std::unexpected(AgentEngine::Detail::InvalidValue({Flag}, \"Expected integer value\"));");
-                            Output.AppendLine($"                Text{Index} = std::to_string(Found{Index}->second.AsInteger());");
+                            Output.AppendLine($"                Text{Index} = AgentEngine::Detail::JsonIntegerText(Found{Index}->second);");
                             break;
                         case FValueKind.Number:
                             Output.AppendLine($"                if (!Found{Index}->second.IsInteger() && !Found{Index}->second.IsNumber()) return std::unexpected(AgentEngine::Detail::InvalidValue({Flag}, \"Expected number value\"));");
                             Output.AppendLine($"                if (Found{Index}->second.IsNumber() && !std::isfinite(Found{Index}->second.AsNumber())) return std::unexpected(AgentEngine::Detail::InvalidValue({Flag}, \"Expected finite number value\"));");
-                            Output.AppendLine($"                Text{Index} = Found{Index}->second.IsInteger() ? std::to_string(Found{Index}->second.AsInteger()) : AgentEngine::Detail::FormatNumber(Found{Index}->second.AsNumber());");
+                            Output.AppendLine($"                Text{Index} = Found{Index}->second.IsInteger() ? AgentEngine::Detail::JsonIntegerText(Found{Index}->second) : AgentEngine::Detail::FormatNumber(Found{Index}->second.AsNumber());");
                             break;
                         default:
                             Output.AppendLine($"                if (!Found{Index}->second.IsString()) return std::unexpected(AgentEngine::Detail::InvalidValue({Flag}, \"Expected string value\"));");
