@@ -41,3 +41,12 @@
 - `std::variant` DOM 区分 null、bool、int64、double、string、array、object；对象使用有序 map，序列化结果逐字节确定。
 - `Parse(std::string_view)` 返回 `std::expected<FJsonValue, std::string>`，校验完整输入、重复键、控制字符、原始 UTF-8 合法性、代理对、数字范围与嵌套深度；合法浮点下溢（如 `1e-400`）解析为 0，上溢仍报错。
 - `Serialize(bool bPretty = false)` 支持紧凑与两空格缩进输出；非有限浮点数拒绝序列化。
+
+
+## Base64
+
+`<AgentEngine/Core/Serialization/Base64.h>` 提供严格的 RFC 4648 标准 Base64。
+
+- `EncodeBase64(FByteSpan)` 把字节编码为标准字母表字符串。空输入得到空字符串。
+- `DecodeBase64(std::string_view)` 返回 `std::expected<FByteBuffer, std::string>`。它拒绝非法字符、缺少填充、错误填充和非 4 的倍数长度，不接受无填充输入。
+- 反射 JSON 用它表示 `FByteBuffer` 与 `std::vector<std::byte>`，对应 schema 的 `contentEncoding` 为 `base64`。

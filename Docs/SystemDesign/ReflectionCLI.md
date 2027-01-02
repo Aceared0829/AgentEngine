@@ -19,7 +19,7 @@ CLI 将已声明导出的 C++ 函数公开为宿主命令。Agent 通过同一�
 
 `category` 和 `name` 采用小写 ASCII 字母、数字与连字符，必须以字母开头，按原值匹配。命令行写作 `<category> <name>`。`commands` 保留给内置的查询入口。一个宿主当前公开的命令中，同一键只能有一个条目。多个 C++ 重载可以导出为不同命令名，按精确函数指针或成员指针绑定。
 
-反射函数记录保留限定名、C++ 签名、返回类型、形参名及类型、函数说明。CLI 对外投影包含命令键、简述、完整说明、参数和结果结构。简述取函数说明第一条非空行，完整说明保留多行正文。**`@param` 段落与续行只留在源码注释中**。形参名和类型依然来自 C++ 声明，选项名和外部值格式来自 CLI 映射。函数指针、内部句柄与源码位置无需出现在 Agent 查询结果中。
+反射函数记录保留限定名、C++ 签名、返回类型、形参名及类型、函数说明。CLI 对外投影包含命令键、简述、完整说明、参数和结果结构。简述取函数说明第一条非空行，完整说明保留多行正文，并在第一个 `@param` 处截断。`@param` 的说明写入对应参数的 `description`；帮助 JSON 只在说明非空时发出该字段，没有参数文档的命令因此保持原有键集合。形参名和类型依然来自 C++ 声明，选项名和外部值格式来自 CLI 映射。函数指针、内部句柄与源码位置无需出现在 Agent 查询结果中。
 
 ### 参数与结果描述
 
@@ -33,7 +33,7 @@ CLI 将已声明导出的 C++ 函数公开为宿主命令。Agent 通过同一�
 | `required`、`default` | 参数是否必填，以及明确配置的 CLI 默认值。默认值在帮助中按外部文本字符串给出 |
 | `converter` | 内部转换入口或转换器标识，将外部输入转换为目标 C++ 类型；不出现在 Agent JSON 中 |
 
-选项名从形参名生成 kebab-case，例如 `ImportMode` 对应 `--import-mode`。`--json` 是保留选项，不能作为业务参数。参数映射覆盖调用需要的全部形参。C++ 原生默认实参不会自动成为 CLI 默认值。CLI 在调用生成的适配函数之前完成参数解析、缺项和重复检查、类型转换与必要的对象解析。
+选项名从形参名生成 kebab-case，例如 `ImportMode` 对应 `--import-mode`。`--json` 和 `--input-json` 都是保留选项，不能作为业务参数。参数映射覆盖调用需要的全部形参。C++ 原生默认实参不会自动成为 CLI 默认值。CLI 在调用生成的适配函数之前完成参数解析、缺项和重复检查、类型转换与必要的对象解析。
 
 当前支持以下参数：
 
@@ -80,6 +80,31 @@ public:
 ```
 
 该实例命令接收 `--importer <对象 ID>`，随后调用 `Status`。静态成员只需导出静态签名，不会增加接收者参数。
+
+## 结构化参数与 `--input-json`
+
+标量、枚举和记录对象指针保持原来的文本映射。除此之外，`CLIImport` 的参数和返回值还可以是已标记 `AGENT_STRUCT` 的结构体、`std::vector` / `std::deque` / `std::list`、`std::array`、`std::set` / `std::unordered_set`、`std::map` / `std::unordered_map`、`std::optional`、`std::variant`、`AgentEngine::FByteBuffer`、`std::vector<std::byte>`，以及这些类型的嵌套。帮助里的外部类型是 `json`。值本身走反射 JSON：结构体字段、容器、可选值、变体和 Base64 字节串都由 `ToJson` / `FromJson` 转换，不再为结构化值手写转义。
+
+生成期校验：
+
+| 情况 | 诊断 |
+| --- | --- |
+| 未反射结构体、不可序列化类型，或 map 键不是 `std::string` / 已标记 `AGENT_ENUM` 的枚举 | `AHT2011` |
+| `std::variant` 的备选在 JSON 类别上重叠。类别是 Null、Boolean、Number、String、Array、Object；整数与浮点都算 Number，字符串、枚举和字节缓冲都算 String | `AHT2012` |
+| 参数名生成 `--json` 或 `--input-json` | `AHT2002` |
+| 结构化 `CLIDefault` 不是合法 JSON | `AHT2003` |
+
+单个选项可以直接接收 JSON 文本，例如 `--config '{"retries":3}'`。也可以用 `--input-json '{...}'` 一次提交全部参数；对象的键是 C++ 形参名，不是选项名。`--input-json -` 从 stdin 读到 EOF。`--input-json` 与任何其他业务选项同时出现时退出码为 2，错误码为 `INVALID_USAGE`。`--json` 仍只选择输出信封，可以和 `--input-json` 共存。结构化转换需要 `CommandRegistry::SetTypeRegistry`；指针为空时返回 “Type registry is not set”，命令行路径的退出码是 4。
+
+每条生成的命令还带三个入口：
+
+```cpp
+std::expected<FJsonValue, CommandError> (*InvokeJson)(const CommandContext&, const TypeRegistry*, const FJsonValue::Object&);
+std::expected<FJsonValue, CommandError> (*BuildInputSchema)(const TypeRegistry*);
+std::expected<FJsonValue, CommandError> (*BuildResultSchema)(const TypeRegistry*);
+```
+
+注册表对应的查询入口是 `Find`、`All`、`ListJson`、`HelpJson` 和 `InvokeJson`。`ListJson` 返回摘要数组，`HelpJson` 返回帮助对象，二者都不包裹成功信封。成功和失败信封仍是 `schemaVersion`、`ok`，以及 `result` 或 `error.code` / `error.message` / 可选的 `error.parameter`。信封改由 `FJsonValue` 构造，对象键按字典序输出；键集合和退出码 0/1/2/3/4/5 的含义不变。帮助里的 `resultSchema.type` 对结构化结果保持为 `json`，完整模式由 `BuildResultSchema` 提供。
 
 ## 生成后的注册与发布
 

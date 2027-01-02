@@ -56,7 +56,7 @@ public:
 
 - `Diagnostics/`：`DiagnosticBag`、严重级别、稳定码和源码位置；扫描、校验、发射只记录诊断，不直接写 `Console`。
 - `Frontend/`：`DocCommentParser`、`MacroAttributeParser` 与 `CppHeaderScanner`（libclang 声明、类型事实和源码位置）；TS 扫描按 `TypeScript.cs` 主入口/声明分发、`TypeScript.Types.cs` 签名与类型解析、`TypeScript.Traits.cs` libclang 语义查询拆分；`AGENT_DELEGATE` 标记后的 `using` 别名会解析 `TDelegate`/`TMulticastDelegate` 的函数类型并写入委托 IR；不承担 TS/CLI 业务校验。
-- `Model/`：反射、CLI、TS 的只读 IR，`FModule` 根模型，`TypeScriptModuleResolver` 纯变换，以及为后续 Delegate/Async 预留的节点。
+- `Model/`：反射、CLI、TS 的只读 IR，`FModule` 根模型，`TypeScriptModuleResolver` 纯变换，以及 Delegate/Async 节点。
 - `Validation/`：不依赖 libclang 的 `ReflectionValidator`、`CliValidator`、`TypeScriptValidator`，遍历全部节点并收集错误；`TypeScriptValidator` 按基础校验、递归类型校验和声明校验分文件。
 - `Emission/`：`CppBodyEmitter`、`CppReflectionEmitter`、`CliEmitter`、`TsDeclarationEmitter`、`TsBootstrapEmitter`、`TsAdapterEmitter`；只读模型，不修改输入。`TsAdapterEmitter` 按入口/共享辅助、描述符、委托回调和类型/代理注册分文件。委托别名会生成 `DelegateDescriptor`、`DelegateOps_*` 适配和 TS `export type`；四个委托运行时类声明始终生成。
 - 委托运行时：`Source/Runtime/Reflection/Delegate.h` 提供 `FDelegateHandle`/`TDelegate`/`TMulticastDelegate`，`Delegate.cpp` 提供全局错误处理器；`Interop/Registry.h` 用 `DelegateCallback`/`DelegateDescriptor`/`NativeDelegate` 类型擦除，N-API 适配位于 `Source/Runtime/Interop/NAPI/Delegate.cpp`。
@@ -95,7 +95,7 @@ agent_enable_reflection(AssetTools
 
 ### 配置阶段交付给工具的信息
 
-CMake 在生成阶段解析配置相关路径，通过 `add_custom_command` 的参数把当前配置的输入清单交给工具。每个反射目标使用 `<binary-dir>/Generated/Reflection/<target>/<config>/` 作为输出根，Debug 和 Release 因此拥有独立清单与产物。
+CMake 在生成阶段解析配置相关路径，通过 `add_custom_command` 的参数把当前配置的输入清单交给工具。每个反射目标使用 `<binary-dir>/Generated/Reflection/<target>/<config>/` 作为输出根，Debug 和 Release 因此拥有独立清单与产物。根选项 `AGENT_ENABLE_REFLECTION_CACHE` 默认 `ON`。开启时 CMake 追加 `--cache-dir <root>/cache`，目录按目标和配置隔离；关闭时不传该参数，也不会创建 cache 目录。缓存写入使用同目录临时文件、刷盘和原子改名，失败只放弃缓存，不改变生成结果。
 
 工具接收源码根、模块名、输出路径、`--header` 和 `--body` 清单，以及目标编译上下文：工作目录所对应的包含目录及搜索顺序、`COMPILE_OPTIONS`、`COMPILE_DEFINITIONS`、目标架构和 sysroot。CMake 使用 `COMMAND_EXPAND_LISTS` 与 `VERBATIM` 保留参数边界。当前不读取逐文件私有编译参数；如果不同源文件必须依赖各自私有参数才能得到不同声明，应先把共同设置提升到目标级。
 
@@ -229,7 +229,7 @@ ctest --preset debug -R '^AgentEngine\.InteropQuickJS$' --output-on-failure
 - 修改间接头文件会触发重新生成，并移除不再有效的声明。
 - 作为子目录嵌入时，`AGENT_ENABLE_SANITIZERS=ON` 和 `AGENT_ENABLE_WARNINGS=ON` 不会给宿主目标添加选项，宿主可以正常链接运行。
 - 生成器集成场景重复运行多入口头，六类产物逐字节一致；同一头文件中的 3 个独立坏标记一次运行报告全部 `AHTxxxx` 诊断；`--timing` 写 stderr 且不破坏 scan-only 的 stdout JSON；`--cache-dir` 生成并复用缓存条目，缺失的 `__has_include` 候选头出现后热缓存失效，温缓存命中后 CLI/枚举/属性/接口的 C++ 与 `.d.ts` 输出与首次扫描逐字节一致，Overlay 变化与旧 `.generated.h` 不导致恒失命中；无效 `AGENT_INTERFACE` 契约报告 `AHT3019`，歧义 `std::variant` 报告 `AHT3017`；每个反射目标生成确定性 metadata，跨模块引用使用模块命名空间别名导入且委托函数字面量保留模块限定类型。
-- `Programs/ReflectionCodeGen.Tests` 当前 75 项，覆盖宏解析、注释提取、诊断码/排序、三个 validator、六类发射器、TS 模型解析和流水线归并，不依赖 libclang；D1 另覆盖委托选项、签名冲突、委托使用位置和发射。
+- `Programs/ReflectionCodeGen.Tests` 当前 90 项，覆盖宏解析、注释提取、诊断码/排序、三个 validator、六类发射器、TS 模型解析和流水线归并，不依赖 libclang；D1 另覆盖委托选项、签名冲突、委托使用位置和发射。
 - 原生 `AgentEngine.Delegate` 测试覆盖单播/多播、重入、异常隔离、复制/移动和句柄失效；Node `AgentEngine.TypeScriptDelegates`、`AgentEngine.TypeScriptAsync`、GC/Worker 与 NodeNext 声明检查覆盖委托/事件生命周期、Promise resolve/reject、跨线程广播、`TSThreadSafe` 回派和 Worker 退出竞态。共享验收同时覆盖 detached `Uint8Array`、空结构体拒绝容器、variant 异常/`DISPOSED_OBJECT` 传播与多参数 span 保活。
 - `AgentEngine.InteropSharedNode` 与 `AgentEngine.InteropQuickJS` 执行同一套共享验收套件，覆盖函数/结构体/容器/类句柄、`TSOverride`/`super`/纯虚、委托/事件、`TSAsync`、跨线程多播、`TSThreadSafe`、`Uint8Array`、`std::variant` 与 `AGENT_INTERFACE`。`AgentEngine.CrossModuleNode`、`AgentEngine.CrossModuleQuickJS`、`AgentEngine.CrossModuleDeclarations` 与 `AgentEngine.CrossModuleAutoImport` 进一步验证上游/下游模块的 metadata 引用、自动导入路径、统一 Registry 与独立挂载、跨模块身份/只读视图、原生派生类/接口与下游容器以及 NodeNext 声明编译。QuickJS 测试由 C++ 宿主驱动 `Pump`，不启动 Node 进程。
 

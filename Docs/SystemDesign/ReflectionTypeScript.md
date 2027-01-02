@@ -350,3 +350,10 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 9. **Stage 8：跨模块反射与 TS 类型引用（已实现）。** 生成 `<Module>.reflection-meta.json`，支持 `--import-meta`/`--ts-import` 外部引用与模块命名空间别名导入；CMake `DEPENDS`/`TS_IMPORT_MAP` 串联上游元数据与路径（含传递依赖）；N-API `EnvTypeHub` 支持统一 `Registry` 聚合与同环境多模块独立挂载，使用不可变类型快照，共享类型解析、对象身份与只读视图，释放拥有型对象时失效同地址兄弟视图；Core/App 跨模块双后端与 NodeNext 验收通过。
 
 暂缓：Node 特有 API 与浏览器/WASM 宿主。
+
+
+## 取消令牌
+
+`AgentEngine::FCancellationToken` 按值或 `const` 引用是 TS 的一等参数，可以带默认值 `= {}`。它不能作为结构体字段、类属性、返回值、`TSOverride` 或容器元素，这些位置报告 `AHT3020`。跨模块 metadata 把它记成内置原语。
+
+生成声明导出 `AbortSignalLike`、`CancellationToken`、`CancellationSource` 和 `CancellationInput`。`CancellationSource` 提供 `dispose()` 与 `[Symbol.dispose]()`。带取消参数的 `TSAsync` 函数接受可选 `CancellationInput`。Node 与 QuickJS 共用同一套桥：原生令牌直接借用，鸭子类型 `AbortSignal` 通过临时 `FCancellationSource` 转发。该 source 由异步状态持有到 worker 完成之后，再移除 `abort` 监听器并销毁，避免析构提前取消，也避免在长寿命 signal 上泄漏监听器。取消错误码是 `CANCELLED`。环境关闭和 QuickJS `Host::Reset()` 会取消仍在运行的桥接源。
