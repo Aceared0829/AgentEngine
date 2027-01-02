@@ -162,6 +162,25 @@ int main()
     CHECK(Registry.Run(std::vector<std::string_view>{"--json", "struct", "wide", "--input-json", "{}"}, {}, Out, Err) == 0);
     CHECK(Parse(Out.str()).AsObject().at("result").AsUnsignedInteger() == UINT64_MAX);
 
+    const AgentEngine::Command* LongDouble = Registry.Find("struct", "long-double");
+    CHECK(LongDouble != nullptr && LongDouble->BuildInputSchema != nullptr && LongDouble->BuildResultSchema != nullptr);
+    auto LongDoubleInput = LongDouble->BuildInputSchema(&Types);
+    auto LongDoubleResult = LongDouble->BuildResultSchema(&Types);
+    CHECK(LongDoubleInput && LongDoubleInput->AsObject().at("properties").AsObject().at("Value").AsObject().at("type").AsString() == "number");
+    CHECK(LongDoubleInput->AsObject().at("properties").AsObject().at("Value").AsObject().at("minimum").AsNumber() ==
+          -std::numeric_limits<double>::max());
+    CHECK(LongDoubleInput->AsObject().at("properties").AsObject().at("Value").AsObject().at("maximum").AsNumber() ==
+          std::numeric_limits<double>::max());
+    CHECK(LongDoubleResult && LongDoubleResult->AsObject().at("maximum").AsNumber() == std::numeric_limits<double>::max());
+    Out.str("");
+    CHECK(Registry.Run(std::vector<std::string_view>{
+        "struct", "long-double", "--input-json", R"({"Value":1e308})", "--json"}, {}, Out, Err) == 0);
+    CHECK(Parse(Out.str()).AsObject().at("result").AsNumber() == 1e308);
+    Out.str("");
+    CHECK(Registry.Run(std::vector<std::string_view>{
+        "struct", "long-double", "--input-json", R"({"Value":1e309})", "--json"}, {}, Out, Err) == 4);
+    CHECK(Parse(Out.str()).AsObject().at("error").AsObject().at("code").AsString() == "INVALID_VALUE");
+
     Registry.SetTypeRegistry(nullptr);
     auto Missing = Registry.InvokeJson("struct", "sum", {}, SumInput);
     CHECK(!Missing && Missing.error().Message.find("Type registry is not set") != std::string::npos);

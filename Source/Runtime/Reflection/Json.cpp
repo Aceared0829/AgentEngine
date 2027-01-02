@@ -103,13 +103,25 @@ namespace AgentEngine
         {
             std::map<std::string, std::vector<FMergedField>, std::less<>> Candidates;
             std::set<std::type_index> SeenNonVirtualBases;
+            std::map<std::string, std::shared_ptr<const TypeInfo>, std::less<>> ResolvedBases;
+
+            auto ResolveBase = [&](std::string_view Name) -> std::shared_ptr<const TypeInfo>
+            {
+                auto Existing = ResolvedBases.find(Name);
+                if (Existing != ResolvedBases.end())
+                    return Existing->second;
+                auto Found = FindType(Registry, Name);
+                if (Found)
+                    ResolvedBases.emplace(std::string(Name), Found);
+                return Found;
+            };
 
             auto MergeBase = [&](auto& Self, const TypeInfo& Current, const ObjectView& CurrentView,
                                  bool bVirtualPath) -> std::expected<void, FJsonError>
             {
                 for (const BaseInfo& Base : Current.Bases)
                 {
-                    auto Parent = FindType(Registry, Base.Name);
+                    auto Parent = ResolveBase(Base.Name);
                     if (!Parent)
                         return std::unexpected(Detail::MakeJsonError(EJsonErrorCode::UnknownType, Path,
                                                                      "reflected base is not registered"));

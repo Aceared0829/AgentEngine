@@ -77,7 +77,7 @@ build/debug/Source/Programs/AgentCLI/AgentCLI commands help text join --json
 build/debug/Source/Programs/AgentCLI/AgentCLI text join --left "Hello " --right "世界" --json
 ```
 
-`Source/Programs/AgentCLI/Commands/Text.h` 演示如何标记外部自由函数。用 `agent_enable_reflection(AgentCLICommands HEADERS Commands/Text.h Commands/Assets.h)` 登记扫描范围，宿主链接 `AgentEngine::CLI`，在启动时调用 `RegisterAgentCLICommandsCLI(CommandRegistry&)`。纯类型注册使用 `Register<目标名>Types(TypeRegistry&)` 并链接 `AgentEngine::AgentEngine`。CLI 支持具名的 `std::string`、`const std::string&`、`bool`、标准有符号和无符号整数、`float`、`double`、`long double`、枚举以及记录对象指针；对象指针由 `ObjectResolver<T>` 在调用前解析。参数和返回值还可以是已反射 `AGENT_STRUCT`、STL 序列 / `array` / `set` / `map`、`std::optional`、`std::variant`、`FByteBuffer` 和 `std::vector<std::byte>` 及其嵌套，外部类型记为 `json`，转换走反射 JSON。`--input-json` 接收整包形参对象，`-` 表示 stdin，且不能与其他业务选项混用。返回值支持 `void`、上述标量、枚举、字符串、结构化值，以及 `std::expected<T, std::string>`。枚举对外使用名称，帮助中的类型为 `string` 并附带 `enum` 数组；数值和布尔分别输出 JSON `number`、`boolean`。有符号和无符号 64 位整数在文本输出、`--json` 信封和 `--input-json` 入口都按原始整数值无损保留，不会退化为 `double`。
+`Source/Programs/AgentCLI/Commands/Text.h` 演示如何标记外部自由函数。用 `agent_enable_reflection(AgentCLICommands HEADERS Commands/Text.h Commands/Assets.h)` 登记扫描范围，宿主链接 `AgentEngine::CLI`，在启动时调用 `RegisterAgentCLICommandsCLI(CommandRegistry&)`。纯类型注册使用 `Register<目标名>Types(TypeRegistry&)` 并链接 `AgentEngine::AgentEngine`。CLI 支持具名的 `std::string`、`const std::string&`、`bool`、标准有符号和无符号整数、`float`、`double`、`long double`、枚举以及记录对象指针；对象指针由 `ObjectResolver<T>` 在调用前解析。参数和返回值还可以是已反射 `AGENT_STRUCT`、STL 序列 / `array` / `set` / `map`、`std::optional`、`std::variant`、`FByteBuffer` 和 `std::vector<std::byte>` 及其嵌套，外部类型记为 `json`，转换走反射 JSON。`--input-json` 接收整包形参对象，`-` 表示 stdin，且不能与其他业务选项混用。返回值支持 `void`、上述标量、枚举、字符串、结构化值，以及 `std::expected<T, std::string>`。枚举对外使用名称，帮助中的类型为 `string` 并附带 `enum` 数组；数值和布尔分别输出 JSON `number`、`boolean`。有符号和无符号 64 位整数在文本输出、`--json` 信封和 `--input-json` 入口都按原始整数值无损保留，不会退化为 `double`。文本选项按目标宽度解析 `long double`，结构化 `--input-json` 与结构化 JSON 结果则受 JSON 浮点的有限 `double` 范围限制，其生成的 Schema 以 `minimum` / `maximum` 标明该范围。
 
 选项名从形参名生成 kebab-case。普通参数必填，`CLIDefault(Param="文本")` 可声明 CLI 默认值；字符串可包含逗号，生成期会校验参数名、重复项、类型、范围和枚举成员。整数范围按 Clang 目标判断，浮点默认值拒绝溢出和非零下溢；`long double` 默认值按目标格式校验，8 字节时与 `double` 相同，更宽的已知格式使用该格式的有限范围。帮助将带默认值的参数标为 `required:false` 并给出 `default`。C++ 原生默认实参不会自动成为 CLI 默认值。`--json` 可放在命令前或末尾的选项位置，选项后紧跟的值允许以 `--` 开头。
 
@@ -335,7 +335,7 @@ AgentCLI --mcp --connect /tmp/agent.sock
 AgentCLI --serve /tmp/agent.sock --runtime-directory /run/user/1000/agentengine
 ```
 
-`--runtime-directory` 覆盖运行目录；`--connect` 优先于环境变量 `AGENT_ENGINE_ENDPOINT`，后者优先于 `--instance`。远程转发保持本地 CLI 的文本、`--json` 和退出码 `0/2/3/4/5`。stdin 原始输入上限与编码后请求帧上限均为 16 MiB；超过任一限制时返回退出码 `4` 和错误码 `INPUT_TOO_LARGE`，不归类为主机不可用。连接失败、超时或多个未命名活实例返回退出码 `1`，错误码分别是 `HOST_UNAVAILABLE`、`HOST_TIMEOUT` 和 `AMBIGUOUS_INSTANCE`。MCP 工具名是 `<category>_<name>`，stdio 默认使用 NDJSON 帧（首行 `Content-Length:` 时兼容旧帧）；业务失败返回 `isError: true`，并携带稳定的 `error.code`。Windows 构建保留平台无关的本地命令与 CLI 入口，IPC 使用 stub，`--serve` 明确报告不支持。
+`--runtime-directory` 覆盖运行目录；`--connect` 优先于环境变量 `AGENT_ENGINE_ENDPOINT`，后者优先于 `--instance`。远程转发保持本地 CLI 的文本、`--json` 和退出码 `0/2/3/4/5`。stdin 原始输入上限与编码后请求帧上限均为 16 MiB；超过任一限制时返回退出码 `4` 和错误码 `INPUT_TOO_LARGE`，不归类为主机不可用。客户端在发送前判定超限时不会关闭仍然健康的连接，缩小输入后可继续复用同一客户端。连接失败、超时或多个未命名活实例返回退出码 `1`，错误码分别是 `HOST_UNAVAILABLE`、`HOST_TIMEOUT` 和 `AMBIGUOUS_INSTANCE`。MCP 工具名是 `<category>_<name>`，stdio 默认使用 NDJSON 帧（首行 `Content-Length:` 时兼容旧帧）；业务失败返回 `isError: true`，并携带稳定的 `error.code`。Windows 构建保留平台无关的本地命令与 CLI 入口，IPC 使用 stub，`--serve` 明确报告不支持。
 
 ## 许可证
 

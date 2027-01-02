@@ -1,4 +1,5 @@
 #include <AgentEngine/IPC/LocalIpc.h>
+#include <AgentEngine/Protocol/Framing.h>
 #include <AgentEngine/Protocol/JsonRpc.h>
 
 #include <sys/socket.h>
@@ -462,6 +463,18 @@ int main()
                 FJsonValue ParamsValue(std::move(Params));
                 auto Sum = Client->Call("add", &ParamsValue);
                 Expect(Sum && Sum->IsInteger() && Sum->AsInteger() == 5, "IPC carries a JSON-RPC result");
+
+                FJsonValue::Object Oversized;
+                Oversized.emplace("Text", FJsonValue(std::string(AgentEngine::DefaultMaxFrameBytes, 'x')));
+                FJsonValue OversizedValue(std::move(Oversized));
+                auto TooLarge = Client->Call("add", &OversizedValue);
+                Expect(!TooLarge.has_value(), "oversized request is rejected locally");
+                if (!TooLarge)
+                    ExpectError(TooLarge.error(), ELocalIpcError::FrameTooLarge, "oversized request code");
+                auto Reused = Client->Call("add", &ParamsValue);
+                Expect(Reused && Reused->IsInteger() && Reused->AsInteger() == 5,
+                       "local frame-too-large error keeps the connection reusable");
+
                 auto Missing = Client->Call("missing", nullptr);
                 Expect(!Missing.has_value(), "unknown method becomes a client error");
                 if (!Missing)

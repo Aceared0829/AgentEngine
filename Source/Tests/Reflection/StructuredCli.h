@@ -100,4 +100,11 @@ namespace StructuredCli
     {
         return std::numeric_limits<std::uint64_t>::max();
     }
+
+    /** 回显 long double，用于验证结构化 JSON 的范围声明。 */
+    AGENT_FUNCTION(CLIImport, CLICategory = "struct", CLIName = "long-double")
+    inline long double EchoLongDouble(long double Value)
+    {
+        return Value;
+    }
 }

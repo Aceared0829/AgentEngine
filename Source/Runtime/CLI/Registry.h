@@ -178,6 +178,16 @@ namespace AgentEngine
             return std::to_string(Value.AsInteger());
         }
 
+        /** 结构化 JSON 入口以 double 存储浮点，long double 的 Schema 需标出该实际范围。 */
+        inline FJsonValue LongDoubleJsonSchema()
+        {
+            FJsonValue::Object Schema;
+            Schema.emplace("type", FJsonValue("number"));
+            Schema.emplace("minimum", FJsonValue(-std::numeric_limits<double>::max()));
+            Schema.emplace("maximum", FJsonValue(std::numeric_limits<double>::max()));
+            return FJsonValue(std::move(Schema));
+        }
+
         /** 把 JSON 标量还原成现有文本解析器能接受的词法。对象和数组保持 JSON 文本。 */
         inline std::string JsonScalarText(const FJsonValue& Value)
         {

@@ -91,6 +91,16 @@ namespace Test
     };
 
     AGENT_CLASS()
+    class VirtualBase
+    {
+        AGENT_GENERATED_BODY()
+    public:
+        virtual ~VirtualBase() = default;
+        AGENT_PROPERTY()
+        int Value = 0;
+    };
+
+    AGENT_CLASS()
     class Circle : public BaseShape
     {
         AGENT_GENERATED_BODY()

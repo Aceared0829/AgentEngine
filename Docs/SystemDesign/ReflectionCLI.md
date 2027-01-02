@@ -42,7 +42,7 @@ CLI 将已声明导出的 C++ 函数公开为宿主命令。Agent 通过同一�
 | `std::string`、`const std::string&` | 字符串，`string` |
 | `bool` | `true` 或 `false`，`boolean` |
 | 标准有符号和无符号整数 | 十进制整数，`integer`，按目标类型检查范围；64 位值在文本、JSON 输出和 `--input-json` 中无损保留 |
-| `float`、`double`、`long double` | 有限数值，`number` |
+| `float`、`double`、`long double` | 有限数值，`number`；文本入口按目标浮点宽度解析，结构化 JSON 入口受 `double` 有限范围限制 |
 | 枚举值或枚举常量引用 | 精确匹配的枚举项名称，`string`，并带 `enum` 数组 |
 | 记录对象指针 | 外部字符串，由 `ObjectResolver<T>` 解析为调用期间有效的指针 |
 
@@ -94,7 +94,7 @@ public:
 | 参数名生成 `--json` 或 `--input-json` | `AHT2002` |
 | 结构化 `CLIDefault` 不是合法 JSON | `AHT2003` |
 
-单个选项可以直接接收 JSON 文本，例如 `--config '{"retries":3}'`。也可以用 `--input-json '{...}'` 一次提交全部参数；对象的键是 C++ 形参名，不是选项名。`--input-json -` 从 stdin 读到 EOF。`--input-json` 与任何其他业务选项同时出现时退出码为 2，错误码为 `INVALID_USAGE`。`--json` 仍只选择输出信封，可以和 `--input-json` 共存。JSON 数字解析先匹配 `int64_t`，超出后再匹配 `uint64_t`，因此 `[0, UINT64_MAX]` 内的整数不会落入 `double`；生成的 CLI 转换和 JSON 返回入口都保留无符号 64 位的完整精度。结构化转换需要 `CommandRegistry::SetTypeRegistry`；指针为空时返回 “Type registry is not set”，命令行路径的退出码是 4。
+单个选项可以直接接收 JSON 文本，例如 `--config '{"retries":3}'`。也可以用 `--input-json '{...}'` 一次提交全部参数；对象的键是 C++ 形参名，不是选项名。`--input-json -` 从 stdin 读到 EOF。`--input-json` 与任何其他业务选项同时出现时退出码为 2，错误码为 `INVALID_USAGE`。`--json` 仍只选择输出信封，可以和 `--input-json` 共存。JSON 数字解析先匹配 `int64_t`，超出后再匹配 `uint64_t`，因此 `[0, UINT64_MAX]` 内的整数不会落入 `double`；生成的 CLI 转换和 JSON 返回入口都保留无符号 64 位的完整精度。浮点 JSON 文本以 `double` 存储，因此结构化入口和结构化 JSON 结果只接受 `double` 的有限范围；`long double` 文本选项仍按目标宽度解析更宽的值。生成的 `long double` 参数与结果 Schema 以 `minimum` / `maximum` 标出 `±DBL_MAX`，调用方据此选择文本入口或结构化入口。结构化转换需要 `CommandRegistry::SetTypeRegistry`；指针为空时返回 “Type registry is not set”，命令行路径的退出码是 4。
 
 每条生成的命令还带三个入口：
 
@@ -207,7 +207,7 @@ app asset import --asset textures/brick --to "Project Assets, Imported" --mode M
 | `4` | 参数值无法转换、无法解析为宿主对象或远程输入超限 | `INVALID_VALUE`、`OBJECT_NOT_FOUND`、`INPUT_TOO_LARGE` |
 | `5` | 命令进入业务调用后报告失败 | `COMMAND_FAILED` |
 
-`INVALID_VALUE` 覆盖整数、数值、布尔和枚举等转换失败；`OBJECT_NOT_FOUND` 覆盖 `ObjectResolver<T>::Resolve` 未找到对象。两者都携带对应选项名。远程 CLI 在原始 stdin 超过 16 MiB，或按 JSON 字符串封装后的请求帧超过 16 MiB 时返回 `INPUT_TOO_LARGE`（退出码 4），而不是 `HOST_UNAVAILABLE`；JSON 模式写入错误信封，文本模式写入 stderr。`std::expected<T, std::string>` 的错误映射为 `COMMAND_FAILED`，不要求带参数名。为兼容旧宿主，`CommandError` 未设置 `Kind` 但带有选项名时，仍按 `OBJECT_NOT_FOUND`（退出码 4）处理；新代码应显式设置 `CommandErrorKind`。
+`INVALID_VALUE` 覆盖整数、数值、布尔和枚举等转换失败；`OBJECT_NOT_FOUND` 覆盖 `ObjectResolver<T>::Resolve` 未找到对象。两者都携带对应选项名。远程 CLI 在原始 stdin 超过 16 MiB，或按 JSON 字符串封装后的请求帧超过 16 MiB 时返回 `INPUT_TOO_LARGE`（退出码 4），而不是 `HOST_UNAVAILABLE`；JSON 模式写入错误信封，文本模式写入 stderr。客户端在发送任何字节前判定帧超限时不会关闭已有连接，调用方缩小输入后可以继续复用同一客户端。`std::expected<T, std::string>` 的错误映射为 `COMMAND_FAILED`，不要求带参数名。为兼容旧宿主，`CommandError` 未设置 `Kind` 但带有选项名时，仍按 `OBJECT_NOT_FOUND`（退出码 4）处理；新代码应显式设置 `CommandErrorKind`。
 
 ### Skill 的配合方式
 

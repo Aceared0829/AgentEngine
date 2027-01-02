@@ -35,6 +35,47 @@ namespace
     const AgentEngine::FJsonPropertyCodec SnapshotSwapCodec{
         nullptr, nullptr, nullptr, &SwapBaseSnapshot, nullptr, nullptr, false};
 
+    struct VirtualBranchA : virtual Test::VirtualBase {};
+    struct VirtualBranchB : virtual Test::VirtualBase {};
+    struct VirtualDiamond : VirtualBranchA, VirtualBranchB {};
+
+    AgentEngine::TypeInfo ReplacementVirtualBase;
+    bool bPublishVirtualBaseOnUpcast = false;
+
+    AgentEngine::ObjectView UpcastVirtualBranchA(const AgentEngine::ObjectView& View)
+    {
+        const auto* Value = static_cast<const VirtualBranchA*>(View.Address());
+        auto Parent = AgentEngine::TypeRegistry::MakeView(
+            static_cast<const Test::VirtualBase*>(Value), typeid(Test::VirtualBase), false);
+        if (bPublishVirtualBaseOnUpcast)
+        {
+            bPublishVirtualBaseOnUpcast = false;
+            AgentEngine::PublishJsonType(ReplacementVirtualBase);
+        }
+        return Parent;
+    }
+
+    AgentEngine::ObjectView UpcastVirtualBranchB(const AgentEngine::ObjectView& View)
+    {
+        const auto* Value = static_cast<const VirtualBranchB*>(View.Address());
+        return AgentEngine::TypeRegistry::MakeView(
+            static_cast<const Test::VirtualBase*>(Value), typeid(Test::VirtualBase), false);
+    }
+
+    AgentEngine::ObjectView UpcastVirtualBranchAFromDiamond(const AgentEngine::ObjectView& View)
+    {
+        const auto* Value = static_cast<const VirtualDiamond*>(View.Address());
+        return AgentEngine::TypeRegistry::MakeView(
+            static_cast<const VirtualBranchA*>(Value), typeid(VirtualBranchA), false);
+    }
+
+    AgentEngine::ObjectView UpcastVirtualBranchBFromDiamond(const AgentEngine::ObjectView& View)
+    {
+        const auto* Value = static_cast<const VirtualDiamond*>(View.Address());
+        return AgentEngine::TypeRegistry::MakeView(
+            static_cast<const VirtualBranchB*>(Value), typeid(VirtualBranchB), false);
+    }
+
     bool operator<(LocalColor Left, LocalColor Right)
     {
         return static_cast<int>(Left) < static_cast<int>(Right);
@@ -349,6 +390,46 @@ int main()
             Expect(Encoded && Encoded->AsObject().at("Label").AsString() == "label" &&
                    Encoded->AsObject().at("Shared").AsInteger() == 7,
                    "merged base fields keep their snapshot alive during serialization");
+        }
+    }
+
+    {
+        const auto* RegisteredBase = Registry.Find("Test::VirtualBase");
+        Expect(RegisteredBase != nullptr, "virtual base description is registered");
+        if (RegisteredBase)
+        {
+            ReplacementVirtualBase = *RegisteredBase;
+            TypeRegistry DerivedRegistry;
+
+            TypeInfo BranchA;
+            BranchA.Name = "Test::VirtualBranchA";
+            BranchA.Kind = TypeKind::Class;
+            BranchA.NativeType = typeid(VirtualBranchA);
+            BranchA.Bases.push_back(BaseInfo{"Test::VirtualBase", &UpcastVirtualBranchA, true});
+            Expect(bool(DerivedRegistry.Add(std::move(BranchA))), "virtual branch A registers");
+
+            TypeInfo BranchB;
+            BranchB.Name = "Test::VirtualBranchB";
+            BranchB.Kind = TypeKind::Class;
+            BranchB.NativeType = typeid(VirtualBranchB);
+            BranchB.Bases.push_back(BaseInfo{"Test::VirtualBase", &UpcastVirtualBranchB, true});
+            Expect(bool(DerivedRegistry.Add(std::move(BranchB))), "virtual branch B registers");
+
+            TypeInfo Diamond;
+            Diamond.Name = "Test::VirtualDiamond";
+            Diamond.Kind = TypeKind::Class;
+            Diamond.NativeType = typeid(VirtualDiamond);
+            Diamond.Bases.push_back(BaseInfo{"Test::VirtualBranchA", &UpcastVirtualBranchAFromDiamond, false});
+            Diamond.Bases.push_back(BaseInfo{"Test::VirtualBranchB", &UpcastVirtualBranchBFromDiamond, false});
+            Expect(bool(DerivedRegistry.Add(std::move(Diamond))), "virtual diamond registers");
+
+            VirtualDiamond Value;
+            Value.Value = 7;
+            bPublishVirtualBaseOnUpcast = true;
+            auto Encoded = ToJson(DerivedRegistry, Value);
+            PublishJsonType(*RegisteredBase);
+            Expect(Encoded && Encoded->AsObject().at("Value").AsInteger() == 7,
+                   "virtual base reuses one metadata snapshot across diamond paths");
         }
     }
 

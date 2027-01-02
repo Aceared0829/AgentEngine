@@ -1413,9 +1413,9 @@ namespace AgentEngine
         try
         {
             if (!IsValidUtf8(Method))
-                return Fail(MakeError(ELocalIpcError::Protocol, "method is not valid UTF-8"));
+                return std::unexpected(MakeError(ELocalIpcError::Protocol, "method is not valid UTF-8"));
             if (Params != nullptr && !JsonStringsAreValidUtf8(*Params))
-                return Fail(MakeError(ELocalIpcError::Protocol, "params contain invalid UTF-8"));
+                return std::unexpected(MakeError(ELocalIpcError::Protocol, "params contain invalid UTF-8"));
             const std::int64_t IdValue = NextRequestId.fetch_add(1);
             const FJsonValue Id(IdValue);
             FJsonValue::Object Request;
@@ -1431,7 +1431,7 @@ namespace AgentEngine
                 const auto Code = Encoded.error().Message == "frame exceeds limit"
                                       ? ELocalIpcError::FrameTooLarge
                                       : ELocalIpcError::Protocol;
-                return Fail(MakeError(Code, Encoded.error().Message));
+                return std::unexpected(MakeError(Code, Encoded.error().Message));
             }
             FLocalIpcError WriteError;
             if (!SendAll(Impl->Fd, *Encoded, Deadline, WriteError))

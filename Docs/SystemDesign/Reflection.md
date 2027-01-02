@@ -121,5 +121,5 @@ bool NativeTextureImportTask::Run(const ImportOptions& Options)
 - 强类型入口是 `ToJson<T>`、`FromJson<T>`、`FromJsonInto<T>` 和 `BuildJsonSchema<T>`。动态入口接收 `TypeRegistry` 与 `DynamicObject` 或类型名。
 - 默认反序列化拒绝未知字段，并要求非 `std::optional` 字段存在。`FJsonDeserializeOptions` 可以放宽这两项。`FromJsonInto` 先完成临时值，失败时不改目标对象。
 - 整数拒绝小数和越界，浮点拒绝 NaN/Inf。枚举使用枚举项名字。`std::variant` 按 JSON 类别分派，同类别备选返回 `AmbiguousVariant`。map 键只接受 `std::string` 或已注册枚举。
-- `FJsonValue` 同时保留有符号和无符号 64 位整数；反射 JSON 的 `int64_t` / `uint64_t` 字段和 schema 在各自完整范围内无损往返。合并基类字段时，本次序列化、反序列化或 schema 构建会持有对应 `TypeInfo` 快照，即使回调中通过 `PublishJsonType` 替换全局快照，也不会解引用已释放的字段描述。
+- `FJsonValue` 同时保留有符号和无符号 64 位整数；反射 JSON 的 `int64_t` / `uint64_t` 字段和 schema 在各自完整范围内无损往返。合并基类字段时，本次序列化、反序列化或 schema 构建会持有对应 `TypeInfo` 快照，即使回调中通过 `PublishJsonType` 替换全局快照，也不会解引用已释放的字段描述。同一次继承遍历按基类名复用已解析的快照，菱形继承的虚基类不会因两次查询之间重新发布等价元数据而把同一字段误判为歧义。
 - 错误路径是 RFC 6901 JSON Pointer。schema 对循环类型使用 `$defs` 与 `$ref`，`std::array` 同时限制 `minItems` 和 `maxItems`，`set` 使用 `uniqueItems`。

@@ -478,9 +478,7 @@ namespace AgentEngine.ReflectionCodeGen
             if (Parameter.Kind == FValueKind.Number &&
                 CppFormat.ValueTypeName(Parameter.NativeType) == "long double")
             {
-                Output.AppendLine($"            AgentEngine::FJsonValue::Object {Variable}Object;");
-                Output.AppendLine($"            {Variable}Object.emplace(\"type\", AgentEngine::FJsonValue(\"number\"));");
-                Output.AppendLine($"            AgentEngine::FJsonValue {Variable}(std::move({Variable}Object));");
+                Output.AppendLine($"            auto {Variable} = AgentEngine::Detail::LongDoubleJsonSchema();");
                 return;
             }
             if (Parameter.Kind is FValueKind.Boolean or FValueKind.Integer or FValueKind.Number or FValueKind.String)
@@ -511,9 +509,7 @@ namespace AgentEngine.ReflectionCodeGen
             }
             if (Result.Kind == FValueKind.Number && CppFormat.ValueTypeName(Result.NativeType) == "long double")
             {
-                Output.AppendLine($"            AgentEngine::FJsonValue::Object {Variable}Object;");
-                Output.AppendLine($"            {Variable}Object.emplace(\"type\", AgentEngine::FJsonValue(\"number\"));");
-                Output.AppendLine($"            AgentEngine::FJsonValue {Variable}(std::move({Variable}Object));");
+                Output.AppendLine($"            auto {Variable} = AgentEngine::Detail::LongDoubleJsonSchema();");
                 return;
             }
             Output.AppendLine($"            auto Built{Variable} = {CppFormat.SchemaCall(Result.NativeType)};");

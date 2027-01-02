@@ -39,7 +39,7 @@
 `<AgentEngine/Core/Serialization/Json.h>` 提供零依赖 RFC 8259 `FJsonValue`。
 
 - `std::variant` DOM 区分 null、bool、有符号整数、无符号整数、double、string、array、object；对象使用有序 map，序列化结果逐字节确定。整数优先存入 `int64_t`，超过其上限时保留为 `uint64_t`，并提供 `IsUnsignedInteger`、`AsUnsignedInteger` 和 `FromUnsignedInteger` 精确访问。
-- `Parse(std::string_view)` 返回 `std::expected<FJsonValue, std::string>`，校验完整输入、重复键、控制字符、原始 UTF-8 合法性、代理对、数字范围与嵌套深度；整数依次尝试 `int64_t` 和 `uint64_t`，均超出时报错；合法浮点下溢（如 `1e-400`）解析为 0，上溢仍报错。
+- `Parse(std::string_view)` 返回 `std::expected<FJsonValue, std::string>`，校验完整输入、重复键、控制字符、原始 UTF-8 合法性、代理对、数字范围与嵌套深度；整数依次尝试 `int64_t` 和 `uint64_t`，均超出时报错；浮点数以 `double` 存储，合法下溢（如 `1e-400`）解析为 0，上溢仍报错。
 - `Serialize(bool bPretty = false)` 支持紧凑与两空格缩进输出；非有限浮点数拒绝序列化。
 
 
