@@ -167,7 +167,7 @@ namespace AgentEngine.HeaderTool
             var Result = Pipeline.Run(new GenerationRequest(Module, Root, ExistingHeaders,
                 MissingDiagnostics.HasErrors ? null : Output,
                 MissingDiagnostics.HasErrors ? null : TypeScriptDirectory,
-                CacheDirectory, CompilerFingerprint, Overlay.Fingerprint));
+                CacheDirectory, CompilerFingerprint, Overlay.Fingerprint, External));
 
             var AllDiagnostics = new DiagnosticBag();
             AllDiagnostics.AddRange(MissingDiagnostics.Items);

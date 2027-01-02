@@ -538,6 +538,91 @@ test('TSThreadSafe overrides dispatch back to the script thread', async (api) =>
     task.dispose();
 });
 
+test('cancellation rejects in-flight work, pre-cancelled work and shared tokens', async (api) => {
+    api.ResetCancelEntries();
+    const source = new api.CancellationSource();
+    const pending = api.WaitForCancel(source.token);
+    await api.WaitAsync(20);
+    source.cancel();
+    await rejects(withTimeout(api, pending, 2000, 'in-flight cancel'), error => error.code === 'CANCELLED');
+    equal(source.token.cancelled, true);
+    equal(source.cancelled, true);
+
+    api.ResetCancelEntries();
+    const already = new api.CancellationSource();
+    already.cancel();
+    await rejects(api.WaitForCancel(already.token), error => error.code === 'CANCELLED');
+    equal(api.CancelEntryCount(), 0);
+    const shared = new api.CancellationSource();
+    const first = api.WaitForCancel(shared.token);
+    const second = api.WaitForCancel(shared.token);
+    await api.WaitAsync(20);
+    const firstDone = rejects(withTimeout(api, first, 2000, 'shared cancel first'), error => error.code === 'CANCELLED');
+    const secondDone = rejects(withTimeout(api, second, 2000, 'shared cancel second'), error => error.code === 'CANCELLED');
+    shared.cancel();
+    await firstDone;
+    await secondDone;
+    shared.dispose();
+    equal(shared.cancelled, true);
+});
+
+test('AbortSignalLike cancels work and removes its listener after completion', async (api) => {
+    const listeners = [];
+    const signal = {
+        aborted: false,
+        addEventListener(type, listener) {
+            if (type === 'abort')
+                listeners.push(listener);
+        },
+        removeEventListener(type, listener) {
+            if (type !== 'abort')
+                return;
+            const index = listeners.indexOf(listener);
+            if (index >= 0)
+                listeners.splice(index, 1);
+        },
+        abort() {
+            this.aborted = true;
+            for (const listener of listeners.slice())
+                listener();
+        },
+    };
+    const pending = api.WaitForCancel(signal);
+    await api.WaitAsync(20);
+    equal(listeners.length, 1);
+    signal.abort();
+    await rejects(withTimeout(api, pending, 2000, 'abort signal'), error => error.code === 'CANCELLED');
+    equal(listeners.length, 0);
+
+    const done = {
+        aborted: true,
+        addEventListener() { throw new Error('pre-cancelled signal must not subscribe'); },
+        removeEventListener() {},
+    };
+    api.ResetCancelEntries();
+    await rejects(api.WaitForCancel(done), error => error.code === 'CANCELLED');
+    equal(api.CancelEntryCount(), 0);
+});
+
+test('TSAsync progress stops after cancellation and completion is delivered once', async (api) => {
+    const source = new api.CancellationSource();
+    const seen = [];
+    let completions = 0;
+    const pending = api.RunWithProgress(value => {
+        seen.push(value);
+    }, source.token);
+    pending.then(() => { completions += 1; }, () => { completions += 1; });
+    await api.WaitAsync(30);
+    assert(seen.length > 0, 'progress did not start');
+    source.cancel();
+    await rejects(withTimeout(api, pending, 2000, 'progress cancel'), error => error.code === 'CANCELLED');
+    const delivered = seen.length;
+    await api.WaitAsync(40);
+    assert(seen.length - delivered <= 1, 'progress continued after cancellation');
+    equal(completions, 1);
+    source.dispose();
+});
+
 export async function run(api, module) {
     const results = [];
     for (const item of tests) {

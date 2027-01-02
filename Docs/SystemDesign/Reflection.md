@@ -107,9 +107,19 @@ bool NativeTextureImportTask::Run(const ImportOptions& Options)
 
 ## 当前范围与后续设计点
 
-当前已实现显式头文件扫描、基于 libclang 的声明解析、生成头和注册单元、C++ 动态反射、CLI 查询与调用，以及 TypeScript 绑定阶段一、二、三、D1～D3 与 Stage 6/7（含 QuickJS-NG 后端、`Uint8Array`、`std::variant`、`AGENT_INTERFACE` 与单头增量扫描缓存）。Stage 1（选项 E）进一步把生成器拆成 `Diagnostics`/`Frontend`/`Model`/`Validation`/`Emission`/`Pipeline`，诊断使用 `AHTxxxx` 稳定码并支持单次扫描收集全部错误；`AgentHeaderTool` 按入口头并发扫描并按输入序归并，支持 `--timing`、`--cache-dir`、`--import-meta` 与 `--ts-import`，并生成 `<Module>.reflection-meta.json`。构建接入和验收场景见 [Reflection 构建与代码生成](ReflectionBuild.md)，TS 实施边界见 [TypeScript 绑定设计](ReflectionTypeScript.md)。
+当前已实现显式头文件扫描、基于 libclang 的声明解析、生成头和注册单元、C++ 动态反射、反射 JSON、CLI 查询与调用，以及 TypeScript 绑定阶段一、二、三、D1～D3 与 Stage 6/7（含 QuickJS-NG 后端、`Uint8Array`、`std::variant`、`AGENT_INTERFACE` 与单头增量扫描缓存）。Stage 1（选项 E）进一步把生成器拆成 `Diagnostics`/`Frontend`/`Model`/`Validation`/`Emission`/`Pipeline`，诊断使用 `AHTxxxx` 稳定码并支持单次扫描收集全部错误；`AgentHeaderTool` 按入口头并发扫描并按输入序归并，支持 `--timing`、`--cache-dir`、`--import-meta` 与 `--ts-import`，并生成 `<Module>.reflection-meta.json`。构建接入和验收场景见 [Reflection 构建与代码生成](ReflectionBuild.md)，TS 实施边界见 [TypeScript 绑定设计](ReflectionTypeScript.md)。
 
-以下内容仍未实现或仍待后续讨论：
+以下内容仍待后续讨论：
 
-- 跨线程从 C++ 进入脚本的调度与错误传递。
-- 浏览器/WASM 与其他 JavaScript 宿主，以及是否增加接口专用宏（委托/事件宏 `AGENT_DELEGATE` 已实现）。
+- 浏览器/WASM 与其他 JavaScript 宿主。
+
+
+## 反射 JSON
+
+`<AgentEngine/Reflection/Json.h>` 用字段上的 `FJsonPropertyCodec` 做编译期递归绑定，生成器不再另发一套嵌套描述符。`PropertyInfo::JsonCodec` 和 `TypeInfo::DefaultConstruct` 都追加在原字段之后。可默认构造且析构安全的具体类型会生成 `DefaultConstruct`；多态类型只有具备虚析构时才绑定，避免非虚析构删除告警。
+
+- 强类型入口是 `ToJson<T>`、`FromJson<T>`、`FromJsonInto<T>` 和 `BuildJsonSchema<T>`。动态入口接收 `TypeRegistry` 与 `DynamicObject` 或类型名。
+- 默认反序列化拒绝未知字段，并要求非 `std::optional` 字段存在。`FJsonDeserializeOptions` 可以放宽这两项。`FromJsonInto` 先完成临时值，失败时不改目标对象。
+- 整数拒绝小数和越界，浮点拒绝 NaN/Inf。枚举使用枚举项名字。`std::variant` 按 JSON 类别分派，同类别备选返回 `AmbiguousVariant`。map 键只接受 `std::string` 或已注册枚举。
+- `FJsonValue` 同时保留有符号和无符号 64 位整数；反射 JSON 的 `int64_t` / `uint64_t` 字段和 schema 在各自完整范围内无损往返。合并基类字段时，本次序列化、反序列化或 schema 构建会持有对应 `TypeInfo` 快照，即使回调中通过 `PublishJsonType` 替换全局快照，也不会解引用已释放的字段描述。同一次继承遍历按基类名复用已解析的快照，菱形继承的虚基类不会因两次查询之间重新发布等价元数据而把同一字段误判为歧义。字段合并先沿每条继承路径应用名字隐藏，再合并各路径的候选，与 `TypeRegistry::GetProperty` 一致；中间基类隐藏的同名字段不会被判为歧义，跨分支或非虚菱形里未被隐藏的同名字段仍然拒绝。
+- 错误路径是 RFC 6901 JSON Pointer。schema 对循环类型使用 `$defs` 与 `$ref`，`std::array` 同时限制 `minItems` 和 `maxItems`，`set` 使用 `uniqueItems`。

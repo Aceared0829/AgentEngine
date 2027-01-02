@@ -27,7 +27,7 @@ namespace AgentEngine.ReflectionCodeGen
                     ++Index;
                 }
             }
-            var CppSource = new StringBuilder("#include <memory>\n#include <new>\n#include <utility>\n#include <AgentEngine/Reflection/Types.h>\n#include <AgentEngine/Reflection/Annotations.h>\n");
+            var CppSource = new StringBuilder("#include <memory>\n#include <new>\n#include <type_traits>\n#include <utility>\n#include <AgentEngine/Reflection/Types.h>\n#include <AgentEngine/Reflection/Annotations.h>\n");
             if (Commands.Count > 0)
             {
                 CppSource.AppendLine("#include <AgentEngine/CLI/Registry.h>");
@@ -44,7 +44,7 @@ namespace AgentEngine.ReflectionCodeGen
                 CppSource.AppendLine($"template<> struct AgentEngine::Detail::TypeAccess<{Owner}>");
                 CppSource.AppendLine("{");
                 CppSource.AppendLine("    static AgentEngine::TypeInfo Describe()\n    {");
-                CppSource.AppendLine($"        return {{{CppFormat.Literal(NativeType.Name)}, AgentEngine::TypeKind::{NativeType.Kind}, {CppFormat.Literal(NativeType.Bases.FirstOrDefault() ?? "")},");
+                CppSource.AppendLine($"        AgentEngine::TypeInfo Info{{{CppFormat.Literal(NativeType.Name)}, AgentEngine::TypeKind::{NativeType.Kind}, {CppFormat.Literal(NativeType.Bases.FirstOrDefault() ?? "")},");
                 CppSource.AppendLine("        {");
                 foreach (var Field in NativeType.Properties)
                 {
@@ -99,7 +99,7 @@ namespace AgentEngine.ReflectionCodeGen
                     CppSource.AppendLine($"                if (auto* Object = View.Mutable<{Owner}>())");
                     CppSource.AppendLine($"                    return AgentEngine::ObjectView(static_cast<::{Base}&>(*Object));");
                     CppSource.AppendLine($"                return AgentEngine::ObjectView(static_cast<const ::{Base}&>(*View.Read<{Owner}>()));");
-                    CppSource.AppendLine("            }},");
+                    CppSource.AppendLine($"            }}, {(NativeType.VirtualBases?.Contains(Base) == true ? "true" : "false")}}},");
                 }
                 CppSource.AppendLine("        }, {");
                 foreach (var Constructor in NativeType.Constructors)
@@ -132,6 +132,25 @@ namespace AgentEngine.ReflectionCodeGen
                     CppSource.AppendLine($"            AgentEngine::BindEnumEntry({CppFormat.Literal(Item.Name)}, {Owner}::{Item.Name}),");
                 }
                 CppSource.AppendLine("        }};");
+                // 枚举没有对象表示。具体类型的公开默认构造在友元 Describe 内绑定，私有构造仍由显式构造函数覆盖。
+                if (NativeType.Kind != "Enum")
+                {
+                    // Describe 本身不是模板。立即调用的泛型 lambda 让 if constexpr 丢弃不可默认构造的分支。
+                    CppSource.AppendLine($"        [&Info]<class T = {Owner}>()");
+                    CppSource.AppendLine("        {");
+                    CppSource.AppendLine("            if constexpr (std::is_default_constructible_v<T> && !std::is_abstract_v<T> && (!std::is_polymorphic_v<T> || std::has_virtual_destructor_v<T>) && requires(T* P) { new (std::nothrow) T(); delete P; })");
+                    CppSource.AppendLine("            {");
+                    CppSource.AppendLine("                Info.DefaultConstruct = []() -> AgentEngine::CreationResult");
+                    CppSource.AppendLine("                {");
+                    CppSource.AppendLine("                    auto* Object = new (std::nothrow) T();");
+                    CppSource.AppendLine("                    if (!Object)");
+                    CppSource.AppendLine("                        return std::unexpected(AgentEngine::ReflectionError::AllocationFailed);");
+                    CppSource.AppendLine("                    return AgentEngine::DynamicObject(Object, [](void* Pointer) { delete static_cast<T*>(Pointer); });");
+                    CppSource.AppendLine("                };");
+                    CppSource.AppendLine("            }");
+                    CppSource.AppendLine("        }();");
+                }
+                CppSource.AppendLine("        return Info;");
                 CppSource.AppendLine("    }");
                 foreach (var Command in Commands.Where(Entry => Entry.OwnerType == NativeType.Name && Entry.HelperName != null))
                     CppSource.Append(CliEmitter.EmitHelper(Command));

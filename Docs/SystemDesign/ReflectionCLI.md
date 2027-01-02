@@ -19,7 +19,7 @@ CLI 将已声明导出的 C++ 函数公开为宿主命令。Agent 通过同一�
 
 `category` 和 `name` 采用小写 ASCII 字母、数字与连字符，必须以字母开头，按原值匹配。命令行写作 `<category> <name>`。`commands` 保留给内置的查询入口。一个宿主当前公开的命令中，同一键只能有一个条目。多个 C++ 重载可以导出为不同命令名，按精确函数指针或成员指针绑定。
 
-反射函数记录保留限定名、C++ 签名、返回类型、形参名及类型、函数说明。CLI 对外投影包含命令键、简述、完整说明、参数和结果结构。简述取函数说明第一条非空行，完整说明保留多行正文。**`@param` 段落与续行只留在源码注释中**。形参名和类型依然来自 C++ 声明，选项名和外部值格式来自 CLI 映射。函数指针、内部句柄与源码位置无需出现在 Agent 查询结果中。
+反射函数记录保留限定名、C++ 签名、返回类型、形参名及类型、函数说明。CLI 对外投影包含命令键、简述、完整说明、参数和结果结构。简述取函数说明第一条非空行，完整说明保留多行正文，并在第一个 `@param` 处截断。`@param` 的说明写入对应参数的 `description`；帮助 JSON 只在说明非空时发出该字段，没有参数文档的命令因此保持原有键集合。形参名和类型依然来自 C++ 声明，选项名和外部值格式来自 CLI 映射。函数指针、内部句柄与源码位置无需出现在 Agent 查询结果中。
 
 ### 参数与结果描述
 
@@ -33,7 +33,7 @@ CLI 将已声明导出的 C++ 函数公开为宿主命令。Agent 通过同一�
 | `required`、`default` | 参数是否必填，以及明确配置的 CLI 默认值。默认值在帮助中按外部文本字符串给出 |
 | `converter` | 内部转换入口或转换器标识，将外部输入转换为目标 C++ 类型；不出现在 Agent JSON 中 |
 
-选项名从形参名生成 kebab-case，例如 `ImportMode` 对应 `--import-mode`。`--json` 是保留选项，不能作为业务参数。参数映射覆盖调用需要的全部形参。C++ 原生默认实参不会自动成为 CLI 默认值。CLI 在调用生成的适配函数之前完成参数解析、缺项和重复检查、类型转换与必要的对象解析。
+选项名从形参名生成 kebab-case，例如 `ImportMode` 对应 `--import-mode`。`--json` 和 `--input-json` 都是保留选项，不能作为业务参数。参数映射覆盖调用需要的全部形参。C++ 原生默认实参不会自动成为 CLI 默认值。CLI 在调用生成的适配函数之前完成参数解析、缺项和重复检查、类型转换与必要的对象解析。
 
 当前支持以下参数：
 
@@ -41,8 +41,8 @@ CLI 将已声明导出的 C++ 函数公开为宿主命令。Agent 通过同一�
 | --- | --- |
 | `std::string`、`const std::string&` | 字符串，`string` |
 | `bool` | `true` 或 `false`，`boolean` |
-| 标准有符号和无符号整数 | 十进制整数，`integer`，按目标类型检查范围 |
-| `float`、`double`、`long double` | 有限数值，`number` |
+| 标准有符号和无符号整数 | 十进制整数，`integer`，按目标类型检查范围；64 位值在文本、JSON 输出和 `--input-json` 中无损保留 |
+| `float`、`double`、`long double` | 有限数值，`number`；文本入口按目标浮点宽度解析，结构化 JSON 入口受 `double` 有限范围限制 |
 | 枚举值或枚举常量引用 | 精确匹配的枚举项名称，`string`，并带 `enum` 数组 |
 | 记录对象指针 | 外部字符串，由 `ObjectResolver<T>` 解析为调用期间有效的指针 |
 
@@ -80,6 +80,31 @@ public:
 ```
 
 该实例命令接收 `--importer <对象 ID>`，随后调用 `Status`。静态成员只需导出静态签名，不会增加接收者参数。
+
+## 结构化参数与 `--input-json`
+
+标量、枚举和记录对象指针保持原来的文本映射。除此之外，`CLIImport` 的参数和返回值还可以是已标记 `AGENT_STRUCT` 的结构体、`std::vector` / `std::deque` / `std::list`、`std::array`、`std::set` / `std::unordered_set`、`std::map` / `std::unordered_map`、`std::optional`、`std::variant`、`AgentEngine::FByteBuffer`、`std::vector<std::byte>`，以及这些类型的嵌套。帮助里的外部类型是 `json`。值本身走反射 JSON：结构体字段、容器、可选值、变体和 Base64 字节串都由 `ToJson` / `FromJson` 转换，不再为结构化值手写转义。
+
+生成期校验：
+
+| 情况 | 诊断 |
+| --- | --- |
+| 未反射结构体、不可序列化类型，或 map 键不是 `std::string` / 已标记 `AGENT_ENUM` 的枚举 | `AHT2011` |
+| `std::variant` 的备选在 JSON 类别上重叠。类别是 Null、Boolean、Number、String、Array、Object；整数与浮点都算 Number，字符串、枚举和字节缓冲都算 String | `AHT2012` |
+| 参数名生成 `--json` 或 `--input-json` | `AHT2002` |
+| 结构化 `CLIDefault` 不是合法 JSON | `AHT2003` |
+
+单个选项可以直接接收 JSON 文本，例如 `--config '{"retries":3}'`。也可以用 `--input-json '{...}'` 一次提交全部参数；对象的键是 C++ 形参名，不是选项名。`--input-json -` 从 stdin 读到 EOF。`--input-json` 与任何其他业务选项同时出现时退出码为 2，错误码为 `INVALID_USAGE`。`--json` 仍只选择输出信封，可以和 `--input-json` 共存。JSON 数字解析先匹配 `int64_t`，超出后再匹配 `uint64_t`，因此 `[0, UINT64_MAX]` 内的整数不会落入 `double`；生成的 CLI 转换和 JSON 返回入口都保留无符号 64 位的完整精度。浮点 JSON 文本以 `double` 存储，因此结构化入口和结构化 JSON 结果只接受 `double` 的有限范围；`long double` 文本选项仍按目标宽度解析更宽的值。生成的 `long double` 参数与结果 Schema 以 `minimum` / `maximum` 标出 `±DBL_MAX`，调用方据此选择文本入口或结构化入口。数值结果无法转换成该 JSON number（例如 `long double` 超出有限 `double` 范围）时，`--json` 与 `--input-json` 都返回退出码 4 和 `INVALID_VALUE`，而不是把原始文本当作成功字符串。结构化转换需要 `CommandRegistry::SetTypeRegistry`；指针为空时返回 “Type registry is not set”，命令行路径的退出码是 4。
+
+每条生成的命令还带三个入口：
+
+```cpp
+std::expected<FJsonValue, CommandError> (*InvokeJson)(const CommandContext&, const TypeRegistry*, const FJsonValue::Object&);
+std::expected<FJsonValue, CommandError> (*BuildInputSchema)(const TypeRegistry*);
+std::expected<FJsonValue, CommandError> (*BuildResultSchema)(const TypeRegistry*);
+```
+
+注册表对应的查询入口是 `Find`、`All`、`ListJson`、`HelpJson` 和 `InvokeJson`。`ListJson` 返回摘要数组，`HelpJson` 返回帮助对象，二者都不包裹成功信封。成功和失败信封仍是 `schemaVersion`、`ok`，以及 `result` 或 `error.code` / `error.message` / 可选的 `error.parameter`。信封改由 `FJsonValue` 构造，对象键按字典序输出；键集合和退出码 0/1/2/3/4/5 的含义不变。帮助里的 `resultSchema.type` 对结构化结果保持为 `json`，完整模式由 `BuildResultSchema` 提供。
 
 ## 生成后的注册与发布
 
@@ -179,10 +204,10 @@ app asset import --asset textures/brick --to "Project Assets, Imported" --mode M
 | `1` | 宿主通信或其他内部故障 | `HOST_UNAVAILABLE` 等宿主自定义错误 |
 | `2` | 命令行语法或参数不符合约定 | `INVALID_USAGE`、`MISSING_PARAMETER`、`UNKNOWN_OPTION`、`DUPLICATE_PARAMETER` |
 | `3` | 未找到命令 | `UNKNOWN_COMMAND` |
-| `4` | 参数值无法转换或无法解析为宿主对象 | `INVALID_VALUE`、`OBJECT_NOT_FOUND` |
+| `4` | 参数值无法转换、无法解析为宿主对象或远程输入超限 | `INVALID_VALUE`、`OBJECT_NOT_FOUND`、`INPUT_TOO_LARGE` |
 | `5` | 命令进入业务调用后报告失败 | `COMMAND_FAILED` |
 
-`INVALID_VALUE` 覆盖整数、数值、布尔和枚举等转换失败；`OBJECT_NOT_FOUND` 覆盖 `ObjectResolver<T>::Resolve` 未找到对象。两者都携带对应选项名。`std::expected<T, std::string>` 的错误映射为 `COMMAND_FAILED`，不要求带参数名。为兼容旧宿主，`CommandError` 未设置 `Kind` 但带有选项名时，仍按 `OBJECT_NOT_FOUND`（退出码 4）处理；新代码应显式设置 `CommandErrorKind`。
+`INVALID_VALUE` 覆盖整数、数值、布尔和枚举等转换失败；`OBJECT_NOT_FOUND` 覆盖 `ObjectResolver<T>::Resolve` 未找到对象。两者都携带对应选项名。远程 CLI 在原始 stdin 超过 16 MiB，或按 JSON 字符串封装后的请求帧超过 16 MiB 时返回 `INPUT_TOO_LARGE`（退出码 4），而不是 `HOST_UNAVAILABLE`；JSON 模式写入错误信封，文本模式写入 stderr。客户端在发送任何字节前判定帧超限时不会关闭已有连接，调用方缩小输入后可以继续复用同一客户端。`std::expected<T, std::string>` 的错误映射为 `COMMAND_FAILED`，不要求带参数名。为兼容旧宿主，`CommandError` 未设置 `Kind` 但带有选项名时，仍按 `OBJECT_NOT_FOUND`（退出码 4）处理；新代码应显式设置 `CommandErrorKind`。
 
 ### Skill 的配合方式
 

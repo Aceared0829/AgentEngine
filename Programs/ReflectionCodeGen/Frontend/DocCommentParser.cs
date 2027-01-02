@@ -2,11 +2,63 @@ using System.Text.RegularExpressions;
 
 namespace AgentEngine.ReflectionCodeGen
 {
+    /// <summary>紧邻标记的文档。Description 在第一个 @param 处截断，与 Parse 相同。</summary>
+    internal sealed record FDocComment(string Description, IReadOnlyList<FDocParameter> Parameters);
+
+    /// <summary>单个 @param。说明含后续续行，边缘空白按函数说明同样裁剪。</summary>
+    internal sealed record FDocParameter(string Name, string Description);
+
     /// <summary>从标记前的源码提取紧邻的文档正文；只负责注释，不接触语法树或业务校验。</summary>
     internal static class DocCommentParser
     {
+        private static readonly Regex ParameterLineRegex = new(
+            @"^\s*@param(?:\s*\[[^\]]*\])?(?:\s+(\S+))?(?:\s+(.*))?$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        private static readonly Regex TagLineRegex = new(
+            @"^\s*@",
+            RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
         /// <summary>保留紧邻标记的文档正文。首个参数标签及后续说明只供源码阅读。</summary>
         public static string Parse(string Prefix)
+        {
+            return FormatDescription(ExtractNormalizedLines(Prefix));
+        }
+
+        /// <summary>函数说明与 Parse 逐字相同，并另外提取全部 @param 及其续行。参数正文不拼回 Description。</summary>
+        public static FDocComment ParseDetailed(string Prefix)
+        {
+            IReadOnlyList<string> Lines = ExtractNormalizedLines(Prefix);
+            return new FDocComment(FormatDescription(Lines), ExtractParameters(Lines));
+        }
+
+        private static string FormatDescription(IReadOnlyList<string> Lines)
+        {
+            return string.Join("\n", Lines.TakeWhile(Line =>
+                !Regex.IsMatch(Line, @"^\s*@param\b", RegexOptions.IgnoreCase))).Trim();
+        }
+
+        private static IReadOnlyList<FDocParameter> ExtractParameters(IReadOnlyList<string> Lines)
+        {
+            var Parameters = new List<FDocParameter>();
+            for (int Index = 0; Index < Lines.Count; ++Index)
+            {
+                var Match = ParameterLineRegex.Match(Lines[Index]);
+                if (!Match.Success || Match.Groups[1].Length == 0)
+                    continue;
+                var Description = new List<string>();
+                if (Match.Groups[2].Success && Match.Groups[2].Value.Length > 0)
+                    Description.Add(Match.Groups[2].Value);
+                int Next = Index + 1;
+                for (; Next < Lines.Count && !TagLineRegex.IsMatch(Lines[Next]); ++Next)
+                    Description.Add(Lines[Next]);
+                Parameters.Add(new FDocParameter(Match.Groups[1].Value, string.Join("\n", Description).Trim()));
+                Index = Next - 1;
+            }
+            return Parameters;
+        }
+
+        private static IReadOnlyList<string> ExtractNormalizedLines(string Prefix)
         {
             var Trailing = new List<(bool bLine, bool bDoc, string Text)>();
             int Index = 0;
@@ -29,7 +81,7 @@ namespace AgentEngine.ReflectionCodeGen
                         int End = Prefix.IndexOf('\n', Index + 2);
                         if (End < 0)
                             End = Prefix.Length;
-                        string Text = Prefix[Index..End];
+                        string Text = Prefix[Index..End].TrimEnd('\r');
                         if (Text.StartsWith("///", StringComparison.Ordinal) &&
                             IsAtLineStart(Prefix, Index))
                         {
@@ -71,11 +123,11 @@ namespace AgentEngine.ReflectionCodeGen
             }
 
             if (Trailing.Count == 0)
-                return "";
+                return [];
             if (!Trailing[^1].bLine)
             {
                 var Last = Trailing[^1];
-                return ExtractBlockDocumentation(Last.Text, Last.bDoc);
+                return NormalizeBlock(Last.Text, Last.bDoc);
             }
 
             var Lines = new List<string>();
@@ -84,20 +136,18 @@ namespace AgentEngine.ReflectionCodeGen
                  --IndexInTrailing)
                 Lines.Add(Regex.Replace(Trailing[IndexInTrailing].Text, @"^/// ?", ""));
             Lines.Reverse();
-            return string.Join("\n", Lines.TakeWhile(Line =>
-                !Regex.IsMatch(Line, @"^\s*@param\b", RegexOptions.IgnoreCase))).Trim();
+            return Lines;
         }
 
-        private static string ExtractBlockDocumentation(string Comment, bool bDoc)
+        private static IReadOnlyList<string> NormalizeBlock(string Comment, bool bDoc)
         {
             int BodyStart = bDoc ? 3 : 2;
             int BodyEnd = Comment.Length - 2;
             if (BodyEnd <= BodyStart)
-                return "";
-            var Lines = Comment[BodyStart..BodyEnd].Split('\n')
+                return [];
+            return Comment[BodyStart..BodyEnd].Split('\n')
                 .Select(Line => Regex.Replace(Line.TrimEnd(), @"^\s*\* ?", ""))
-                .TakeWhile(Line => !Regex.IsMatch(Line, @"^\s*@param\b", RegexOptions.IgnoreCase));
-            return string.Join("\n", Lines).Trim();
+                .ToArray();
         }
 
         private static bool IsAtLineStart(string Source, int Index)

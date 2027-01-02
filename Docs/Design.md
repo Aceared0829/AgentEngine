@@ -37,9 +37,11 @@ AgentEngine/
 
 `Core/Version/` 集中管理 AgentEngine 内核的版本查询。根 `CMakeLists.txt` 中的项目版本是唯一来源，采用 `major.minor.patch` 三段数字格式。`GetVersion()` 返回版本文本，`GetVersionInfo()` 返回可按主版本、次版本、修订版本顺序比较的数值结构。
 
-`Core/Async/` 提供线程安全且值语义的取消令牌 `FCancellationToken`/`FCancellationSource` 与支持 move-only 任务、安全排空/join 的 `FThreadPool`；`Core/Logging/` 提供线程安全多 Sink 日志器；`Core/Memory/` 提供强类型 `FByteBuffer`/`FByteSpan`；`Core/Serialization/` 提供零依赖 RFC 8259 `FJsonValue`。这些原语只依赖 C++23 与 STL，不接触具体 JS 引擎或 UI 库，详细契约见 [Core 基础原语](SystemDesign/Core.md)。
+`Core/Async/` 提供线程安全且值语义的取消令牌 `FCancellationToken`/`FCancellationSource` 与支持 move-only 任务、安全排空/join 的 `FThreadPool`；`Core/Logging/` 提供线程安全多 Sink 日志器；`Core/Memory/` 提供强类型 `FByteBuffer`/`FByteSpan`；`Core/Serialization/` 提供零依赖 RFC 8259 `FJsonValue` 和严格 RFC 4648 Base64。`Reflection/Json.h` 在此之上提供反射驱动的 `ToJson` / `FromJson` / JSON Schema。这些原语只依赖 C++23 与 STL，不接触具体 JS 引擎或 UI 库，详细契约见 [Core 基础原语](SystemDesign/Core.md) 与 [Reflection 层设计](SystemDesign/Reflection.md)。
 
-`Programs/ReflectionCodeGen` 和 `Programs/AgentHeaderTool` 属于构建环节。生成器按 `Diagnostics`（统一诊断和 `AHT1xxx`/`AHT2xxx`/`AHT3xxx` 稳定码）、`Frontend`（注释/宏解析与 libclang 扫描）、`Model`（只读 IR，预留 Delegate/Async 节点）、`Validation`（不依赖 libclang 的纯内存校验）和 `Emission`（各类产物发射）分层；`GenerationPipeline` 按入口头并行扫描并按输入序归并，保证输出确定。`AgentHeaderTool` 支持 `--timing` 输出阶段耗时。生成工具读取宿主声明，产物随宿主编译并接入运行时。发布的宿主程序只需携带运行时及所需的生成产物。`Runtime/` 无需依赖源码扫描工具或独立程序。`Source/Programs/AgentCLI` 预留给可选的独立命令入口，宿主也可以把 CLI 接到自己的程序里。
+`Protocol` 与 `IPC` 是按需链接的静态库。`AgentEngine::Protocol` 依赖 `AgentEngine::CLI`，提供 JSON-RPC 2.0、NDJSON / `Content-Length` 帧、命令 RPC 和 MCP Server，不包含操作系统 socket 类型。`AgentEngine::IPC` 依赖 Protocol。Linux 上的 Unix Domain Socket 后端、CLI `--serve`，以及 IPC 传输与多进程测试共用平台能力 `AGENT_LOCAL_IPC_SUPPORTED`。Windows、macOS 等非 Linux 构建使用 IPC stub，并保留与平台无关的本地 CLI 和本地 `--mcp`；`--serve` 明确报告当前平台不支持。公开头不泄露 socket 类型。
+
+`Programs/ReflectionCodeGen` 和 `Programs/AgentHeaderTool` 属于构建环节。生成器按 `Diagnostics`（统一诊断和 `AHT1xxx`/`AHT2xxx`/`AHT3xxx` 稳定码）、`Frontend`（注释/宏解析与 libclang 扫描）、`Model`（只读 IR，含 Delegate/Async 节点）、`Validation`（不依赖 libclang 的纯内存校验）和 `Emission`（各类产物发射）分层；`GenerationPipeline` 按入口头并行扫描并按输入序归并，保证输出确定。`AgentHeaderTool` 支持 `--timing` 输出阶段耗时。生成工具读取宿主声明，产物随宿主编译并接入运行时。发布的宿主程序只需携带运行时及所需的生成产物。`Runtime/` 无需依赖源码扫描工具或独立程序。`Source/Programs/AgentCLI` 提供可选的独立命令入口，宿主也可以把 CLI 接到自己的程序里。
 
 `Source/Runtime/CMakeLists.txt` 统一构建 `AgentEngine::AgentEngine` 静态库，模块源码放在各自目录中；N-API 的内部实现位于 `Runtime/Interop/NAPI/`，按通用转换、`EnvTypeHub`、Runtime 类型快照和借用作用域拆分，QuickJS-NG 的宿主实现位于 `Runtime/Interop/QuickJS/`，按公开宿主入口、模块加载、定时器和 console 拆分，公共头仍位于 `Runtime/Interop/`。`HostInternal.h` 只供 QuickJS 实现内部使用，不进入公共转发头。`CMake/Reflection.cmake` 管理构建时的代码生成。`Programs/AgentHeaderTool/` 提供 C# 工具入口，扫描和生成逻辑位于 `Programs/ReflectionCodeGen/`；TS 扫描、校验与适配发射的大型 partial 类型按签名、声明、描述符、委托和代理职责分文件。CLI 示例命令集中在 `Source/Programs/AgentCLI/Commands/`，测试位于 `Source/Tests/`。
 
@@ -83,11 +85,11 @@ void ImportAssetTo(AAsset* Asset, const std::string& To);
 
 宿主开发者为自己的软件编写配套 Skill，指导 Agent 在什么场景使用软件、怎样列举命令和查看帮助，以及如何组合多个命令完成任务。运行时 CLI 查询表提供当前构建实际公开的命令、参数和说明。Skill 提供领域知识、工作流和示例，两者一起帮助 Agent 找到正确的命令并调用宿主功能。
 
-一种典型流程是 Agent 按 Skill 的指引查询 `asset` 分类，找到 `import`，读取命令说明和参数要求，随后通过宿主的 CLI 入口发起导入。命令是否在新进程执行，或者需要转交给已经运行的编辑器、引擎或其他应用实例，由宿主接入方式决定。
+一种典型流程是 Agent 按 Skill 的指引查询 `asset` 分类，找到 `import`，读取命令说明和参数要求，随后通过宿主的 CLI 入口发起导入。示例 `AgentCLI` 可以在本进程执行，也可以 `--serve` 后由另一个进程 `--connect` 转发；`--mcp` 把同一份命令表暴露为 MCP 工具。连接失败、超时和多活实例歧义返回退出码 1，不猜测目标进程。
 
 ## 跨语言交互规划与当前范围
 
-TypeScript 绑定的阶段一、二、三与 D1/D2/D3 已实现。阶段一覆盖 C++ 函数、public 构造、类实例与静态成员、枚举、结构体，以及标量、字符串和类句柄；阶段二增加容器、`std::optional` 和返回 `std::unique_ptr` 的所有权转移；阶段三支持 `TSSubclassable` 类、`TSOverride` 虚函数回派、`super` 基类调用、纯虚检查和 JS 异常映射；D1 增加委托/事件，D2 增加 `TSAsync`、`ScriptDispatcher` 和 `TSThreadSafe`，D3 增加可选的 QuickJS-NG 内嵌后端和双后端共享验收。TypeScript 可以调用已导出的函数与方法、访问公开的变量与字段、使用枚举和结构体。生成 TypeScript 类型声明与生成可执行绑定是两个产物，详见 [Reflection 层设计中的 TypeScript 导出](SystemDesign/ReflectionTypeScript.md)。
+TypeScript 绑定的阶段一、二、三与 D1/D2/D3 已实现。阶段一覆盖 C++ 函数、public 构造、类实例与静态成员、枚举、结构体，以及标量、字符串和类句柄；阶段二增加容器、`std::optional` 和返回 `std::unique_ptr` 的所有权转移；阶段三支持 `TSSubclassable` 类、`TSOverride` 虚函数回派、`super` 基类调用、纯虚检查和 JS 异常映射；D1 增加委托/事件，D2 增加 `TSAsync`、`ScriptDispatcher` 和 `TSThreadSafe`，并把 `FCancellationToken` 贯通为可选的 `CancellationInput`；D3 增加可选的 QuickJS-NG 内嵌后端和双后端共享验收。TypeScript 可以调用已导出的函数与方法、访问公开的变量与字段、使用枚举和结构体。生成 TypeScript 类型声明与生成可执行绑定是两个产物，详见 [Reflection 层设计中的 TypeScript 导出](SystemDesign/ReflectionTypeScript.md)。
 
 默认宿主是 Node.js 原生扩展（N-API），与宿主 C++ 代码处于同一进程；产物包括 `.d.ts`、`.d.mts`、C++ 适配源码（编译为 `.node` 扩展）和轻量 ESM 入口。D3 另提供可选的 QuickJS-NG 内嵌后端：同一份 C++ 适配代码通过 QuickJS 的 N-API 兼容层和缺失异步/TSFN shim 运行在进程内，由宿主 `Host` 驱动事件循环。Stage 6 将 shim 事件循环按 `napi_env` 隔离，异步工作交由 `Core::FThreadPool` 执行，并补齐 `HostOptions`、VFS/沙箱模块加载、`console`、单调时钟定时器与 `Reset()` 热重载。导出沿用现有基础宏上的标签：`TSExport`、`TSReadOnly`、`TSReadWrite`、`TSName`、`TSSubclassable`、`TSOverride`。具体用法见[五个宏的用法示例](SystemDesign/ReflectionTypeScript.md#五个宏的用法示例)。
 

@@ -117,6 +117,8 @@ namespace AgentEngine::Interop::Detail
 
     void Runtime::ReleaseEnvironmentReferences(bool bFromCleanupHook) noexcept
     {
+        if (Env)
+            ::AgentEngine::Interop::CancelBridgedAsync(Env);
         if (!EnvAlive.exchange(false, std::memory_order_acq_rel))
             return;
         if (std::this_thread::get_id() != Thread)

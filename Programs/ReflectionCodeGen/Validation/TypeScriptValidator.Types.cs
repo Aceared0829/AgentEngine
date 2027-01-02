@@ -158,6 +158,9 @@ namespace AgentEngine.ReflectionCodeGen
                 case FTSTypeKind.Void:
                     Categories.Add("void");
                     break;
+                case FTSTypeKind.CancellationToken:
+                    Categories.Add("object");
+                    break;
             }
         }
 

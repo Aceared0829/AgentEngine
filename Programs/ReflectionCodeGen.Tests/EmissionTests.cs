@@ -88,6 +88,27 @@ namespace ReflectionCodeGen.Tests
         }
 
         [TestMethod]
+        public void CancellationDeclarationsExposeSourceAndToken()
+        {
+            var Token = new FSType(FTSTypeKind.CancellationToken, "AgentEngine::FCancellationToken",
+                "AgentEngine::FCancellationToken", "CancellationInput", false, false, false, 0);
+            var Function = new FSTSFunction("Test::Wait", "Wait", "Wait", "int (AgentEngine::FCancellationToken)",
+                IntType, ImmutableArray.Create(new FSTSParameter("Token", Token, false)), 0,
+                ImmutableArray<string>.Empty, false, null, "", "Test.h:1");
+            var Module = new FSTypeScriptModule(ImmutableArray<FSTSType>.Empty, ImmutableArray.Create(Function),
+                ImmutableArray<FSTSStaticValue>.Empty);
+
+            var Declaration = TsDeclarationEmitter.Emit(Module, Module.Functions);
+
+            StringAssert.Contains(Declaration.Declaration, "export class CancellationSource");
+            StringAssert.Contains(Declaration.Declaration, "readonly cancelled: boolean;");
+            StringAssert.Contains(Declaration.Declaration, "export type CancellationInput");
+            StringAssert.Contains(Declaration.Declaration,
+                "export function Wait(Token: CancellationInput | undefined)");
+            CollectionAssert.Contains(Declaration.TopLevel, "CancellationSource");
+        }
+
+        [TestMethod]
         public void DelegateAliasAndDescriptorAreGenerated()
         {
             var Delegate = new FDelegateModel("Test::FOnPing", "FOnPing", "FOnPing",

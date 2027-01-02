@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 namespace AgentEngine.ReflectionCodeGen
 {
-    internal enum FTSTypeKind { Void, Boolean, Integer, Number, String, Enum, Struct, Class, Optional, Sequence, FixedArray, Map, Set, Delegate, Monostate, Variant, ByteBuffer }
+    internal enum FTSTypeKind { Void, Boolean, Integer, Number, String, Enum, Struct, Class, Optional, Sequence, FixedArray, Map, Set, Delegate, Monostate, Variant, ByteBuffer, CancellationToken }
 
     internal enum AccessKind { Public, Protected, Private }
 

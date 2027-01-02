@@ -2,6 +2,7 @@
 
 #include "Containers.h"
 #include "Delegate.h"
+#include "Json.h"
 
 namespace AgentEngine
 {
@@ -17,6 +18,7 @@ namespace AgentEngine
         bool bStatic = false;
         bool bReadOnly = true;
         std::string Description;
+        const FJsonPropertyCodec* JsonCodec = nullptr;
     };
 
     /** 方法参数按声明顺序传递，方法签名由编译器从真实成员指针推导。 */
@@ -109,6 +111,8 @@ namespace AgentEngine
         Info.bStatic = !std::is_member_object_pointer_v<decltype(Field)>;
         Info.bReadOnly = !Info.Write;
         Info.ValueType = typeid(Value);
+        // 编解码器按字段具体类型生成，不展开反射类成员，避免容器元素就是宿主时无限实例化。
+        Info.JsonCodec = Detail::JsonPropertyCodec<std::remove_cv_t<Value>>();
         return Info;
     }
 

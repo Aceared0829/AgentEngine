@@ -171,3 +171,19 @@ TsFixture.EchoVariant(true);
 void [byteEcho, byteVector, byteSum, byteAsync, numericBytes, variantValue, maybeVariant,
     optionalVariant, variantList, echoedVariantBag, holderValue, holderMaybe, workerResult,
     globalVariant, spanResult];
+
+import { CancellationSource, type AbortSignalLike, type CancellationInput, type CancellationToken } from "./ts/AgentTsFixture.mjs";
+const cancellationSource = new CancellationSource();
+const cancellationToken: CancellationToken = cancellationSource.token;
+const cancellationInput: CancellationInput = cancellationToken;
+const abortSignal: AbortSignalLike = {
+    aborted: false,
+    addEventListener() {},
+    removeEventListener() {},
+};
+const abortInput: CancellationInput = abortSignal;
+const cancelWait: Promise<number> = TsFixture.WaitForCancel(cancellationInput);
+const cancelDefault: Promise<number> = TsFixture.WaitForCancel();
+const cancelProgress: Promise<number> = TsFixture.RunWithProgress(() => {}, cancellationSource.token);
+cancellationSource.dispose();
+void [cancellationToken, abortInput, cancelWait, cancelDefault, cancelProgress];

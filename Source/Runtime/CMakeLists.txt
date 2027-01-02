@@ -8,6 +8,10 @@ add_library(AgentEngine STATIC
     Core/Memory/ByteBuffer.h
     Core/Serialization/Json.cpp
     Core/Serialization/Json.h
+    Core/Serialization/Base64.cpp
+    Core/Serialization/Base64.h
+    Reflection/Json.cpp
+    Reflection/Json.h
     Core/Version/Version.cpp
     Core/Version/Version.h
     Reflection/Annotations.h
@@ -28,6 +32,36 @@ set_target_properties(AgentEngine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(AgentEngineCLI STATIC EXCLUDE_FROM_ALL CLI/Registry.h CLI/Registry.cpp)
 add_library(AgentEngine::CLI ALIAS AgentEngineCLI)
 target_link_libraries(AgentEngineCLI PUBLIC AgentEngine::AgentEngine)
+
+add_library(AgentEngineProtocol STATIC EXCLUDE_FROM_ALL
+    Protocol/JsonRpc.cpp
+    Protocol/JsonRpc.h
+    Protocol/Framing.cpp
+    Protocol/Framing.h
+    Protocol/CommandRpc.cpp
+    Protocol/CommandRpc.h
+    Protocol/CommandExecutor.h
+    Protocol/McpServer.cpp
+    Protocol/McpServer.h)
+add_library(AgentEngine::Protocol ALIAS AgentEngineProtocol)
+target_link_libraries(AgentEngineProtocol PUBLIC AgentEngine::CLI)
+
+add_library(AgentEngineIPC STATIC EXCLUDE_FROM_ALL
+    IPC/LocalIpc.cpp
+    IPC/LocalIpc.h
+    IPC/RemoteCli.cpp
+    IPC/RemoteCli.h)
+add_library(AgentEngine::IPC ALIAS AgentEngineIPC)
+target_link_libraries(AgentEngineIPC PUBLIC AgentEngine::Protocol)
+if(NOT DEFINED AGENT_LOCAL_IPC_SUPPORTED)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(AGENT_LOCAL_IPC_SUPPORTED ON)
+    else()
+        set(AGENT_LOCAL_IPC_SUPPORTED OFF)
+    endif()
+endif()
+target_compile_definitions(AgentEngineIPC PUBLIC
+    AGENT_LOCAL_IPC_SUPPORTED=$<BOOL:${AGENT_LOCAL_IPC_SUPPORTED}>)
 
 if(NOT AGENT_NODE_INCLUDE_DIR)
     unset(AGENT_NODE_INCLUDE_DIR CACHE)
@@ -58,6 +92,7 @@ set(agent_interop_napi_sources
     Interop/NAPI/Convert.cpp
     Interop/NAPI/Delegate.cpp
     Interop/NAPI/Async.cpp
+    Interop/NAPI/Cancellation.cpp
     Interop/NAPI/ScriptDispatcher.cpp
     Interop/NAPI/Objects.cpp
     Interop/NAPI/Proxy.cpp
@@ -124,9 +159,9 @@ endif()
 set(include_root "${CMAKE_CURRENT_BINARY_DIR}/include")
 set(agent_forward_headers
     Core/Async/Cancellation.h Core/Async/ThreadPool.h Core/Logging/Log.h Core/Memory/ByteBuffer.h
-    Core/Serialization/Json.h Core/Version/Version.h Reflection/Annotations.h Reflection/Delegate.h
+    Core/Serialization/Json.h Core/Serialization/Base64.h Core/Version/Version.h Reflection/Annotations.h Reflection/Delegate.h
     Reflection/Value.h Reflection/Containers.h Reflection/Bindings.h Reflection/DynamicObject.h
-    Reflection/Types.h CLI/Registry.h Interop/Registry.h Interop/NAPI.h)
+    Reflection/Types.h Reflection/Json.h CLI/Registry.h Protocol/JsonRpc.h Protocol/Framing.h Protocol/CommandExecutor.h Protocol/CommandRpc.h Protocol/McpServer.h IPC/LocalIpc.h IPC/RemoteCli.h Interop/Registry.h Interop/NAPI.h)
 if(AGENT_ENABLE_QUICKJS)
     list(APPEND agent_forward_headers Interop/QuickJS/Host.h)
 endif()

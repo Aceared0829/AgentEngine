@@ -12,7 +12,7 @@ namespace AgentEngine
 {
     /**
      * 零依赖 RFC 8259 JSON DOM。对象使用有序 map，序列化结果逐字节确定。
-     * 整数与浮点数保留为不同变体，解析整数时优先使用 int64_t。
+     * 整数与浮点数保留为不同变体；整数优先使用 int64_t，超过其范围时保留为 uint64_t。
      */
     class FJsonValue
     {
@@ -46,6 +46,8 @@ namespace AgentEngine
         [[nodiscard]] bool IsNull() const noexcept { return Type() == EType::Null; }
         [[nodiscard]] bool IsBoolean() const noexcept { return Type() == EType::Boolean; }
         [[nodiscard]] bool IsInteger() const noexcept { return Type() == EType::Integer; }
+        /** 当前整数超出 int64_t 范围并以 uint64_t 保存。 */
+        [[nodiscard]] bool IsUnsignedInteger() const noexcept;
         [[nodiscard]] bool IsNumber() const noexcept
         {
             return Type() == EType::Integer || Type() == EType::Number;
@@ -56,6 +58,7 @@ namespace AgentEngine
 
         [[nodiscard]] bool AsBoolean() const;
         [[nodiscard]] std::int64_t AsInteger() const;
+        [[nodiscard]] std::uint64_t AsUnsignedInteger() const;
         [[nodiscard]] double AsNumber() const;
         [[nodiscard]] const std::string& AsString() const;
         [[nodiscard]] std::string& AsString();
@@ -69,9 +72,12 @@ namespace AgentEngine
 
         /** 解析完整 JSON 文本；失败时返回带字节偏移的错误说明。 */
         [[nodiscard]] static std::expected<FJsonValue, std::string> Parse(std::string_view Text);
+        /** 构造无损整数；不超过 int64_t 上限时仍使用有符号存储。 */
+        [[nodiscard]] static FJsonValue FromUnsignedInteger(std::uint64_t Value);
 
     private:
-        using Storage = std::variant<std::nullptr_t, bool, std::int64_t, double, std::string, Array, Object>;
+        using Storage =
+            std::variant<std::nullptr_t, bool, std::int64_t, double, std::uint64_t, std::string, Array, Object>;
         Storage Data{};
     };
 }

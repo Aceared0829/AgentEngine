@@ -34,16 +34,22 @@ namespace AgentEngine.ReflectionCodeGen
     {
         public IReadOnlyList<FExternalTypeInfo> Types { get; }
         public IReadOnlyList<FExternalDelegateInfo> Delegates { get; }
+        public IReadOnlyList<MetaCliType> CliTypes { get; }
         private readonly IReadOnlyDictionary<string, string> ModuleSpecifiers;
 
         private FExternalMetadata(IReadOnlyList<FExternalTypeInfo> Types,
             IReadOnlyList<FExternalDelegateInfo> Delegates,
+            IReadOnlyList<MetaCliType> CliTypes,
             IReadOnlyDictionary<string, string> ModuleSpecifiers)
         {
             this.Types = Types;
             this.Delegates = Delegates;
+            this.CliTypes = CliTypes;
             this.ModuleSpecifiers = ModuleSpecifiers;
         }
+
+        public bool HasCliType(string NativeName, string Kind) =>
+            CliTypes.Any(Type => Type.NativeName == NativeName && Type.Kind == Kind);
 
         public FExternalTypeInfo? FindType(string NativeName) =>
             Types.FirstOrDefault(Type => Type.NativeName == NativeName);
@@ -134,11 +140,14 @@ namespace AgentEngine.ReflectionCodeGen
             string TsPath,
             string? FunctionLiteralTsType);
 
+        internal sealed record MetaCliType(string NativeName, string Kind);
+
         internal sealed record MetaDocument(
             int Version,
             string Module,
             MetaType[] Types,
-            MetaDelegate[] Delegates);
+            MetaDelegate[] Delegates,
+            MetaCliType[]? CliTypes = null);
 
         internal static readonly JsonSerializerOptions JsonOptions = new()
         {
@@ -153,6 +162,7 @@ namespace AgentEngine.ReflectionCodeGen
         {
             var Types = new List<FExternalTypeInfo>();
             var Delegates = new List<FExternalDelegateInfo>();
+            var CliTypes = new List<MetaCliType>();
             var Specifiers = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (string Path in MetadataPaths)
             {
@@ -175,8 +185,10 @@ namespace AgentEngine.ReflectionCodeGen
                         Delegate.NativeType, Delegate.Name, Delegate.TsPath, Delegate.FunctionLiteralTsType,
                         Specifier));
                 }
+                if (Document.CliTypes != null)
+                    CliTypes.AddRange(Document.CliTypes);
             }
-            return new FExternalMetadata(Types, Delegates, Specifiers);
+            return new FExternalMetadata(Types, Delegates, CliTypes, Specifiers);
         }
     }
 }

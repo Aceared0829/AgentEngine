@@ -135,6 +135,8 @@ namespace AgentEngine::Interop::QuickJS
         {
             ClearTimers(Context);
             for (napi_env BoundEnv : Envs)
+                AgentEngine::Interop::CancelBridgedAsync(BoundEnv);
+            for (napi_env BoundEnv : Envs)
                 ShutdownEnv(BoundEnv);
             Envs.clear();
             Env = nullptr;

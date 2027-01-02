@@ -1,9 +1,11 @@
 #pragma once
 
+#include <AgentEngine/Reflection/Json.h>
 #include <AgentEngine/Reflection/Types.h>
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <istream>
 #include <limits>
 #include <ostream>
 #include <typeindex>
@@ -41,9 +43,9 @@ namespace AgentEngine
     struct ObjectResolver;
 
     /** 命令的机器可读值类型。枚举对外仍使用字符串名称。 */
-    enum class ValueType { String, Boolean, Integer, Number, Enum, Object };
+    enum class ValueType { String, Boolean, Integer, Number, Enum, Object, Structured };
 
-    enum class CommandErrorKind { Business, InvalidValue, ObjectNotFound };
+    enum class CommandErrorKind { Business, InvalidValue, ObjectNotFound, MissingParameter, UnknownOption };
 
     /** 参数解析错误带有选项名，业务错误提供可显示的失败原因。 */
     struct CommandError
@@ -87,13 +89,16 @@ namespace AgentEngine
         template<std::integral T>
         std::expected<T, CommandError> ParseInteger(std::string_view Text, std::string_view Flag)
         {
-            T Value{};
+            using Wide = std::conditional_t<std::is_signed_v<T>, long long, unsigned long long>;
+            Wide Value{};
             const auto* Begin = Text.data();
             const auto* End = Begin + Text.size();
             const auto [Ptr, Error] = std::from_chars(Begin, End, Value, 10);
             if (Error != std::errc{} || Ptr != End)
                 return std::unexpected(InvalidValue(Flag, "Invalid integer value"));
-            return Value;
+            if (!std::in_range<T>(Value))
+                return std::unexpected(InvalidValue(Flag, "Integer value out of range"));
+            return static_cast<T>(Value);
         }
 
         template<std::floating_point T>
@@ -145,6 +150,55 @@ namespace AgentEngine
                                                     std::chars_format::general, std::numeric_limits<T>::max_digits10);
             return Error == std::errc{} ? std::string(Buffer.data(), End) : "null";
         }
+
+        /** 文本命令适配器读取当前注册表。InvokeJson 直接接收指针，不依赖这里。 */
+        inline const TypeRegistry*& CliTypeRegistry()
+        {
+            static thread_local const TypeRegistry* Active = nullptr;
+            return Active;
+        }
+
+        struct CliTypeRegistryScope
+        {
+            const TypeRegistry* Previous;
+            explicit CliTypeRegistryScope(const TypeRegistry* Next) noexcept
+                : Previous(CliTypeRegistry())
+            {
+                CliTypeRegistry() = Next;
+            }
+            ~CliTypeRegistryScope() { CliTypeRegistry() = Previous; }
+            CliTypeRegistryScope(const CliTypeRegistryScope&) = delete;
+            CliTypeRegistryScope& operator=(const CliTypeRegistryScope&) = delete;
+        };
+
+        inline std::string JsonIntegerText(const FJsonValue& Value)
+        {
+            if (Value.IsUnsignedInteger())
+                return std::to_string(Value.AsUnsignedInteger());
+            return std::to_string(Value.AsInteger());
+        }
+
+        /** 结构化 JSON 入口以 double 存储浮点，long double 的 Schema 需标出该实际范围。 */
+        inline FJsonValue LongDoubleJsonSchema()
+        {
+            FJsonValue::Object Schema;
+            Schema.emplace("type", FJsonValue("number"));
+            Schema.emplace("minimum", FJsonValue(-std::numeric_limits<double>::max()));
+            Schema.emplace("maximum", FJsonValue(std::numeric_limits<double>::max()));
+            return FJsonValue(std::move(Schema));
+        }
+
+        /** 把 JSON 标量还原成现有文本解析器能接受的词法。对象和数组保持 JSON 文本。 */
+        inline std::string JsonScalarText(const FJsonValue& Value)
+        {
+            if (Value.IsString())
+                return Value.AsString();
+            if (Value.IsBoolean())
+                return Value.AsBoolean() ? "true" : "false";
+            if (Value.IsInteger())
+                return JsonIntegerText(Value);
+            return Value.Serialize();
+        }
     }
 
     /** 命令参数。Flag 面向命令行，Name 对应原生形参，Format 可指定资源 ID 等输入格式。 */
@@ -157,6 +211,8 @@ namespace AgentEngine
         std::vector<std::string> EnumValues{};
         bool Required = true;
         std::string Default{};
+        /** 来自 @param 的说明。空字符串表示帮助里省略 description。 */
+        std::string Description{};
     };
 
     /** 单条命令的生成描述。Category 与 Name 组成唯一键，Function 和 Origin 用于定位原生声明。 */
@@ -174,6 +230,10 @@ namespace AgentEngine
         InvocationResult (*Invoke)(const CommandContext&, std::span<const std::string>);
         ValueType ResultType = ValueType::String;
         std::vector<std::string> ResultEnumValues{};
+        /** 按参数名接收 JSON 对象。结构化值使用反射 JSON，TypeRegistry 为空时返回明确错误。 */
+        std::expected<FJsonValue, CommandError> (*InvokeJson)(const CommandContext&, const TypeRegistry*, const FJsonValue::Object&) = nullptr;
+        std::expected<FJsonValue, CommandError> (*BuildInputSchema)(const TypeRegistry*) = nullptr;
+        std::expected<FJsonValue, CommandError> (*BuildResultSchema)(const TypeRegistry*) = nullptr;
     };
 
     /** 每个宿主创建自己的注册表，启动时完成模块注册，随后用于列举、查询和执行。 */
@@ -190,8 +250,24 @@ namespace AgentEngine
         int Run(std::span<const std::string_view> Arguments, const CommandContext& Context = {}) const;
         int Run(std::span<const std::string_view> Arguments, const CommandContext& Context,
                 std::ostream& Out, std::ostream& Err) const;
+        int Run(std::span<const std::string_view> Arguments, const CommandContext& Context,
+                std::ostream& Out, std::ostream& Err, std::istream& In) const;
+
+        /** 结构化参数和返回值使用的反射注册表。空指针会使结构化转换失败。 */
+        void SetTypeRegistry(const TypeRegistry* Registry);
+
+        [[nodiscard]] const Command* Find(std::string_view Category, std::string_view Name) const;
+        /** 按分类和命令名稳定排序。指针在下一次 Add 之前有效。 */
+        [[nodiscard]] std::vector<const Command*> All() const;
+        /** 命令摘要数组，不含成功信封。Category 为空时返回全部。 */
+        [[nodiscard]] FJsonValue ListJson(std::string_view Category = {}) const;
+        [[nodiscard]] FJsonValue HelpJson(const Command& Entry) const;
+        [[nodiscard]] std::expected<FJsonValue, CommandError> InvokeJson(std::string_view Category, std::string_view Name,
+                                                                         const CommandContext& Context,
+                                                                         const FJsonValue::Object& Input) const;
 
     private:
         std::map<std::pair<std::string, std::string>, Command> Commands;
+        const TypeRegistry* Types = nullptr;
     };
 } // namespace AgentEngine

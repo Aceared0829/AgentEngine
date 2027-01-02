@@ -318,7 +318,7 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 运行时支持两种装配模式：
 
 - **统一 Registry 聚合**：按依赖顺序对同一个 `Registry` 调用多个 `Register<Module>TS`，再统一 `Export`；类型解析、值描述符、委托描述符与对象身份表共享。
-- **同环境多模块独立挂载**：同一 JS 环境（Node 同一环境中的多个 `.node` 扩展，或 QuickJS 同一 `Host` 的多个 `MountModule`）由 N-API 内部层通过带类型标签的 external 句柄共享 `EnvTypeHub`，合并各模块类型/描述符/委托并共享对象身份表；合并按模块隔离导出名，允许不同模块导出同名 TS 类型，反射-only 类型与导出类型的合并顺序不影响结果，合并失败不会污染 Hub。Hub 类型使用不可变快照（COW 替换并保留历史快照），`TSAsync` 工作线程持有派发时的快照；身份表由独立互斥保护，`WrapObject` 使用创建包装的 env 读取弱引用，构造器与只读视图跨模块保持一致。每个参与的 env 注册 cleanup hook，清理时不调用 JS 函数。
+- **同环境多模块独立挂载**：同一 JS 环境（Node 同一环境中的多个 `.node` 扩展，或 QuickJS 同一 `Host` 的多个 `MountModule`）由 N-API 内部层通过带类型标签的 external 句柄共享 `EnvTypeHub`，合并各模块类型/描述符/委托并共享对象身份表；合并按模块隔离导出名，允许不同模块导出同名 TS 类型，反射-only 类型与导出类型的合并顺序不影响结果，合并失败不会污染 Hub。Hub 类型使用不可变快照（COW 替换并保留历史快照），`TSAsync` 工作线程持有派发时的快照；身份表由独立互斥保护，`WrapObject` 使用创建包装的 env 读取弱引用，构造器与只读视图跨模块保持一致。每个参与的 env 注册 cleanup hook，清理时不调用 JS 函数。模块挂载创建命名空间时直接记录对象并为其附加取消构造器，不枚举导出或读取属性，因此尚未被脚本访问的静态属性 getter 不会在挂载期间执行，其抛错也不会导致 `MountModule` 失败。
 
 `Source/Tests/CrossModule/` 以上游 `AgentCoreModule`（导出 `FByteBuffer`/`FCancellationSource` 封装、接口、枚举、结构体、委托）和下游 `AgentAppModule`（通过 `DEPENDS` 引用上游函数/方法/`TSAsync`/容器/`variant`/`AGENT_INTERFACE`/继承）验证两种装配模式、`===` 身份、只读视图、原生派生类/接口、下游容器与 NodeNext 声明编译。
 
@@ -350,3 +350,10 @@ CMake 侧在 `agent_enable_reflection` 上增加 `TS` 开关，开启后同一�
 9. **Stage 8：跨模块反射与 TS 类型引用（已实现）。** 生成 `<Module>.reflection-meta.json`，支持 `--import-meta`/`--ts-import` 外部引用与模块命名空间别名导入；CMake `DEPENDS`/`TS_IMPORT_MAP` 串联上游元数据与路径（含传递依赖）；N-API `EnvTypeHub` 支持统一 `Registry` 聚合与同环境多模块独立挂载，使用不可变类型快照，共享类型解析、对象身份与只读视图，释放拥有型对象时失效同地址兄弟视图；Core/App 跨模块双后端与 NodeNext 验收通过。
 
 暂缓：Node 特有 API 与浏览器/WASM 宿主。
+
+
+## 取消令牌
+
+`AgentEngine::FCancellationToken` 按值或 `const` 引用是 TS 的一等参数，可以带默认值 `= {}`。它不能作为结构体字段、类属性、返回值、`TSOverride` 或容器元素，这些位置报告 `AHT3020`。跨模块 metadata 把它记成内置原语。
+
+生成声明导出 `AbortSignalLike`、`CancellationToken`、`CancellationSource` 和 `CancellationInput`。`CancellationSource` 提供 `dispose()` 与 `[Symbol.dispose]()`。带取消参数的 `TSAsync` 函数接受可选 `CancellationInput`。Node 与 QuickJS 共用同一套桥：原生令牌直接借用，鸭子类型 `AbortSignal` 通过临时 `FCancellationSource` 转发。该 source 由异步状态持有到 worker 完成之后，再移除 `abort` 监听器并销毁，避免析构提前取消，也避免在长寿命 signal 上泄漏监听器。取消错误码是 `CANCELLED`。环境关闭和 QuickJS `Host::Reset()` 会取消仍在运行的桥接源。

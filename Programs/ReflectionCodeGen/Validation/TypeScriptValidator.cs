@@ -55,7 +55,17 @@ namespace AgentEngine.ReflectionCodeGen
             }
 
             foreach (var Export in Exports)
+            {
                 CheckPath(Export.Path, Export.Origin);
+                string TopLevel = Export.Path.Split('.')[0];
+                if (TopLevel is "CancellationToken" or "CancellationSource" or "AbortSignalLike" or
+                    "CancellationInput")
+                {
+                    Diagnostics.Error(DiagnosticCodes.ReservedTypeScriptMember,
+                        SourceLocation.FromOrigin(Export.Origin),
+                        $"TypeScript export name '{TopLevel}' is reserved by the cancellation runtime");
+                }
+            }
             foreach (var Type in Module.Types)
             {
                 foreach (var Property in Type.Properties)
@@ -259,6 +269,8 @@ namespace AgentEngine.ReflectionCodeGen
                 foreach (var Parameter in Delegate.Parameters)
                     CheckType(Parameter.Type, Delegate.Origin);
             }
+
+            ValidateCancellationTokens(Module, Diagnostics);
 
             // 标量导出不能与命名空间/类静态成员共用同一路径。
             foreach (var Left in Exports)

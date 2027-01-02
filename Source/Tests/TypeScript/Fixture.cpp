@@ -500,4 +500,46 @@ namespace TsFixture
     {
         return Input;
     }
+
+    namespace
+    {
+        std::atomic<int> CancelEntries{0};
+    }
+
+    int CancelEntryCount()
+    {
+        return CancelEntries.load(std::memory_order_relaxed);
+    }
+
+    void ResetCancelEntries()
+    {
+        CancelEntries.store(0, std::memory_order_relaxed);
+    }
+
+    int WaitForCancel(AgentEngine::FCancellationToken Token)
+    {
+        CancelEntries.fetch_add(1, std::memory_order_relaxed);
+        for (int Step = 0; Step < 400; ++Step)
+        {
+            if (Token.IsCancelled())
+                return Step;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return -1;
+    }
+
+    int RunWithProgress(FOnCancelProgress Progress, AgentEngine::FCancellationToken Token)
+    {
+        CancelEntries.fetch_add(1, std::memory_order_relaxed);
+        int Sent = 0;
+        for (int Step = 0; Step < 400; ++Step)
+        {
+            if (Token.IsCancelled())
+                return Sent;
+            Progress.Broadcast(static_cast<std::int64_t>(Sent));
+            ++Sent;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return Sent;
+    }
 }

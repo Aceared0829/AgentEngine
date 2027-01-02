@@ -1,6 +1,6 @@
 # AgentEngine
 
-跨平台 C++23 内核库，提供声明式反射、动态对象访问和可选 CLI 导出。
+跨平台 C++23 内核库，提供声明式反射、动态对象访问、反射 JSON、可选 CLI、本地 IPC 和 MCP 导出。
 
 ## 构建与测试
 
@@ -36,7 +36,7 @@ ctest --preset asan --output-on-failure
 dotnet test Programs/ReflectionCodeGen.Tests/ReflectionCodeGen.Tests.csproj -c Release --nologo
 ```
 
-Clang 23.1.7 的干净构建已验证。C# 生成器单测共 75 项；启用 Node 头文件与 QuickJS 时 Debug/Release 共 33 项 CTest 通过（含 5 项 Core 原语单测、Node 与 QuickJS 双后端共享验收及跨模块双装配模式验收）；仅启用 Node 时 31 项，仅启用 QuickJS 时 22 项，两者均未启用时 20 项。干净警告构建（`AGENT_ENABLE_WARNINGS=ON`）无 `warning:`，Stage 1 起作为常态门槛。CI 的 prepare action 固定并缓存 QuickJS-NG 源码提交，Debug / Release / ASan+UBSan 均显式启用 QuickJS 后端。
+C# 生成器单测共 97 项；启用 Node 头文件、`tsc` 与 QuickJS 时 Debug/Release/ASan 共 40 项 CTest 通过（含 6 项 Core 原语单测、Node 与 QuickJS 双后端共享验收及跨模块双装配模式验收）；仅启用 Node 时 38 项，仅启用 QuickJS 时 29 项，两者均未启用时 27 项。干净警告构建（`AGENT_ENABLE_WARNINGS=ON`）无 `warning:`，Stage 1 起作为常态门槛。本机已用 Clang 23.1.7 复核 Debug、Release 与 ASan+UBSan，仓库目标无 `warning:`。CI 的 prepare action 固定并缓存 QuickJS-NG 源码提交，Debug / Release / ASan+UBSan 均显式启用 QuickJS 后端。
 
 ## 集成
 
@@ -60,6 +60,8 @@ target_link_libraries(MyApp PRIVATE AgentEngine::AgentEngine)
 - `Core/Logging/Log.h`：`ELogLevel`、`FLogRecord`、`FLogger`，线程安全多 Sink 分发、异常隔离和默认 stderr 输出。
 - `Core/Memory/ByteBuffer.h`：`FByteBuffer`（底层 `std::vector<std::byte>`）与 `FByteSpan`（`std::span<const std::byte>`）；`Append` 支持自追加与重叠区间。
 - `Core/Serialization/Json.h`：零依赖 RFC 8259 `FJsonValue`，`std::variant` DOM，`Parse()` 返回 `std::expected<FJsonValue, std::string>`，对象键有序保证确定性序列化；校验原始 UTF-8 并接受合法浮点下溢。
+- `Core/Serialization/Base64.h`：严格 RFC 4648 `EncodeBase64` / `DecodeBase64`。反射 JSON 用它表示字节缓冲。
+- `Reflection/Json.h`：反射驱动的 `ToJson` / `FromJson` / JSON Schema。默认拒绝未知字段和缺失的非可选字段，失败不污染目标对象。
 
 详细契约见 [Core 基础原语](Docs/SystemDesign/Core.md)。
 
@@ -75,7 +77,7 @@ build/debug/Source/Programs/AgentCLI/AgentCLI commands help text join --json
 build/debug/Source/Programs/AgentCLI/AgentCLI text join --left "Hello " --right "世界" --json
 ```
 
-`Source/Programs/AgentCLI/Commands/Text.h` 演示如何标记外部自由函数。用 `agent_enable_reflection(AgentCLICommands HEADERS Commands/Text.h Commands/Assets.h)` 登记扫描范围，宿主链接 `AgentEngine::CLI`，在启动时调用 `RegisterAgentCLICommandsCLI(CommandRegistry&)`。纯类型注册使用 `Register<目标名>Types(TypeRegistry&)` 并链接 `AgentEngine::AgentEngine`。CLI 支持具名的 `std::string`、`const std::string&`、`bool`、标准有符号和无符号整数、`float`、`double`、`long double`、枚举以及记录对象指针；对象指针由 `ObjectResolver<T>` 在调用前解析。返回值支持 `void`、上述标量、枚举、字符串，以及 `std::expected<T, std::string>`。枚举对外使用名称，帮助中的类型为 `string` 并附带 `enum` 数组；数值和布尔分别输出 JSON `number`、`boolean`。
+`Source/Programs/AgentCLI/Commands/Text.h` 演示如何标记外部自由函数。用 `agent_enable_reflection(AgentCLICommands HEADERS Commands/Text.h Commands/Assets.h)` 登记扫描范围，宿主链接 `AgentEngine::CLI`，在启动时调用 `RegisterAgentCLICommandsCLI(CommandRegistry&)`。纯类型注册使用 `Register<目标名>Types(TypeRegistry&)` 并链接 `AgentEngine::AgentEngine`。CLI 支持具名的 `std::string`、`const std::string&`、`bool`、标准有符号和无符号整数、`float`、`double`、`long double`、枚举以及记录对象指针；对象指针由 `ObjectResolver<T>` 在调用前解析。参数和返回值还可以是已反射 `AGENT_STRUCT`、STL 序列 / `array` / `set` / `map`、`std::optional`、`std::variant`、`FByteBuffer` 和 `std::vector<std::byte>` 及其嵌套，外部类型记为 `json`，转换走反射 JSON。`--input-json` 接收整包形参对象，`-` 表示 stdin，且不能与其他业务选项混用。返回值支持 `void`、上述标量、枚举、字符串、结构化值，以及 `std::expected<T, std::string>`。枚举对外使用名称，帮助中的类型为 `string` 并附带 `enum` 数组；数值和布尔分别输出 JSON `number`、`boolean`。有符号和无符号 64 位整数在文本输出、`--json` 信封和 `--input-json` 入口都按原始整数值无损保留，不会退化为 `double`。文本选项按目标宽度解析 `long double`，结构化 `--input-json` 与结构化 JSON 结果则受 JSON 浮点的有限 `double` 范围限制，其生成的 Schema 以 `minimum` / `maximum` 标明该范围。结果超出该范围时，`--json` 与 `--input-json` 都返回退出码 4 和 `INVALID_VALUE`。
 
 选项名从形参名生成 kebab-case。普通参数必填，`CLIDefault(Param="文本")` 可声明 CLI 默认值；字符串可包含逗号，生成期会校验参数名、重复项、类型、范围和枚举成员。整数范围按 Clang 目标判断，浮点默认值拒绝溢出和非零下溢；`long double` 默认值按目标格式校验，8 字节时与 `double` 相同，更宽的已知格式使用该格式的有限范围。帮助将带默认值的参数标为 `required:false` 并给出 `default`。C++ 原生默认实参不会自动成为 CLI 默认值。`--json` 可放在命令前或末尾的选项位置，选项后紧跟的值允许以 `--` 开头。
 
@@ -162,6 +164,7 @@ public:
 
 - `AGENT_FUNCTION(TSExport, TSAsync)` 在 `.d.ts`/`.d.mts` 中返回 `Promise<T>`（void 为 `Promise<void>`，`std::expected<T, std::string>` 为 `Promise<T>`）。调用时在 JS 线程完成参数转换和对象保活，C++ 函数在 `napi_async_work` 工作线程执行，完成时回 JS 线程 resolve；`std::expected` 失败或 C++ 异常 reject 为带 `code` 的 `AgentError`。支持自由函数、实例方法和静态方法；`TSAsync` 不能与 `TSOverride` 组合。
 - 多播委托跨线程广播自动按值快照标量/字符串/结构体/容器参数并 `Post`；多播签名包含类指针/类引用或容器中的类句柄会在生成期拒绝，避免裸指针跨线程悬空。单播委托和 `TSOverride` 在非 JS 线程默认报错；`AGENT_DELEGATE(TSExport, TSThreadSafe)` 与 `AGENT_FUNCTION(TSExport, TSThreadSafe)` 启用 `InvokeSync`。
+- 取消：`FCancellationToken`/`FCancellationSource` 通过 N-API 桥接为 `CancellationToken`/`CancellationSource`（命名空间内与顶层都导出），`CancellationSource` 暴露 `token`、`cancelled`、`cancel()` 与 `[Symbol.dispose]()`，参数同时接受 `AbortSignal`。`TSAsync` 在预取消或完成时观察到已取消的 token 会以 `code: "CANCELLED"` reject；宿主 `Reset()`/析构在关闭环境前先取消在途桥接源，避免等待工作线程时死锁。
 - 测试：`AgentEngine.TypeScriptAsync` 覆盖 Promise resolve/reject、并发异步、跨线程广播、`TSThreadSafe` 单播和虚方法回派；Worker 测试包含异步/调度任务待处理时退出、异步结果解析和跨线程事件。
 
 ## QuickJS-NG 内嵌后端（D3）
@@ -316,6 +319,23 @@ if (Dynamic)
 - `CommandContext::Bind(Service)` 为本次调用借用宿主服务。`ObjectResolver<T>::Resolve(Context, Id)` 可通过 `Context.Find<ServiceType>()` 获取实例。服务和借用对象应覆盖调用期间。嵌入场景可用 `Commands.Run(Args, Context, Out, Err)` 指定输出流。
 - 使用 `GetStaticProperty(TypeName, Name)` 和 `SetStaticProperty(TypeName, Name, Value)` 访问静态字段。属性查询按继承路径应用名字隐藏。方法仍合并已登记的候选并优先精确匹配，因此基类精确匹配可以优先于需要转换的派生重载。
 - 不可复制的普通字段读取为 `std::cref` 借用，非复制类型的常量引用参数同样用 `std::cref` 传入。借用不得超出原对象寿命。动态调用没有隐式转移所有权，右值限定成员会在生成期报告诊断。
+
+## 协议与本地 IPC
+
+`AgentEngine::Protocol` 提供 JSON-RPC 2.0、NDJSON 与 `Content-Length` 帧、命令 RPC 和 MCP Server。`AgentEngine::IPC` 在其上提供 POSIX Unix Domain Socket。公开头不暴露 socket 类型。运行目录默认是 `$XDG_RUNTIME_DIR/agentengine`，否则是 `/tmp/agentengine-<uid>`，目录权限 `0700`，socket 权限 `0600`。启动前先探测活进程，只清理确认已经拒绝连接的陈旧 socket。
+
+示例 `AgentCLI` 保留原有本地命令，并增加进程内 `counter` 状态：
+
+```sh
+AgentCLI --serve /tmp/agent.sock --instance demo
+AgentCLI --connect /tmp/agent.sock counter increment --delta 1
+AgentCLI --instance demo counter get --json
+AgentCLI --mcp
+AgentCLI --mcp --connect /tmp/agent.sock
+AgentCLI --serve /tmp/agent.sock --runtime-directory /run/user/1000/agentengine
+```
+
+`--runtime-directory` 覆盖运行目录；`--connect` 优先于环境变量 `AGENT_ENGINE_ENDPOINT`，后者优先于 `--instance`。远程转发保持本地 CLI 的文本、`--json` 和退出码 `0/2/3/4/5`。stdin 原始输入上限与编码后请求帧上限均为 16 MiB；超过任一限制时返回退出码 `4` 和错误码 `INPUT_TOO_LARGE`，不归类为主机不可用。客户端在发送前判定超限时不会关闭仍然健康的连接，缩小输入后可继续复用同一客户端。连接失败、超时或多个未命名活实例返回退出码 `1`，错误码分别是 `HOST_UNAVAILABLE`、`HOST_TIMEOUT` 和 `AMBIGUOUS_INSTANCE`。MCP 工具名是 `<category>_<name>`，stdio 默认使用 NDJSON 帧（首行 `Content-Length:` 时兼容旧帧）；业务失败返回 `isError: true`，并携带稳定的 `error.code`。本地 IPC、`--serve` 和 IPC 测试共用 `AGENT_LOCAL_IPC_SUPPORTED`（当前为 Linux）。Windows、macOS 等非 Linux 构建使用 IPC stub，并保留本地命令与本地 `--mcp`；`--serve` 明确报告不支持。
 
 ## 许可证
 

@@ -33,6 +33,10 @@ namespace ReflectionCodeGen.Tests
 
         private static FSType IntType => new(FTSTypeKind.Integer, "int", "int", "number", false, false, false, 32);
 
+        private static FSType CancellationTokenType => new(FTSTypeKind.CancellationToken,
+            "AgentEngine::FCancellationToken", "AgentEngine::FCancellationToken", "CancellationInput",
+            false, false, false, 0);
+
         private static FDelegateModel Delegate(string Name, bool Multicast, bool EventOnly, FSType? Return = null) =>
             new("Test::" + Name, Name, Name, "AgentEngine::TMulticastDelegate<void(int)>", "Test::" + Name,
                 Multicast, EventOnly, Return ?? VoidType,
@@ -78,6 +82,41 @@ namespace ReflectionCodeGen.Tests
 
             Assert.AreEqual(1, Diagnostics.ErrorCount);
             Assert.AreEqual(DiagnosticCodes.DuplicateReflectedType, Diagnostics.Items[0].Code);
+        }
+
+        [TestMethod]
+        public void TypeScriptValidatorReportsInvalidCancellationTokenUse()
+        {
+            var Invalid = new FSTSFunction("Test::Token", "Token", "Token", "AgentEngine::FCancellationToken",
+                CancellationTokenType, ImmutableArray<FSTSParameter>.Empty, 0, ImmutableArray<string>.Empty,
+                false, null, "", "Test.h:1");
+            var Module = new FSTypeScriptModule(ImmutableArray<FSTSType>.Empty, ImmutableArray.Create(Invalid),
+                ImmutableArray<FSTSStaticValue>.Empty);
+            var Diagnostics = new DiagnosticBag();
+            TypeScriptValidator.Validate(Module, Diagnostics);
+
+            CollectionAssert.Contains(Diagnostics.Items.Select(Item => Item.Code).ToArray(),
+                DiagnosticCodes.InvalidCancellationTokenUse);
+        }
+
+        [TestMethod]
+        public void TypeScriptValidatorAcceptsCancellationTokenParameter()
+        {
+            var Diagnostics = new DiagnosticBag();
+            TypeScriptValidator.Validate(FunctionModule(CancellationTokenType), Diagnostics);
+
+            Assert.AreEqual(0, Diagnostics.ErrorCount);
+        }
+
+        [TestMethod]
+        public void TypeScriptValidatorRejectsReservedCancellationExportNames()
+        {
+            var Diagnostics = new DiagnosticBag();
+            TypeScriptValidator.Validate(
+                Module(Type("Test::Source", "CancellationSource", "CancellationSource", "Test.h:1")), Diagnostics);
+
+            CollectionAssert.Contains(Diagnostics.Items.Select(Item => Item.Code).ToArray(),
+                DiagnosticCodes.ReservedTypeScriptMember);
         }
 
         [TestMethod]

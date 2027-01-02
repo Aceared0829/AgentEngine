@@ -513,7 +513,18 @@ namespace AgentEngine::Interop
                   "Object.setPrototypeOf");
         }
 
-        void SetExport(napi_env Env, napi_value Exports, const std::string& Name, napi_value Value)
+        void MarkNamespace(napi_env Env, napi_value Object)
+        {
+            napi_value Marker = nullptr;
+            Check(napi_get_boolean(Env, true, &Marker), "napi_get_boolean namespace marker");
+            napi_property_descriptor Descriptor{"__agentengine_namespace__", nullptr, nullptr, nullptr, nullptr,
+                                                Marker, napi_default, nullptr};
+            Check(napi_define_properties(Env, Object, 1, &Descriptor),
+                  "napi_define_properties namespace marker");
+        }
+
+        void SetExport(napi_env Env, napi_value Exports, const std::string& Name, napi_value Value,
+                       std::vector<napi_value>* Namespaces)
         {
             std::size_t Begin = 0;
             napi_value Parent = Exports;
@@ -532,7 +543,10 @@ namespace AgentEngine::Interop
                 if (IsUndefined(Env, Next))
                 {
                     Check(napi_create_object(Env, &Next), "napi_create_object namespace");
+                    MarkNamespace(Env, Next);
                     SetProperty(Env, Parent, Part, Next);
+                    if (Namespaces)
+                        Namespaces->push_back(Next);
                 }
                 const auto Kind = KindOf(Env, Next);
                 if (Kind != napi_object && Kind != napi_function)
@@ -564,8 +578,9 @@ namespace AgentEngine::Interop
             WrapTyped(Env, *Exports, new ModuleData(RuntimeState), FinalizeModule,
                       "napi_wrap exports");
             ExportDelegateClasses(Env, Exports, RuntimeState);
+            std::vector<napi_value> Namespaces;
             for (const auto& Type : RuntimeState->ModuleTypes.TypeExports())
-                SetExport(Env, *Exports, Type.Name, InstallType(Env, RuntimeState, Type));
+                SetExport(Env, *Exports, Type.Name, InstallType(Env, RuntimeState, Type), &Namespaces);
             // 所有类型安装完成后补上构造器/原型的继承链，支持跨模块 instanceof 与静态成员查找。
             for (const auto& Type : RuntimeState->ModuleTypes.TypeExports())
             {
@@ -609,7 +624,7 @@ namespace AgentEngine::Interop
                 Check(napi_create_function(Env, Function.Name.c_str(), Function.Name.size(),
                                            FunctionCallback, Data, &Callback), "napi_create_function export");
                 OwnCallbackData(Env, Callback, Data);
-                SetExport(Env, *Exports, Function.Name, Callback);
+                SetExport(Env, *Exports, Function.Name, Callback, &Namespaces);
             }
             for (const auto& Function : RuntimeState->ModuleTypes.AsyncFunctions())
             {
@@ -620,7 +635,7 @@ namespace AgentEngine::Interop
                                            AsyncFunctionCallback, Data, &Callback),
                       "napi_create_function async export");
                 OwnCallbackData(Env, Callback, Data);
-                SetExport(Env, *Exports, Function.Name, Callback);
+                SetExport(Env, *Exports, Function.Name, Callback, &Namespaces);
             }
             for (const auto& Value : RuntimeState->ModuleTypes.StaticValues())
             {
@@ -639,7 +654,9 @@ namespace AgentEngine::Interop
                         if (IsUndefined(Env, Next))
                         {
                             Check(napi_create_object(Env, &Next), "napi_create_object static namespace");
+                            MarkNamespace(Env, Next);
                             SetProperty(Env, Parent, Part, Next);
+                            Namespaces.push_back(Next);
                         }
                         Parent = Next;
                         if (End == std::string::npos)
@@ -651,6 +668,7 @@ namespace AgentEngine::Interop
                     throw std::runtime_error("Duplicate JS static export '" + Value.Name + "'");
                 DefineStatic(Env, Parent, Value, RuntimeState);
             }
+            ExportCancellationTypes(Env, Exports, RuntimeState, Namespaces);
             Hub->CommitTypes(std::move(Snapshot));
             Hub->AddRuntime(RuntimeState);
             return {};
