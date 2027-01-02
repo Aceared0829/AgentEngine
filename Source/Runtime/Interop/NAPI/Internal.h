@@ -1,5 +1,6 @@
 #pragma once
 
+#include <AgentEngine/Core/Async/Cancellation.h>
 #include <AgentEngine/Core/Memory/ByteBuffer.h>
 #include <AgentEngine/Interop/Registry.h>
 #include <node_api.h>
@@ -39,6 +40,8 @@ namespace AgentEngine::Interop::Detail
         DelegateHandle,
         External,
         Module,
+        CancellationToken,
+        CancellationSource,
     };
 
     /** 所有 N-API 原生包装的公共基类；先转回 WrapperHeader 再校验 Kind，避免错型强转 UB。 */
@@ -59,6 +62,7 @@ namespace AgentEngine::Interop::Detail
     };
 
     struct EnvTypeHub;
+    struct ExternalData;
 
     struct Runtime : std::enable_shared_from_this<Runtime>
     {
@@ -143,6 +147,13 @@ namespace AgentEngine::Interop::Detail
         std::mutex Mutex;
         /** 保护 Identity；持锁期间禁止调用可能重入 JS 的 N-API。 */
         std::mutex IdentityMutex;
+        struct CancellationConstructors
+        {
+            napi_ref Token = nullptr;
+            napi_ref Source = nullptr;
+            ExternalData* CallbackData = nullptr;
+        };
+        std::unordered_map<napi_env, CancellationConstructors> CancellationBindings;
 
         [[nodiscard]] RegistrationResult PrepareTypes(const Registry& Module,
                                                       std::shared_ptr<const Registry>& OutSnapshot);
@@ -282,6 +293,37 @@ namespace AgentEngine::Interop::Detail
         std::shared_ptr<BorrowScope> Borrow{};
     };
 
+    struct CancellationTokenRecord : WrapperHeader
+    {
+        static constexpr WrapperKind KindTag = WrapperKind::CancellationToken;
+        static constexpr napi_type_tag TypeTag{0x4147454E43414E43ULL, 0x9E3779B97F4A7C21ULL};
+        CancellationTokenRecord(std::shared_ptr<Runtime> InOwner, AgentEngine::FCancellationToken InToken)
+            : WrapperHeader(KindTag), Owner(std::move(InOwner)), Token(std::move(InToken))
+        {
+        }
+
+        std::shared_ptr<Runtime> Owner;
+        AgentEngine::FCancellationToken Token;
+    };
+
+    struct CancellationSourceRecord : WrapperHeader
+    {
+        static constexpr WrapperKind KindTag = WrapperKind::CancellationSource;
+        static constexpr napi_type_tag TypeTag{0x4147454E43414E53ULL, 0x9E3779B97F4A7C22ULL};
+        CancellationSourceRecord(std::shared_ptr<Runtime> InOwner,
+                                 std::shared_ptr<AgentEngine::FCancellationSource> InSource,
+                                 AgentEngine::FCancellationToken InToken)
+            : WrapperHeader(KindTag), Owner(std::move(InOwner)), Source(std::move(InSource)),
+              Token(std::move(InToken))
+        {
+        }
+
+        std::shared_ptr<Runtime> Owner;
+        std::shared_ptr<AgentEngine::FCancellationSource> Source;
+        AgentEngine::FCancellationToken Token;
+        bool Disposed = false;
+    };
+
     struct ExternalData : WrapperHeader
     {
         static constexpr WrapperKind KindTag = WrapperKind::External;
@@ -333,6 +375,33 @@ namespace AgentEngine::Interop::Detail
         napi_value* Values = nullptr;
     };
 
+    /** 鸭子类型 AbortSignal 的临时取消源与监听器。析构时先摘监听器，再销毁 source。 */
+    struct CancellationBridge
+    {
+        struct AbortThunk
+        {
+            std::shared_ptr<AgentEngine::FCancellationSource> Source;
+        };
+
+        std::shared_ptr<Runtime> Owner;
+        std::shared_ptr<AgentEngine::FCancellationSource> Source;
+        napi_env Env = nullptr;
+        napi_ref Signal = nullptr;
+        napi_ref Listener = nullptr;
+        std::shared_ptr<AbortThunk> Thunk;
+        bool Released = false;
+
+        CancellationBridge() = default;
+        ~CancellationBridge();
+        CancellationBridge(CancellationBridge&& Other) noexcept;
+        CancellationBridge& operator=(CancellationBridge&& Other) noexcept;
+        CancellationBridge(const CancellationBridge&) = delete;
+        CancellationBridge& operator=(const CancellationBridge&) = delete;
+        void Release(bool bInvokeJs = true) noexcept;
+    };
+
+    extern thread_local std::vector<CancellationBridge>* CurrentCancellationBridges;
+
     struct ConvertedArguments
     {
         static constexpr std::size_t InlineCapacity = 8;
@@ -345,6 +414,8 @@ namespace AgentEngine::Interop::Detail
         std::vector<std::shared_ptr<BorrowScope>> BorrowScopes;
         /** 调用期保活 span<const byte> 的深拷贝存储；同步与异步调用都持有到原生调用结束。 */
         std::vector<std::shared_ptr<AgentEngine::FByteBuffer>> ByteLifetimes;
+        /** 鸭子类型取消源。必须活到异步 Complete 之后，避免 source 析构提前 Cancel。 */
+        std::vector<CancellationBridge> CancellationBridges;
 
         [[nodiscard]] std::vector<BorrowCallGuard> EnterBorrows(napi_env Env) const;
 
@@ -370,6 +441,7 @@ namespace AgentEngine::Interop::Detail
         std::vector<std::any> Values;
         std::vector<std::shared_ptr<AgentEngine::FByteBuffer>> ByteLifetimes;
     };
+
 
     void Check(napi_status Status, std::string_view Operation);
     bool HasPendingException(napi_env Env);
@@ -484,6 +556,11 @@ namespace AgentEngine::Interop::Detail
     [[noreturn]] void DisposedError(napi_env Env);
     ObjectRecord& GetObject(napi_env Env, napi_value Object);
     napi_value ConstructCallback(napi_env Env, napi_callback_info Info);
+    std::any ConvertCancellationArgument(napi_env Env, Runtime& Runtime, napi_value Value);
+    void ExportCancellationTypes(napi_env Env, napi_value* Exports, const std::shared_ptr<Runtime>& Runtime);
+    void ReleaseCancellationConstructors(EnvTypeHub& Hub, napi_env Env) noexcept;
+    void TrackCancellationSource(napi_env Env, const std::shared_ptr<AgentEngine::FCancellationSource>& Source);
+    void CancelTrackedCancellationSources(napi_env Env) noexcept;
     napi_value AsyncFunctionCallback(napi_env Env, napi_callback_info Info);
     napi_value AsyncMethodCallback(napi_env Env, napi_callback_info Info);
     napi_value CreateJsError(napi_env Env, std::string_view Code, std::string_view Message,

@@ -513,6 +513,16 @@ namespace AgentEngine::Interop
                   "Object.setPrototypeOf");
         }
 
+        void MarkNamespace(napi_env Env, napi_value Object)
+        {
+            napi_value Marker = nullptr;
+            Check(napi_get_boolean(Env, true, &Marker), "napi_get_boolean namespace marker");
+            napi_property_descriptor Descriptor{"__agentengine_namespace__", nullptr, nullptr, nullptr, nullptr,
+                                                Marker, napi_default, nullptr};
+            Check(napi_define_properties(Env, Object, 1, &Descriptor),
+                  "napi_define_properties namespace marker");
+        }
+
         void SetExport(napi_env Env, napi_value Exports, const std::string& Name, napi_value Value)
         {
             std::size_t Begin = 0;
@@ -532,6 +542,7 @@ namespace AgentEngine::Interop
                 if (IsUndefined(Env, Next))
                 {
                     Check(napi_create_object(Env, &Next), "napi_create_object namespace");
+                    MarkNamespace(Env, Next);
                     SetProperty(Env, Parent, Part, Next);
                 }
                 const auto Kind = KindOf(Env, Next);
@@ -639,6 +650,7 @@ namespace AgentEngine::Interop
                         if (IsUndefined(Env, Next))
                         {
                             Check(napi_create_object(Env, &Next), "napi_create_object static namespace");
+                            MarkNamespace(Env, Next);
                             SetProperty(Env, Parent, Part, Next);
                         }
                         Parent = Next;
@@ -651,6 +663,7 @@ namespace AgentEngine::Interop
                     throw std::runtime_error("Duplicate JS static export '" + Value.Name + "'");
                 DefineStatic(Env, Parent, Value, RuntimeState);
             }
+            ExportCancellationTypes(Env, Exports, RuntimeState);
             Hub->CommitTypes(std::move(Snapshot));
             Hub->AddRuntime(RuntimeState);
             return {};

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <AgentEngine/Core/Async/Cancellation.h>
 #include <AgentEngine/Core/Memory/ByteBuffer.h>
 #include <AgentEngine/Reflection/Annotations.h>
 #include <AgentEngine/Reflection/Delegate.h>
@@ -543,6 +544,21 @@ namespace TsFixture
 
     AGENT_PROPERTY(TSExport, TSReadWrite)
     inline std::variant<int, std::string> GlobalVariant = 7;
+
+    AGENT_DELEGATE(TSExport)
+    using FOnCancelProgress = AgentEngine::TMulticastDelegate<void(std::int64_t)>;
+
+    AGENT_FUNCTION(TSExport)
+    int CancelEntryCount();
+
+    AGENT_FUNCTION(TSExport)
+    void ResetCancelEntries();
+
+    AGENT_FUNCTION(TSExport, TSAsync)
+    int WaitForCancel(AgentEngine::FCancellationToken Token = {});
+
+    AGENT_FUNCTION(TSExport, TSAsync)
+    int RunWithProgress(FOnCancelProgress Progress, AgentEngine::FCancellationToken Token = {});
 }
 
 AGENT_FUNCTION(TSExport, TSName = "GlobalMode")

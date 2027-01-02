@@ -154,6 +154,15 @@ namespace AgentEngine::Interop::Detail
 
     EnvTypeHub::~EnvTypeHub()
     {
+        std::vector<napi_env> CancellationEnvs;
+        {
+            std::lock_guard Lock(Mutex);
+            CancellationEnvs.reserve(CancellationBindings.size());
+            for (const auto& [Env, Bindings] : CancellationBindings)
+                CancellationEnvs.push_back(Env);
+        }
+        for (napi_env Env : CancellationEnvs)
+            ReleaseCancellationConstructors(*this, Env);
         std::vector<CleanupArg*> Args;
         {
             std::lock_guard Lock(Mutex);
@@ -269,6 +278,7 @@ namespace AgentEngine::Interop::Detail
         ClearPublishedHub(Env, this, KeyReference);
         if (KeyReference)
             napi_delete_reference(Env, KeyReference);
+        ReleaseCancellationConstructors(*this, Env);
     }
 
     RegistrationResult EnvTypeHub::PrepareTypes(const Registry& Module,

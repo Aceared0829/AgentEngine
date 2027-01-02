@@ -263,7 +263,18 @@ const interval = setInterval(() => {
                          "reset-pending.mjs"),
                      Error, "execute pending async before reset: " + Host.LastError()))
             return false;
+        if (!Require(Host.ExecuteModule(
+                         "import { TsFixture } from 'AgentTsFixture'; "
+                         "const source = new TsFixture.CancellationSource(); "
+                         "globalThis.__cancelPending = TsFixture.WaitForCancel(source.token).catch(() => {});",
+                         "reset-cancel.mjs"),
+                     Error, "execute cancellable async before reset: " + Host.LastError()))
+            return false;
+        const auto ResetStart = std::chrono::steady_clock::now();
         if (!Require(Host.Reset(), Error, "reset host: " + Host.LastError()))
+            return false;
+        if (!Require(std::chrono::steady_clock::now() - ResetStart < std::chrono::seconds(1), Error,
+                     "reset cancels bridged async instead of waiting for the worker"))
             return false;
         if (!Require(Host.ExecuteModule("globalThis.__newSession = true;", "reset-new.mjs"), Error,
                      "execute after reset: " + Host.LastError()))

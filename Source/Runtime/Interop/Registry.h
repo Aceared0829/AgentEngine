@@ -32,6 +32,19 @@ namespace AgentEngine::Interop
             : std::runtime_error(std::move(Message)), Code(std::move(Code)) {}
     };
 
+    /** 取消失败的稳定错误码，JS 侧映射为 AgentError.code === "CANCELLED"。 */
+    inline Error CancelledError(std::string Message = "Operation cancelled")
+    {
+        return Error("CANCELLED", std::move(Message));
+    }
+
+    /**
+     * 取消指定脚本环境里仍存活的桥接 FCancellationSource（含鸭子类型临时源和脚本持有的 CancellationSource）。
+     * ScriptEnv 为空则取消全部环境。QuickJS Host::Impl::DestroyRuntimeState 必须在调用 ShutdownEnv 之前，
+     * 对每个 napi_env 调用本函数；否则等待取消的工作线程会把环境关闭卡住。
+     */
+    void CancelBridgedAsync(void* ScriptEnv) noexcept;
+
     using ScriptTask = std::move_only_function<void()>;
     using ScriptSyncTask = std::move_only_function<std::any()>;
 

@@ -26,10 +26,8 @@ namespace AgentEngine::Interop::Detail
         class NapiDispatcher final : public ScriptDispatcher
         {
         public:
-            NapiDispatcher(napi_env InEnv, napi_threadsafe_function InTsfn,
-                           std::shared_ptr<DispatcherState> InState)
-                : Env(InEnv), Tsfn(InTsfn), State(std::move(InState)),
-                  ScriptThread(std::this_thread::get_id())
+            NapiDispatcher(napi_threadsafe_function InTsfn, std::shared_ptr<DispatcherState> InState)
+                : Tsfn(InTsfn), State(std::move(InState)), ScriptThread(std::this_thread::get_id())
             {
             }
 
@@ -190,7 +188,6 @@ namespace AgentEngine::Interop::Detail
             }
 
         private:
-            napi_env Env = nullptr;
             napi_threadsafe_function Tsfn = nullptr;
             std::shared_ptr<DispatcherState> State;
             std::thread::id ScriptThread{};
@@ -267,6 +264,6 @@ namespace AgentEngine::Interop::Detail
         {
             // Unref only affects event-loop keepalive; the TSFN remains usable.
         }
-        return std::make_shared<NapiDispatcher>(Env, Tsfn, std::move(State));
+        return std::make_shared<NapiDispatcher>(Tsfn, std::move(State));
     }
 }

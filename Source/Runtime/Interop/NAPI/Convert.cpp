@@ -529,6 +529,8 @@ namespace AgentEngine::Interop::Detail
     {
         if (Type == typeid(void))
             throw std::runtime_error("Cannot convert a JS value to void");
+        if (Type == typeid(AgentEngine::FCancellationToken))
+            return ConvertCancellationArgument(Env, Runtime, Value);
         if (Runtime.FastScalars)
         {
             if (Type == typeid(bool))
@@ -918,6 +920,15 @@ namespace AgentEngine::Interop::Detail
                                         bool bRetainLifetimes)
     {
         Runtime.RefreshTypesSnapshot();
+        std::vector<CancellationBridge> Bridges;
+        std::vector<CancellationBridge>* Previous = CurrentCancellationBridges;
+        CurrentCancellationBridges = &Bridges;
+        struct RestoreBridges
+        {
+            std::vector<CancellationBridge>*& Slot;
+            std::vector<CancellationBridge>* Previous;
+            ~RestoreBridges() { Slot = Previous; }
+        } Restore{CurrentCancellationBridges, Previous};
         ConvertedArguments Result;
         Result.Count = Count;
         auto* Lifetimes = bRetainLifetimes ? &Result.Lifetimes : nullptr;
@@ -944,6 +955,7 @@ namespace AgentEngine::Interop::Detail
                     false));
             }
         }
+        Result.CancellationBridges = std::move(Bridges);
         return Result;
     }
 }
