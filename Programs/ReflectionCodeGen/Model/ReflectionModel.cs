@@ -4,16 +4,66 @@ using ClangSharp.Interop;
 
 namespace AgentEngine.ReflectionCodeGen
 {
-    internal enum FValueKind { String, Boolean, Integer, Number, Enum, Object }
+    internal enum FValueKind { String, Boolean, Integer, Number, Enum, Object, Structured }
 
     internal enum FFloatFormat { Binary64, Extended80, Binary128 }
+
+    /// <summary>结构化 CLI 类型在 JSON 中的类别。int 与 double 同为 Number，字符串、枚举和字节缓冲同为 String。</summary>
+    [System.Flags]
+    internal enum FJsonCategory
+    {
+        None = 0,
+        Null = 1,
+        Boolean = 2,
+        Number = 4,
+        String = 8,
+        Array = 16,
+        Object = 32,
+    }
+
+    internal enum FCliNodeKind
+    {
+        Unsupported,
+        Null,
+        Boolean,
+        Integer,
+        Number,
+        String,
+        Enum,
+        ByteString,
+        Struct,
+        Sequence,
+        Array,
+        Set,
+        Map,
+        Optional,
+        Variant,
+    }
+
+    /// <summary>CLI 结构化类型的纯内存形状。扫描器负责填充，校验器据此报告 AHT2011 与 AHT2012。</summary>
+    internal sealed record FCliShape(
+        FCliNodeKind Kind,
+        string NativeType,
+        bool Reflected = false,
+        FCliShape? Element = null,
+        FCliShape? Key = null,
+        FCliShape? Value = null,
+        ImmutableArray<FCliShape>? Alternatives = null,
+        string? Detail = null)
+    {
+        public bool IsStructuredRoot => Kind is FCliNodeKind.Struct or FCliNodeKind.Sequence or FCliNodeKind.Array or
+            FCliNodeKind.Set or FCliNodeKind.Map or FCliNodeKind.Optional or FCliNodeKind.Variant or FCliNodeKind.ByteString;
+    }
 
     internal sealed record FParameter(string Name, string NativeType, string? ObjectType,
                                       FValueKind Kind, ImmutableArray<string> EnumValues, string? DefaultValue = null,
                                       CXTypeKind NativeKind = default, int TypeSize = 0,
-                                      FFloatFormat FloatFormat = FFloatFormat.Binary64);
+                                      FFloatFormat FloatFormat = FFloatFormat.Binary64,
+                                      string Description = "",
+                                      FCliShape? Shape = null);
 
-    internal sealed record FResult(string NativeType, FValueKind Kind, ImmutableArray<string> EnumValues, bool bReturnsVoid);
+    internal sealed record FResult(string NativeType, FValueKind Kind, ImmutableArray<string> EnumValues, bool bReturnsVoid,
+                                   FCliShape? Shape = null);
 
     /// <summary>具名枚举项，替代无法被 System.Text.Json 往返的 ValueTuple。</summary>
     internal sealed record FEnumValue(string Name, string Value);
@@ -57,6 +107,7 @@ namespace AgentEngine.ReflectionCodeGen
         ImmutableArray<FConstructor> Constructors,
         ImmutableArray<FEnumValue> Values,
         string Origin = "",
-        bool IsInterface = false);
+        bool IsInterface = false,
+        ImmutableArray<string>? VirtualBases = null);
 
 }

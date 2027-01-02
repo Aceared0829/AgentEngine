@@ -143,10 +143,15 @@ function(agent_enable_reflection target)
         endforeach()
         set(ts_args --ts-dir "${ts_dir}" ${ts_import_args})
     endif()
+    # 缓存目录挂在目标与 $<CONFIG> 下；生成器表达式必须留到构建期，不能在配置期展开。
+    set(cache_args)
+    if(AGENT_ENABLE_REFLECTION_CACHE)
+        list(APPEND cache_args --cache-dir "${root}/cache")
+    endif()
     add_custom_command(OUTPUT "${generated}.stamp"
         BYPRODUCTS "${generated}" ${outputs} "${meta}" ${ts_outputs}
         COMMAND ${AGENT_TOOL_RUNNER} "${AGENT_HEADER_TOOL}"
-                ${inputs} ${ts_args} --source-root "${CMAKE_CURRENT_SOURCE_DIR}" --module "${target}" --out "${generated}" --
+                ${inputs} ${ts_args} ${cache_args} --source-root "${CMAKE_CURRENT_SOURCE_DIR}" --module "${target}" --out "${generated}" --
                 "-resource-dir=${AGENT_CLANG_RESOURCE_DIR}"
                 ${scan_flags}
                 "$<$<BOOL:$<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>>:-I$<JOIN:$<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>,;-I>>"

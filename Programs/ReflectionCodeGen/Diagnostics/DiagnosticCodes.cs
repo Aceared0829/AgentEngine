@@ -32,6 +32,8 @@ namespace AgentEngine.ReflectionCodeGen
         public const string InvalidReflectionDeclaration = "AHT2008";
         public const string MissingCliDeclaration = "AHT2009";
         public const string InvalidReflectionBody = "AHT2010";
+        public const string UnsupportedStructuredCliType = "AHT2011";
+        public const string AmbiguousCliVariant = "AHT2012";
 
         // TypeScript（AHT3xxx）
         public const string InvalidTypeScriptIdentifier = "AHT3001";
@@ -53,5 +55,6 @@ namespace AgentEngine.ReflectionCodeGen
         public const string AmbiguousTypeScriptVariant = "AHT3017";
         public const string UnsupportedTypeScriptVariant = "AHT3018";
         public const string InvalidTypeScriptInterface = "AHT3019";
+        public const string InvalidCancellationTokenUse = "AHT3020";
     }
 }

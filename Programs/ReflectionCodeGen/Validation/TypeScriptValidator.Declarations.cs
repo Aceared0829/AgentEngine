@@ -480,5 +480,82 @@ namespace AgentEngine.ReflectionCodeGen
                 }
             }
         }
+
+        private static bool ContainsCancellationToken(FSType Type)
+        {
+            if (Type.Kind == FTSTypeKind.CancellationToken)
+                return true;
+            return (Type.Element != null && ContainsCancellationToken(Type.Element)) ||
+                   (Type.Key != null && ContainsCancellationToken(Type.Key)) ||
+                   (Type.Value != null && ContainsCancellationToken(Type.Value)) ||
+                   (Type.Alternatives != null && Type.Alternatives.Any(ContainsCancellationToken));
+        }
+
+        private static bool IsCancellationParameter(FSType Type) =>
+            Type.Kind == FTSTypeKind.CancellationToken && !Type.IsPointer &&
+            !(Type.IsReference && !Type.ReadOnly);
+
+        private static void RejectCancellation(DiagnosticBag Diagnostics, string Origin, FSType Type, string Where)
+        {
+            if (!ContainsCancellationToken(Type))
+                return;
+            Diagnostics.Error(DiagnosticCodes.InvalidCancellationTokenUse,
+                SourceLocation.FromOrigin(Origin),
+                $"FCancellationToken cannot be used as {Where}: '{Type.NativeType}'");
+        }
+
+        private static void ValidateCancellationTokens(FSTypeScriptModule Module, DiagnosticBag Diagnostics)
+        {
+            foreach (var Type in Module.Types)
+            {
+                foreach (var Property in Type.Properties)
+                    RejectCancellation(Diagnostics, Property.Origin, Property.Type, "a field or property");
+                foreach (var Method in Type.Methods)
+                {
+                    RejectCancellation(Diagnostics, Method.Origin, Method.ReturnType, "a return value");
+                    foreach (var Parameter in Method.Parameters)
+                    {
+                        if (!ContainsCancellationToken(Parameter.Type))
+                            continue;
+                        if (Method.Override || !IsCancellationParameter(Parameter.Type))
+                        {
+                            RejectCancellation(Diagnostics, Method.Origin, Parameter.Type,
+                                Method.Override ? "a TSOverride parameter" : "a parameter");
+                        }
+                    }
+                }
+                foreach (var Constructor in Type.Constructors)
+                {
+                    foreach (var Parameter in Constructor.Parameters)
+                    {
+                        if (ContainsCancellationToken(Parameter.Type) && !IsCancellationParameter(Parameter.Type))
+                            RejectCancellation(Diagnostics, Constructor.Origin, Parameter.Type, "a constructor parameter");
+                    }
+                }
+            }
+            foreach (var Function in Module.Functions)
+            {
+                RejectCancellation(Diagnostics, Function.Origin, Function.ReturnType, "a return value");
+                foreach (var Parameter in Function.Parameters)
+                {
+                    if (!ContainsCancellationToken(Parameter.Type))
+                        continue;
+                    if (Function.Override || !IsCancellationParameter(Parameter.Type))
+                    {
+                        RejectCancellation(Diagnostics, Function.Origin, Parameter.Type,
+                            Function.Override ? "a TSOverride parameter" : "a parameter");
+                    }
+                }
+            }
+            foreach (var Value in Module.StaticValues)
+                RejectCancellation(Diagnostics, Value.Origin, Value.Type, "a static value");
+            foreach (var Delegate in Module.Delegates)
+            {
+                RejectCancellation(Diagnostics, Delegate.Origin, Delegate.ReturnType, "a delegate return value");
+                foreach (var Parameter in Delegate.Parameters)
+                    RejectCancellation(Diagnostics, Delegate.Origin, Parameter.Type, "a delegate parameter");
+            }
+        }
+
     }
 }

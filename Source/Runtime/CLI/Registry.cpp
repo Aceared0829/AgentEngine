@@ -2,37 +2,11 @@
 
 #include <algorithm>
 #include <iostream>
+#include <iterator>
 
 
 namespace
 {
-    std::string Quote(std::string_view Text)
-    {
-        constexpr char Hex[] = "0123456789abcdef";
-        std::string Result = "\"";
-        for (unsigned char C : Text)
-        {
-            if (C < 32)
-            {
-                Result += "\\u00";
-                Result += Hex[C >> 4];
-                Result += Hex[C & 15];
-            }
-            else
-            {
-                if (C == '"' || C == '\\')
-                    Result += '\\';
-                Result += static_cast<char>(C);
-            }
-        }
-        return Result + '"';
-    }
-
-    std::string Identity(const AgentEngine::Command &Entry)
-    {
-        return R"({"category":)" + Quote(Entry.Category) + R"(,"name":)" + Quote(Entry.Name);
-    }
-
     const char* TypeName(AgentEngine::ValueType Type)
     {
         using enum AgentEngine::ValueType;
@@ -41,6 +15,7 @@ namespace
             case Boolean: return "boolean";
             case Integer: return "integer";
             case Number: return "number";
+            case Structured: return "json";
             case Enum:
             case Object:
             case String: return "string";
@@ -48,41 +23,53 @@ namespace
         return "string";
     }
 
-    std::string EnumList(const std::vector<std::string>& Values)
+    AgentEngine::FJsonValue EnumValues(const std::vector<std::string>& Values)
     {
-        std::string Result = "[";
+        AgentEngine::FJsonValue::Array Items;
+        Items.reserve(Values.size());
         for (const auto& Value : Values)
-        {
-            if (Result.size() > 1)
-                Result += ',';
-            Result += Quote(Value);
-        }
-        return Result + "]";
+            Items.emplace_back(Value);
+        return AgentEngine::FJsonValue(std::move(Items));
     }
 
-    std::string Help(const AgentEngine::Command &Entry)
+    AgentEngine::FJsonValue ResultValue(const std::string& Output, AgentEngine::ValueType Type, bool ReturnsVoid)
     {
-        auto Result =
-            Identity(Entry) + R"(,"description":)" + Quote(Entry.Description) + R"(,"parameters":[)";
-        for (const auto &Param : Entry.Parameters)
+        if (ReturnsVoid)
+            return nullptr;
+        if (Type == AgentEngine::ValueType::Boolean)
+            return Output == "true";
+        if (Type == AgentEngine::ValueType::Integer || Type == AgentEngine::ValueType::Number ||
+            Type == AgentEngine::ValueType::Structured)
         {
-            if (Result.back() != '[')
-                Result += ',';
-            Result += R"({"flag":)" + Quote(Param.Flag) + R"(,"parameter":)" + Quote(Param.Name) +
-                      R"(,"type":)" + Quote(TypeName(Param.Type)) + R"(,"required":)" +
-                      (Param.Required ? "true" : "false");
-            if (!Param.Format.empty())
-                Result += R"(,"format":)" + Quote(Param.Format);
-            if (Param.Type == AgentEngine::ValueType::Enum)
-                Result += R"(,"enum":)" + EnumList(Param.EnumValues);
-            if (!Param.Required)
-                Result += R"(,"default":)" + Quote(Param.Default);
-            Result += '}';
+            if (Output == "null")
+                return nullptr;
+            auto Parsed = AgentEngine::FJsonValue::Parse(Output);
+            if (Parsed)
+                return std::move(*Parsed);
         }
-        Result += R"(],"resultSchema":{"type":)" + Quote(Entry.ReturnsVoid ? "null" : TypeName(Entry.ResultType));
-        if (!Entry.ReturnsVoid && Entry.ResultType == AgentEngine::ValueType::Enum)
-            Result += R"(,"enum":)" + EnumList(Entry.ResultEnumValues);
-        return Result + "}}";
+        return AgentEngine::FJsonValue(Output);
+    }
+
+    std::string TextOf(const AgentEngine::FJsonValue& Value, const AgentEngine::Command& Entry)
+    {
+        if (Entry.ReturnsVoid)
+            return {};
+        if ((Entry.ResultType == AgentEngine::ValueType::String || Entry.ResultType == AgentEngine::ValueType::Enum) &&
+            Value.IsString())
+            return Value.AsString();
+        if (Entry.ResultType == AgentEngine::ValueType::Boolean)
+            return Value.IsBoolean() && Value.AsBoolean() ? "true" : "false";
+        if ((Entry.ResultType == AgentEngine::ValueType::Integer || Entry.ResultType == AgentEngine::ValueType::Number) &&
+            Value.IsInteger())
+            return std::to_string(Value.AsInteger());
+        return Value.Serialize();
+    }
+
+    std::string CliText(const AgentEngine::FJsonValue& Value, AgentEngine::ValueType Type)
+    {
+        if (Type == AgentEngine::ValueType::Structured)
+            return Value.Serialize();
+        return AgentEngine::Detail::JsonScalarText(Value);
     }
 } // namespace
 
@@ -108,13 +95,132 @@ namespace AgentEngine
         return {};
     }
 
+    void CommandRegistry::SetTypeRegistry(const TypeRegistry* Registry)
+    {
+        Types = Registry;
+    }
+
+    const Command* CommandRegistry::Find(std::string_view Category, std::string_view Name) const
+    {
+        auto It = Commands.find({std::string(Category), std::string(Name)});
+        return It == Commands.end() ? nullptr : &It->second;
+    }
+
+    std::vector<const Command*> CommandRegistry::All() const
+    {
+        std::vector<const Command*> Result;
+        Result.reserve(Commands.size());
+        for (const auto& [Key, Entry] : Commands)
+        {
+            (void)Key;
+            Result.push_back(&Entry);
+        }
+        return Result;
+    }
+
+    FJsonValue CommandRegistry::ListJson(std::string_view Category) const
+    {
+        FJsonValue::Array Items;
+        for (const auto& [Key, Entry] : Commands)
+        {
+            (void)Key;
+            if (!Category.empty() && Entry.Category != Category)
+                continue;
+            auto Summary = Entry.Description.substr(0, Entry.Description.find('\n'));
+            FJsonValue::Object Item;
+            Item.emplace("category", Entry.Category);
+            Item.emplace("name", Entry.Name);
+            Item.emplace("summary", std::move(Summary));
+            Items.emplace_back(std::move(Item));
+        }
+        return FJsonValue(std::move(Items));
+    }
+
+    FJsonValue CommandRegistry::HelpJson(const Command& Entry) const
+    {
+        FJsonValue::Object Root;
+        Root.emplace("category", Entry.Category);
+        Root.emplace("description", Entry.Description);
+        Root.emplace("name", Entry.Name);
+        FJsonValue::Array Parameters;
+        for (const auto& Param : Entry.Parameters)
+        {
+            FJsonValue::Object Item;
+            if (!Param.Required)
+                Item.emplace("default", Param.Default);
+            if (!Param.Description.empty())
+                Item.emplace("description", Param.Description);
+            if (Param.Type == ValueType::Enum)
+                Item.emplace("enum", EnumValues(Param.EnumValues));
+            Item.emplace("flag", Param.Flag);
+            if (!Param.Format.empty())
+                Item.emplace("format", Param.Format);
+            Item.emplace("parameter", Param.Name);
+            Item.emplace("required", Param.Required);
+            Item.emplace("type", TypeName(Param.Type));
+            Parameters.emplace_back(std::move(Item));
+        }
+        Root.emplace("parameters", FJsonValue(std::move(Parameters)));
+        FJsonValue::Object ResultSchema;
+        if (!Entry.ReturnsVoid && Entry.ResultType == ValueType::Enum)
+            ResultSchema.emplace("enum", EnumValues(Entry.ResultEnumValues));
+        ResultSchema.emplace("type", Entry.ReturnsVoid ? "null" : TypeName(Entry.ResultType));
+        Root.emplace("resultSchema", FJsonValue(std::move(ResultSchema)));
+        return FJsonValue(std::move(Root));
+    }
+
+    std::expected<FJsonValue, CommandError> CommandRegistry::InvokeJson(std::string_view Category, std::string_view Name,
+                                                                        const CommandContext& Context,
+                                                                        const FJsonValue::Object& Input) const
+    {
+        const Command* Entry = Find(Category, Name);
+        if (Entry == nullptr)
+            return std::unexpected(CommandError{{}, "Unknown command"});
+        if (Entry->InvokeJson != nullptr)
+            return Entry->InvokeJson(Context, Types, Input);
+        for (const auto& [Key, Unused] : Input)
+        {
+            (void)Unused;
+            if (std::ranges::find(Entry->Parameters, Key, &Parameter::Name) == Entry->Parameters.end())
+                return std::unexpected(CommandError{Key, "Unknown option", CommandErrorKind::UnknownOption});
+        }
+        std::vector<std::string> Values(Entry->Parameters.size());
+        for (size_t Index = 0; Index < Entry->Parameters.size(); ++Index)
+        {
+            const auto& Param = Entry->Parameters[Index];
+            const auto It = Input.find(Param.Name);
+            if (It == Input.end())
+            {
+                if (Param.Required)
+                    return std::unexpected(CommandError{Param.Name, "Missing required option",
+                                                         CommandErrorKind::MissingParameter});
+                Values[Index] = Param.Default;
+            }
+            else
+            {
+                Values[Index] = CliText(It->second, Param.Type);
+            }
+        }
+        Detail::CliTypeRegistryScope Scope(Types);
+        auto Invoked = Entry->Invoke(Context, Values);
+        if (!Invoked)
+            return std::unexpected(std::move(Invoked.error()));
+        return ResultValue(*Invoked, Entry->ResultType, Entry->ReturnsVoid);
+    }
+
     int CommandRegistry::Run(std::span<const std::string_view> Args, const CommandContext& Context) const
     {
-        return Run(Args, Context, std::cout, std::cerr);
+        return Run(Args, Context, std::cout, std::cerr, std::cin);
     }
 
     int CommandRegistry::Run(std::span<const std::string_view> Args, const CommandContext& Context,
                              std::ostream& Out, std::ostream& Err) const
+    {
+        return Run(Args, Context, Out, Err, std::cin);
+    }
+
+    int CommandRegistry::Run(std::span<const std::string_view> Args, const CommandContext& Context,
+                             std::ostream& Out, std::ostream& Err, std::istream& In) const
     {
         // 只在选项位置消费 --json，紧随业务选项的值按原文传递。
         bool Json = !Args.empty() && Args.front() == "--json";
@@ -130,32 +236,32 @@ namespace AgentEngine
                            std::string_view Parameter = "") {
             if (Json)
             {
-                Out << R"({"schemaVersion":1,"ok":false,"error":{"code":)" << Quote(Code)
-                          << R"(,"message":)" << Quote(Message);
+                FJsonValue::Object Error;
+                Error.emplace("code", std::string(Code));
+                Error.emplace("message", std::string(Message));
                 if (!Parameter.empty())
-                    Out << R"(,"parameter":)" << Quote(Parameter);
-                Out << "}}\n";
+                    Error.emplace("parameter", std::string(Parameter));
+                FJsonValue::Object Envelope;
+                Envelope.emplace("error", FJsonValue(std::move(Error)));
+                Envelope.emplace("ok", false);
+                Envelope.emplace("schemaVersion", std::int64_t{1});
+                Out << FJsonValue(std::move(Envelope)).Serialize() << '\n';
             }
             else
                 Err << Message << " " << Parameter << '\n';
             return Exit;
         };
-        auto Success = [&](const std::string &Output, AgentEngine::ValueType Type = AgentEngine::ValueType::String,
-                           bool ReturnsVoid = false, bool Encoded = false) {
+        auto Success = [&](const FJsonValue& Result) {
             if (Json)
             {
-                std::string JsonOutput = Output;
-                if (ReturnsVoid)
-                    JsonOutput = "null";
-                else if (!Encoded && (Type == AgentEngine::ValueType::String || Type == AgentEngine::ValueType::Enum))
-                    JsonOutput = Quote(Output);
-                Out << R"({"schemaVersion":1,"ok":true,"result":)" << JsonOutput << "}\n";
+                FJsonValue::Object Envelope;
+                Envelope.emplace("ok", true);
+                Envelope.emplace("result", Result);
+                Envelope.emplace("schemaVersion", std::int64_t{1});
+                Out << FJsonValue(std::move(Envelope)).Serialize() << '\n';
             }
-            else
-                Out << Output << '\n';
             return 0;
         };
-
         if (Args.size() < 2)
             return Fail(2, "INVALID_USAGE", "Expected commands list, commands help or <category> <name>");
 
@@ -163,26 +269,21 @@ namespace AgentEngine
         {
             if (Args.size() != 2 && !(Args.size() == 4 && Args[2] == "--category"))
                 return Fail(2, "INVALID_USAGE", "Expected commands list [--category NAME]");
-            std::string Output = Json ? "[" : "";
-            for (const auto &[Key, Entry] : Commands)
+            std::string_view Category = Args.size() == 4 ? Args[3] : std::string_view{};
+            if (Json)
+                return Success(ListJson(Category));
+            std::string Output;
+            for (const auto& Entry : All())
             {
-                if (Args.size() == 4 && Entry.Category != Args[3])
+                if (!Category.empty() && Entry->Category != Category)
                     continue;
-                auto Summary = Entry.Description.substr(0, Entry.Description.find('\n'));
-                if (Json)
-                {
-                    if (Output.size() > 1)
-                        Output += ',';
-                    Output += Identity(Entry) + R"(,"summary":)" + Quote(Summary) + "}";
-                }
-                else
-                {
-                    if (!Output.empty())
-                        Output += '\n';
-                    Output += Entry.Category + " " + Entry.Name + "  " + Summary;
-                }
+                auto Summary = Entry->Description.substr(0, Entry->Description.find('\n'));
+                if (!Output.empty())
+                    Output += '\n';
+                Output += Entry->Category + " " + Entry->Name + "  " + Summary;
             }
-            return Success(Json ? Output + "]" : Output, AgentEngine::ValueType::String, false, Json);
+            Out << Output << '\n';
+            return 0;
         }
 
         const bool ShowHelp = Args[0] == "commands";
@@ -195,53 +296,141 @@ namespace AgentEngine
         auto Found = Commands.find({std::string(Args[0]), std::string(Args[1])});
         if (Found == Commands.end())
             return Fail(3, "UNKNOWN_COMMAND", "Unknown command");
-        const auto &Entry = Found->second;
+        const auto& Entry = Found->second;
         if (ShowHelp)
         {
             if (Json)
-                return Success(Help(Entry), AgentEngine::ValueType::String, false, true);
+                return Success(HelpJson(Entry));
             auto Usage = Entry.Category + " " + Entry.Name;
-            for (const auto &Param : Entry.Parameters)
+            for (const auto& Param : Entry.Parameters)
                 Usage += Param.Required ? " " + Param.Flag + " <string>" : " [" + Param.Flag + " <string>]";
-            return Success(Usage + "\n" + Entry.Description, AgentEngine::ValueType::String, false, true);
+            Out << Usage << '\n' << Entry.Description << '\n';
+            return 0;
         }
 
         std::vector<std::string> Values(Entry.Parameters.size());
         std::vector<bool> Seen(Values.size());
-        for (size_t I = 2; I < Args.size(); I += 2)
+        bool HasInput = false;
+        std::string InputText;
+        bool Mixed = false;
+        for (size_t I = 2; I < Args.size();)
         {
+            if (Args[I] == "--input-json")
+            {
+                if (HasInput)
+                    return Fail(2, "DUPLICATE_PARAMETER", "Duplicate parameter", Args[I]);
+                if (I + 1 == Args.size())
+                    return Fail(2, "MISSING_PARAMETER", "Missing value", Args[I]);
+                HasInput = true;
+                InputText = std::string(Args[I + 1]);
+                I += 2;
+                continue;
+            }
+            Mixed = true;
             auto It = std::ranges::find(Entry.Parameters, Args[I], &Parameter::Flag);
             if (It == Entry.Parameters.end())
                 return Fail(2, "UNKNOWN_OPTION", "Unknown option", Args[I]);
-            auto Index = It - Entry.Parameters.begin();
+            auto Index = static_cast<size_t>(It - Entry.Parameters.begin());
             if (Seen[Index])
                 return Fail(2, "DUPLICATE_PARAMETER", "Duplicate parameter", Args[I]);
             if (I + 1 == Args.size())
                 return Fail(2, "MISSING_PARAMETER", "Missing value", Args[I]);
             Seen[Index] = true;
-            Values[Index] = Args[I + 1];
+            Values[Index] = std::string(Args[I + 1]);
+            I += 2;
         }
-        for (size_t I = 0; I < Seen.size(); ++I)
+        if (HasInput && Mixed)
+            return Fail(2, "INVALID_USAGE", "Do not combine --input-json with other options");
+
+        Detail::CliTypeRegistryScope RegistryScope(Types);
+        InvocationResult Invoked;
+        FJsonValue JsonResult;
+        bool bJsonResult = false;
+        if (HasInput)
         {
-            if (Seen[I])
-                continue;
-            if (Entry.Parameters[I].Required)
-                return Fail(2, "MISSING_PARAMETER", "Missing required option", Entry.Parameters[I].Flag);
-            Values[I] = Entry.Parameters[I].Default;
+            if (InputText == "-")
+                InputText.assign(std::istreambuf_iterator<char>(In), std::istreambuf_iterator<char>());
+            auto Parsed = FJsonValue::Parse(InputText);
+            if (!Parsed)
+                return Fail(4, "INVALID_VALUE", Parsed.error(), "--input-json");
+            if (!Parsed->IsObject())
+                return Fail(4, "INVALID_VALUE", "Expected a JSON object", "--input-json");
+            const auto& Object = Parsed->AsObject();
+            for (const auto& [Key, Unused] : Object)
+            {
+                (void)Unused;
+                if (std::ranges::find(Entry.Parameters, Key, &Parameter::Name) == Entry.Parameters.end())
+                    return Fail(2, "UNKNOWN_OPTION", "Unknown option", Key);
+            }
+            for (size_t Index = 0; Index < Entry.Parameters.size(); ++Index)
+            {
+                if (Object.contains(Entry.Parameters[Index].Name))
+                    continue;
+                if (Entry.Parameters[Index].Required)
+                    return Fail(2, "MISSING_PARAMETER", "Missing required option", Entry.Parameters[Index].Name);
+            }
+            if (Entry.InvokeJson != nullptr)
+            {
+                auto Result = Entry.InvokeJson(Context, Types, Object);
+                if (!Result)
+                    Invoked = std::unexpected(std::move(Result.error()));
+                else
+                {
+                    JsonResult = std::move(*Result);
+                    bJsonResult = true;
+                }
+            }
+            else
+            {
+                for (size_t Index = 0; Index < Entry.Parameters.size(); ++Index)
+                {
+                    auto It = Object.find(Entry.Parameters[Index].Name);
+                    if (It == Object.end())
+                        Values[Index] = Entry.Parameters[Index].Default;
+                    else
+                        Values[Index] = CliText(It->second, Entry.Parameters[Index].Type);
+                }
+                Invoked = Entry.Invoke(Context, Values);
+            }
+        }
+        else
+        {
+            for (size_t Index = 0; Index < Seen.size(); ++Index)
+            {
+                if (Seen[Index])
+                    continue;
+                if (Entry.Parameters[Index].Required)
+                    return Fail(2, "MISSING_PARAMETER", "Missing required option", Entry.Parameters[Index].Flag);
+                Values[Index] = Entry.Parameters[Index].Default;
+            }
+            Invoked = Entry.Invoke(Context, Values);
         }
 
-        auto Result = Entry.Invoke(Context, Values);
-        if (!Result)
+        if (!Invoked)
         {
-            if (Result.error().Kind == AgentEngine::CommandErrorKind::InvalidValue)
-                return Fail(4, "INVALID_VALUE", Result.error().Message, Result.error().Flag);
-            if (Result.error().Kind == AgentEngine::CommandErrorKind::ObjectNotFound)
-                return Fail(4, "OBJECT_NOT_FOUND", Result.error().Message, Result.error().Flag);
+            if (Invoked.error().Kind == CommandErrorKind::MissingParameter)
+                return Fail(2, "MISSING_PARAMETER", Invoked.error().Message, Invoked.error().Flag);
+            if (Invoked.error().Kind == CommandErrorKind::UnknownOption)
+                return Fail(2, "UNKNOWN_OPTION", Invoked.error().Message, Invoked.error().Flag);
+            if (Invoked.error().Kind == CommandErrorKind::InvalidValue)
+                return Fail(4, "INVALID_VALUE", Invoked.error().Message, Invoked.error().Flag);
+            if (Invoked.error().Kind == CommandErrorKind::ObjectNotFound)
+                return Fail(4, "OBJECT_NOT_FOUND", Invoked.error().Message, Invoked.error().Flag);
             // 兼容旧宿主：未设置 Kind 但带选项名的错误沿用对象解析失败语义。
-            if (Result.error().Kind == AgentEngine::CommandErrorKind::Business && !Result.error().Flag.empty())
-                return Fail(4, "OBJECT_NOT_FOUND", Result.error().Message, Result.error().Flag);
-            return Fail(5, "COMMAND_FAILED", Result.error().Message);
+            if (Invoked.error().Kind == CommandErrorKind::Business && !Invoked.error().Flag.empty())
+                return Fail(4, "OBJECT_NOT_FOUND", Invoked.error().Message, Invoked.error().Flag);
+            return Fail(5, "COMMAND_FAILED", Invoked.error().Message);
         }
-        return Success(*Result, Entry.ResultType, Entry.ReturnsVoid);
+        if (bJsonResult)
+        {
+            if (Json)
+                return Success(JsonResult);
+            Out << TextOf(JsonResult, Entry) << '\n';
+            return 0;
+        }
+        if (Json)
+            return Success(ResultValue(*Invoked, Entry.ResultType, Entry.ReturnsVoid));
+        Out << *Invoked << '\n';
+        return 0;
     }
 }

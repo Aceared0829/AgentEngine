@@ -257,6 +257,7 @@ namespace AgentEngine.ReflectionCodeGen
             {
                 case FValueKind.String:
                 case FValueKind.Object:
+                case FValueKind.Structured:
                     return true;
                 case FValueKind.Boolean:
                     return Value is "true" or "false";
@@ -374,6 +375,21 @@ namespace AgentEngine.ReflectionCodeGen
             }
 
             return Name;
+        }
+
+        private static string? TryGetQualifiedName(CXCursor Cursor)
+        {
+            var Name = GetSpelling(Cursor.Spelling);
+            var Parent = clang.getCursorSemanticParent(Cursor);
+            while (Parent.Kind is CXCursor_Namespace or CXCursor_ClassDecl or CXCursor_StructDecl)
+            {
+                string Scope = GetSpelling(Parent.Spelling);
+                if (Scope.Length == 0)
+                    return null;
+                Name = Scope + "::" + Name;
+                Parent = clang.getCursorSemanticParent(Parent);
+            }
+            return Parent.Kind == CXCursor_TranslationUnit ? Name : null;
         }
 
         private static readonly Regex IncludeProbePattern = new(
@@ -542,6 +558,9 @@ namespace AgentEngine.ReflectionCodeGen
 
             var Source = File.ReadAllBytes(Header);
             var Commands = new List<FCommand>();
+            var CliStructs = new HashSet<string>(StringComparer.Ordinal);
+            var CliEnums = new HashSet<string>(StringComparer.Ordinal);
+            CollectCliTypeNames(Markers, Declarations, Source, Expansions, CliStructs, CliEnums);
             foreach (var Marker in Markers)
             {
                 try
@@ -605,7 +624,7 @@ namespace AgentEngine.ReflectionCodeGen
                 var Defaults = new Dictionary<string, string>(StringComparer.Ordinal);
                 foreach (string Option in Options.CliOptions.Where(Value => Value != "CLIImport"))
                 {
-                    var DefaultMatch = Regex.Match(Option, @"^CLIDefault\((.*)\)$");
+                    var DefaultMatch = Regex.Match(Option, @"^CLIDefault\((.*)\)$", RegexOptions.Singleline);
                     if (DefaultMatch.Success)
                     {
                         var Assignments = MacroAttributeParser.SplitOptions(DefaultMatch.Groups[1].Value);
@@ -616,7 +635,15 @@ namespace AgentEngine.ReflectionCodeGen
                             var AssignmentMatch = Regex.Match(Assignment, """^([A-Za-z_]\w*)\s*=\s*("(?:[^"\\]|\\.)*")$""");
                             if (!AssignmentMatch.Success)
                                 return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"invalid CLI default {Assignment}");
-                            string? Default = JsonSerializer.Deserialize<string>(AssignmentMatch.Groups[2].Value);
+                            string? Default;
+                            try
+                            {
+                                Default = JsonSerializer.Deserialize<string>(AssignmentMatch.Groups[2].Value);
+                            }
+                            catch (JsonException)
+                            {
+                                return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"invalid CLI default {Assignment}");
+                            }
                             if (Default == null || !Defaults.TryAdd(AssignmentMatch.Groups[1].Value, Default))
                                 return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"duplicate or invalid CLI default {Assignment}");
                         }
@@ -715,11 +742,22 @@ namespace AgentEngine.ReflectionCodeGen
                     Objects.Add(ObjectType);
                     FValueKind Kind = FValueKind.Object;
                     string[] EnumValues = [];
+                    FCliShape? Shape = null;
                     if (ObjectType == null && !ClassifyValue(ArgumentType, Origin, out Kind, out EnumValues))
-                        return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"unsupported parameter '{NativeType} {Parameter}', expected a string, scalar, enum or object pointer");
+                    {
+                        Shape = BuildCliShape(ArgumentType, CliStructs, CliEnums);
+                        Kind = FValueKind.Structured;
+                        if (!Shape.IsStructuredRoot)
+                            Shape = Shape.Kind == FCliNodeKind.Unsupported
+                                ? Shape
+                                : new FCliShape(FCliNodeKind.Unsupported, NativeType,
+                                    Detail: $"unsupported parameter '{NativeType} {Parameter}'");
+                    }
                     if (Parameter.Length == 0)
                         return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"unnamed parameter is not supported");
                     Kind = ObjectType != null ? FValueKind.Object : Kind;
+                    if (ObjectType != null)
+                        Shape = null;
 
                     Parameters.Add(Parameter);
                     NativeParameters.Add(ObjectType == null ? NativeType : ObjectType + "*");
@@ -728,7 +766,8 @@ namespace AgentEngine.ReflectionCodeGen
                         CanonicalParameter = clang.getCanonicalType(clang.getPointeeType(CanonicalParameter));
                     int TypeSize = (int)clang.Type_getSizeOf(CanonicalParameter);
                     ParameterInfo.Add(new(Parameter, NativeType, ObjectType, Kind, [.. EnumValues], null,
-                        CanonicalParameter.kind, TypeSize, LongDoubleFormat(NativeType, TypeSize, Triple, Flags)));
+                        CanonicalParameter.kind, TypeSize, LongDoubleFormat(NativeType, TypeSize, Triple, Flags))
+                    { Shape = Shape });
                 }
                 if (bInstance)
                 {
@@ -758,36 +797,54 @@ namespace AgentEngine.ReflectionCodeGen
                 }
                 FValueKind ResultKind = FValueKind.String;
                 string[] ResultEnumValues = [];
-                CXType ResultCursorType = clang.getCursorResultType(Function);
+                FCliShape? ResultShape = null;
+                CXType ResultCursorType = clang.getCanonicalType(clang.getCursorResultType(Function));
                 if (Expected.Success && !bReturnsVoid)
                     ResultCursorType = clang.Type_getTemplateArgumentAsType(ResultCursorType, 0);
                 if (!bReturnsVoid && !ClassifyValue(ResultCursorType, Origin, out ResultKind, out ResultEnumValues))
                 {
-                    ResultKind = ResultValue switch
+                    ResultShape = BuildCliShape(ResultCursorType, CliStructs, CliEnums);
+                    if (ResultShape.IsStructuredRoot)
                     {
-                        "std::string" => FValueKind.String,
-                        "bool" => FValueKind.Boolean,
-                        "float" or "double" or "long double" => FValueKind.Number,
-                        "char" or "signed char" or "unsigned char" or "short" or "unsigned short" or
-                            "int" or "unsigned" or "long" or "unsigned long" or "long long" or
-                            "unsigned long long" or "wchar_t" => FValueKind.Integer,
-                        _ => FValueKind.Object
-                    };
-                    if (ResultKind == FValueKind.Object)
-                    {
-                        CXCursor? EnumDeclaration = Declarations.Values.FirstOrDefault(Cursor => Cursor.Kind == CXCursor_EnumDecl &&
-                            GetQualifiedName(Cursor, Origin, Diagnostics) == ResultValue);
-                        if (EnumDeclaration is { } Declaration)
-                            ClassifyValue(clang.getCursorType(Declaration), Origin, out ResultKind, out ResultEnumValues);
+                        ResultKind = FValueKind.Structured;
                     }
-                    if (ResultKind == FValueKind.Object)
-                        return ErrorReflection<List<FCommand>>(Diagnostics, Origin, $"unsupported return value type {ResultValue}");
+                    else
+                    {
+                        ResultShape = null;
+                        ResultKind = ResultValue switch
+                        {
+                            "std::string" => FValueKind.String,
+                            "bool" => FValueKind.Boolean,
+                            "float" or "double" or "long double" => FValueKind.Number,
+                            "char" or "signed char" or "unsigned char" or "short" or "unsigned short" or
+                                "int" or "unsigned" or "long" or "unsigned long" or "long long" or
+                                "unsigned long long" or "wchar_t" => FValueKind.Integer,
+                            _ => FValueKind.Object
+                        };
+                        if (ResultKind == FValueKind.Object)
+                        {
+                            CXCursor? EnumDeclaration = Declarations.Values.FirstOrDefault(Cursor => Cursor.Kind == CXCursor_EnumDecl &&
+                                TryGetQualifiedName(Cursor) == ResultValue);
+                            if (EnumDeclaration is { } Declaration)
+                                ClassifyValue(clang.getCursorType(Declaration), Origin, out ResultKind, out ResultEnumValues);
+                        }
+                        if (ResultKind == FValueKind.Object)
+                        {
+                            ResultKind = FValueKind.Structured;
+                            ResultShape = BuildCliShape(ResultCursorType, CliStructs, CliEnums);
+                            if (ResultShape.Kind != FCliNodeKind.Unsupported)
+                                ResultShape = new FCliShape(FCliNodeKind.Unsupported, ResultValue,
+                                    Detail: $"unsupported return value type {ResultValue}");
+                        }
+                    }
                 }
 
+                var Comment = DocCommentParser.ParseDetailed(Encoding.UTF8.GetString(Source, 0, (int)Start));
+                BindParameterDescriptions(ParameterInfo, Comment);
                 Commands.Add(new(Category, Name, Qualified,
-                    DocCommentParser.Parse(Encoding.UTF8.GetString(Source, 0, (int)Start)), [.. Parameters],
+                    Comment.Description, [.. Parameters],
                     Origin, bReturnsVoid, [.. Objects], [.. NativeParameters], Result,
-                    [.. ParameterInfo], new FResult(ResultValue, ResultKind, [.. ResultEnumValues], bReturnsVoid),
+                    [.. ParameterInfo], new FResult(ResultValue, ResultKind, [.. ResultEnumValues], bReturnsVoid, ResultShape),
                     HelperName, OwnerType, bInstance, PointerType));
                 }
                 catch (DiagnosticAbort)

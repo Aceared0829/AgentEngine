@@ -29,8 +29,97 @@ namespace AgentEngine.ReflectionCodeGen
             return string.Join("\n", Text.TrimEnd('\n').Split('\n').Select(Line => Pad + Line)) + "\n";
         }
 
-        private static string Parameters(IEnumerable<FSTSParameter> Parameters) =>
-            string.Join(", ", Parameters.Select(Parameter => Parameter.Name + (Parameter.Optional ? "?" : "") + ": " + Parameter.Type.TSType));
+        private static bool UsesCancellation(FSType Type)
+        {
+            if (Type.Kind == FTSTypeKind.CancellationToken)
+                return true;
+            return (Type.Element != null && UsesCancellation(Type.Element)) ||
+                   (Type.Key != null && UsesCancellation(Type.Key)) ||
+                   (Type.Value != null && UsesCancellation(Type.Value)) ||
+                   (Type.Alternatives != null && Type.Alternatives.Any(UsesCancellation));
+        }
+
+        private static bool UsesCancellation(FSTypeScriptModule Data, IReadOnlyList<FSTSFunction> Functions)
+        {
+            foreach (var Function in Functions)
+            {
+                if (UsesCancellation(Function.ReturnType) || Function.Parameters.Any(Parameter => UsesCancellation(Parameter.Type)))
+                    return true;
+            }
+            foreach (var Type in Data.Types)
+            {
+                if (Type.Properties.Any(Property => UsesCancellation(Property.Type)))
+                    return true;
+                if (Type.Methods.Any(Method => UsesCancellation(Method.ReturnType) ||
+                        Method.Parameters.Any(Parameter => UsesCancellation(Parameter.Type))))
+                    return true;
+                if (Type.Constructors.Any(Constructor =>
+                        Constructor.Parameters.Any(Parameter => UsesCancellation(Parameter.Type))))
+                    return true;
+            }
+            foreach (var Value in Data.StaticValues)
+                if (UsesCancellation(Value.Type))
+                    return true;
+            foreach (var Delegate in Data.Delegates)
+            {
+                if (UsesCancellation(Delegate.ReturnType) || Delegate.Parameters.Any(Parameter => UsesCancellation(Parameter.Type)))
+                    return true;
+            }
+            return false;
+        }
+
+        private static string Parameters(IEnumerable<FSTSParameter> Source, bool Async = false)
+        {
+            var List = Source.ToArray();
+            var Trailing = new bool[List.Length];
+            for (int Index = List.Length - 1; Index >= 0; --Index)
+            {
+                if (List[Index].Optional || (Async && List[Index].Type.Kind == FTSTypeKind.CancellationToken))
+                    Trailing[Index] = true;
+                else
+                    break;
+            }
+            return string.Join(", ", List.Select((Parameter, Index) =>
+            {
+                bool bOptional = Trailing[Index] || Parameter.Optional;
+                string Type = Parameter.Type.Kind == FTSTypeKind.CancellationToken
+                    ? (bOptional ? "CancellationInput" : "CancellationInput | undefined")
+                    : Parameter.Type.TSType;
+                return Parameter.Name + (bOptional ? "?" : "") + ": " + Type;
+            }));
+        }
+
+        private const string AbortSignalDeclaration =
+            """
+            export interface AbortSignalLike {
+                readonly aborted: boolean;
+                addEventListener(type: "abort", listener: () => void): void;
+                removeEventListener(type: "abort", listener: () => void): void;
+            }
+            """;
+
+        private const string CancellationTokenDeclaration =
+            """
+            export class CancellationToken {
+                private constructor();
+                readonly cancelled: boolean;
+            }
+            """;
+
+        private const string CancellationSourceDeclaration =
+            """
+            export class CancellationSource implements Disposable {
+                constructor();
+                readonly token: CancellationToken;
+                readonly cancelled: boolean;
+                cancel(): void;
+                dispose(): void;
+                [Symbol.dispose](): void;
+            }
+            """;
+
+        private const string CancellationInputDeclaration =
+            "export type CancellationInput = CancellationToken | AbortSignalLike;";
 
         private static string ReturnType(FSType Type, bool Async) => Async ? $"Promise<{Type.TSType}>" : Type.TSType;
 
@@ -301,13 +390,25 @@ namespace AgentEngine.ReflectionCodeGen
                 "    remove(handle: DelegateHandle): boolean;\n" +
                 "    readonly isBound: boolean;\n" +
                 "}");
+            bool bUsesCancellation = UsesCancellation(Data, Functions);
+            if (bUsesCancellation)
+            {
+                AddDeclaration(Declaration, "AbortSignalLike", AbortSignalDeclaration);
+                AddDeclaration(Declaration, "CancellationToken", CancellationTokenDeclaration);
+                AddDeclaration(Declaration, "CancellationSource", CancellationSourceDeclaration);
+                AddDeclaration(Declaration, "CancellationInput", CancellationInputDeclaration);
+                AddDeclaration(Declaration, "__AgentCancellationTokenCtor",
+                    "declare const __AgentCancellationTokenCtor: typeof CancellationToken;");
+                AddDeclaration(Declaration, "__AgentCancellationSourceCtor",
+                    "declare const __AgentCancellationSourceCtor: typeof CancellationSource;");
+            }
             foreach (var Delegate in Data.Delegates)
                 AddDeclaration(Declaration, Delegate.TSPath, DelegateDeclaration(Delegate));
             foreach (var Type in Data.Types)
                 AddDeclaration(Declaration, Type.TSPath, GenerateTypeDeclaration(Type, Data));
             foreach (var Function in Functions.Where(Function => !Function.StaticMethod))
                 AddDeclaration(Declaration, Function.TSPath, FunctionDocumentation(Function) +
-                    $"export function {Function.Name}({Parameters(Function.Parameters)}): {ReturnType(Function.ReturnType, Function.Async)};");
+                    $"export function {Function.Name}({Parameters(Function.Parameters, Function.Async)}): {ReturnType(Function.ReturnType, Function.Async)};");
             foreach (var Value in Data.StaticValues.Where(Value => Value.OwnerTSPath == null && Value.Constant))
                 AddDeclaration(Declaration, Value.TSPath, Documentation(Value.Description) +
                     $"export const {Value.Name}: {Value.Type.TSType};");
@@ -322,7 +423,7 @@ namespace AgentEngine.ReflectionCodeGen
             }
             if (Imports.Count > 0)
                 Dts.AppendLine();
-            EmitNode(Dts, Declaration, 0);
+            EmitNode(Dts, Declaration, 0, bUsesCancellation);
             string[] TopLevel = Declaration.Children.Keys.Concat(Declaration.Declarations
                 .Select(Line => Regex.Match(Line, @"export (?:declare )?(?:abstract )?(?:class|const|let|function) ([A-Za-z_$][A-Za-z0-9_$]*)").Groups[1].Value)
                 .Where(Name => Name.Length > 0)).Distinct(StringComparer.Ordinal).ToArray();
@@ -403,12 +504,12 @@ namespace AgentEngine.ReflectionCodeGen
             {
                 Result.Append(IndentDocumentation(MethodDocumentation(Method), 4));
                 string Abstract = Type.IsInterface && !Method.Static ? "abstract " : "";
-                Result.AppendLine($"    {Abstract}{Method.Name}({Parameters(Method.Parameters)}): {ReturnType(Method.ReturnType, Method.Async)};");
+                Result.AppendLine($"    {Abstract}{Method.Name}({Parameters(Method.Parameters, Method.Async)}): {ReturnType(Method.ReturnType, Method.Async)};");
             }
             foreach (var Method in Data.Functions.Where(Function => Function.StaticMethod && Function.OwnerNativeName == Type.NativeName))
             {
                 Result.Append(IndentDocumentation(FunctionDocumentation(Method), 4));
-                Result.AppendLine($"    static {Method.Name}({Parameters(Method.Parameters)}): {ReturnType(Method.ReturnType, Method.Async)};");
+                Result.AppendLine($"    static {Method.Name}({Parameters(Method.Parameters, Method.Async)}): {ReturnType(Method.ReturnType, Method.Async)};");
             }
             foreach (var Value in Data.StaticValues.Where(Value => Value.NativeOwner == Type.NativeName))
             {
@@ -423,7 +524,7 @@ namespace AgentEngine.ReflectionCodeGen
             foreach (var Property in Type.Properties.Where(Property => !Property.Static))
                 Result.AppendLine($"    readonly {Property.Name}: {Property.Type.TSType};");
             foreach (var Method in Type.Methods.Where(Method => Method.Const))
-                Result.AppendLine($"    {Method.Name}({Parameters(Method.Parameters)}): {ReturnType(Method.ReturnType, Method.Async)};");
+                Result.AppendLine($"    {Method.Name}({Parameters(Method.Parameters, Method.Async)}): {ReturnType(Method.ReturnType, Method.Async)};");
             Result.AppendLine("    dispose(): void;");
             Result.AppendLine("    [Symbol.dispose](): void;");
             Result.AppendLine("}");
@@ -446,13 +547,18 @@ namespace AgentEngine.ReflectionCodeGen
             Node.Declarations.Add(Declaration);
         }
 
-        private static void EmitNode(StringBuilder Output, DeclarationNode Node, int Indent)
+        private static void EmitNode(StringBuilder Output, DeclarationNode Node, int Indent, bool bUsesCancellation)
         {
             string Pad = new(' ', Indent);
             foreach (var Child in Node.Children)
             {
                 Output.AppendLine($"{Pad}export namespace {Child.Key} {{");
-                EmitNode(Output, Child.Value, Indent + 4);
+                if (bUsesCancellation)
+                {
+                    Output.AppendLine($"{Pad}    export const CancellationToken: typeof __AgentCancellationTokenCtor;");
+                    Output.AppendLine($"{Pad}    export const CancellationSource: typeof __AgentCancellationSourceCtor;");
+                }
+                EmitNode(Output, Child.Value, Indent + 4, bUsesCancellation);
                 Output.AppendLine($"{Pad}}}");
                 Output.AppendLine();
             }

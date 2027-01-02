@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using ClangSharp.Interop;
 using static ClangSharp.Interop.CXCursorKind;
 using static ClangSharp.Interop.CXChildVisitResult;
@@ -130,7 +131,7 @@ namespace AgentEngine.ReflectionCodeGen
                 int Equal = DefaultAssignIndex(Text);
                 string Value = Equal < 0 ? "" : Text[(Equal + 1)..].Trim();
                 if (Equal < 0 || !System.Text.RegularExpressions.Regex.IsMatch(Value,
-                    """^(?:true|false|nullptr|[+-]?[0-9]+(?:[.][0-9]+)?[fFlLuU]*|"[^"\\]*")$"""))
+                    """^(?:true|false|nullptr|\{\}|[+-]?[0-9]+(?:[.][0-9]+)?[fFlLuU]*|"[^"\\]*")$"""))
                 {
                     return null;
                 }
@@ -236,6 +237,10 @@ namespace AgentEngine.ReflectionCodeGen
 
             // 保留声明顺序。每条直接继承边由生成代码完成真实的 C++ 指针调整。
             var Bases = Members.Where(Member => Member.Kind == CXCursor_CXXBaseSpecifier)
+                .Select(Member => GetSpelling(clang.getCanonicalType(clang.getCursorType(Member)).Spelling))
+                .ToArray();
+            var VirtualBases = Members.Where(Member => Member.Kind == CXCursor_CXXBaseSpecifier &&
+                    clang.isVirtualBase(Member) != 0)
                 .Select(Member => GetSpelling(clang.getCanonicalType(clang.getCursorType(Member)).Spelling))
                 .ToArray();
 
@@ -372,7 +377,7 @@ namespace AgentEngine.ReflectionCodeGen
             }
 
             return new(Name, Kind, BodyLine, [.. Bases], [.. Fields], [.. Methods], [.. Constructors], [.. Values], Origin,
-                Macro == "AGENT_INTERFACE");
+                Macro == "AGENT_INTERFACE", [.. VirtualBases]);
         }
 
         private static unsafe bool HasForbiddenInterfaceBaseMembers(CXCursor Type, HashSet<CXCursor> Visited)
@@ -399,6 +404,152 @@ namespace AgentEngine.ReflectionCodeGen
                 return CXChildVisit_Continue;
             }, default);
             return bForbidden;
+        }
+
+        /// <summary>按参数名写入 @param 说明。同名标签保留第一次，空说明不覆盖。</summary>
+        internal static void BindParameterDescriptions(List<FParameter> Parameters, FDocComment Comment)
+        {
+            var Descriptions = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var Parameter in Comment.Parameters)
+            {
+                if (Parameter.Description.Length > 0)
+                    Descriptions.TryAdd(Parameter.Name, Parameter.Description);
+            }
+            for (int Index = 0; Index < Parameters.Count; ++Index)
+            {
+                if (Descriptions.TryGetValue(Parameters[Index].Name, out string? Description))
+                    Parameters[Index] = Parameters[Index] with { Description = Description };
+            }
+        }
+
+        private static string? TryQualifiedName(CXCursor Cursor)
+        {
+            string Name = GetSpelling(Cursor.Spelling);
+            if (Name.Length == 0)
+                return null;
+            var Parent = clang.getCursorSemanticParent(Cursor);
+            while (Parent.Kind is CXCursor_Namespace or CXCursor_ClassDecl or CXCursor_StructDecl)
+            {
+                string Scope = GetSpelling(Parent.Spelling);
+                if (Scope.Length == 0)
+                    return null;
+                Name = Scope + "::" + Name;
+                Parent = clang.getCursorSemanticParent(Parent);
+            }
+            return Parent.Kind == CXCursor_TranslationUnit ? Name : null;
+        }
+
+        private static unsafe void CollectCliTypeNames(List<CXCursor> Markers, Dictionary<uint, CXCursor> Declarations,
+            byte[] Source, Dictionary<uint, uint> Expansions, HashSet<string> Structs, HashSet<string> Enums)
+        {
+            foreach (var Marker in Markers)
+            {
+                string Annotation = GetSpelling(Marker.Spelling);
+                if (Annotation is not ("AGENT_STRUCT" or "AGENT_ENUM"))
+                    continue;
+                if (!Declarations.TryGetValue(GetDeclarationOffset(Marker, Source, Expansions, Declarations.Keys), out var Native))
+                    continue;
+                string? Name = TryQualifiedName(Native);
+                if (Name == null)
+                    continue;
+                if (Annotation == "AGENT_STRUCT" && Native.Kind == CXCursor_StructDecl)
+                    Structs.Add(Name);
+                else if (Annotation == "AGENT_ENUM" && Native.Kind == CXCursor_EnumDecl)
+                    Enums.Add(Name);
+            }
+        }
+
+        private static FCliShape UnsupportedShape(string NativeType, string Detail) =>
+            new(FCliNodeKind.Unsupported, NativeType, Detail: Detail);
+
+        private static unsafe FCliShape BuildCliShape(CXType Native, IReadOnlySet<string> Structs, IReadOnlySet<string> Enums,
+            bool bInsideVariant = false, int Depth = 0)
+        {
+            if (!TryUnwrapValueType(Native, out var Value))
+                return UnsupportedShape(Canonical(Native), "unsupported reference");
+            if (Depth > 64)
+                return UnsupportedShape(Canonical(Value), "structured CLI type is nested too deeply");
+            Value = clang.getCanonicalType(Value.UnqualifiedType);
+            string Name = StripValueQualifications(Canonical(Value));
+            if (Name == "std::monostate")
+            {
+                return bInsideVariant
+                    ? new FCliShape(FCliNodeKind.Null, Name)
+                    : UnsupportedShape(Name, "std::monostate is only supported as a std::variant alternative");
+            }
+            if (Name == "AgentEngine::FByteBuffer")
+                return new FCliShape(FCliNodeKind.ByteString, Name);
+            if (Name == "std::string")
+                return new FCliShape(FCliNodeKind.String, Name);
+
+            var Container = System.Text.RegularExpressions.Regex.Match(Name,
+                @"^std::(vector|deque|list|array|map|unordered_map|set|unordered_set|optional|variant)<");
+            if (Container.Success)
+            {
+                string Kind = Container.Groups[1].Value;
+                int Count = clang.Type_getNumTemplateArguments(Value);
+                if (Kind == "vector" && Count > 0)
+                {
+                    string ElementName = StripValueQualifications(Canonical(clang.Type_getTemplateArgumentAsType(Value, 0)));
+                    if (ElementName == "std::byte")
+                        return new FCliShape(FCliNodeKind.ByteString, Name);
+                }
+                if (Kind is "optional" or "vector" or "deque" or "list" or "array" or "set" or "unordered_set")
+                {
+                    if (Count < 1)
+                        return UnsupportedShape(Name, $"unsupported CLI type '{Name}'");
+                    var Element = BuildCliShape(clang.Type_getTemplateArgumentAsType(Value, 0), Structs, Enums, false, Depth + 1);
+                    FCliNodeKind NodeKind = Kind switch
+                    {
+                        "optional" => FCliNodeKind.Optional,
+                        "array" => FCliNodeKind.Array,
+                        "set" or "unordered_set" => FCliNodeKind.Set,
+                        _ => FCliNodeKind.Sequence,
+                    };
+                    return new FCliShape(NodeKind, Name, Element: Element);
+                }
+                if (Kind is "map" or "unordered_map")
+                {
+                    if (Count < 2)
+                        return UnsupportedShape(Name, $"unsupported CLI type '{Name}'");
+                    var Key = BuildCliShape(clang.Type_getTemplateArgumentAsType(Value, 0), Structs, Enums, false, Depth + 1);
+                    var Mapped = BuildCliShape(clang.Type_getTemplateArgumentAsType(Value, 1), Structs, Enums, false, Depth + 1);
+                    return new FCliShape(FCliNodeKind.Map, Name, Key: Key, Value: Mapped);
+                }
+                if (Count < 1)
+                    return UnsupportedShape(Name, $"unsupported CLI type '{Name}'");
+                var Alternatives = new List<FCliShape>();
+                for (uint Index = 0; Index < Count; ++Index)
+                    Alternatives.Add(BuildCliShape(clang.Type_getTemplateArgumentAsType(Value, Index), Structs, Enums, true, Depth + 1));
+                return new FCliShape(FCliNodeKind.Variant, Name, Alternatives: Alternatives.ToImmutableArray());
+            }
+
+            if (Value.kind == CXTypeKind.CXType_Enum)
+            {
+                string? Qualified = TryQualifiedName(clang.getTypeDeclaration(Value));
+                return new FCliShape(FCliNodeKind.Enum, Qualified ?? Name, Qualified != null && Enums.Contains(Qualified));
+            }
+            if (Value.kind == CXTypeKind.CXType_Bool)
+                return new FCliShape(FCliNodeKind.Boolean, Name);
+            if (Value.kind is CXTypeKind.CXType_Char_S or CXTypeKind.CXType_Char_U or CXTypeKind.CXType_SChar or
+                CXTypeKind.CXType_UChar or CXTypeKind.CXType_Short or CXTypeKind.CXType_UShort or
+                CXTypeKind.CXType_Int or CXTypeKind.CXType_UInt or CXTypeKind.CXType_Long or
+                CXTypeKind.CXType_ULong or CXTypeKind.CXType_LongLong or CXTypeKind.CXType_ULongLong or
+                CXTypeKind.CXType_WChar)
+                return new FCliShape(FCliNodeKind.Integer, Name);
+            if (Value.kind is CXTypeKind.CXType_Float or CXTypeKind.CXType_Double)
+                return new FCliShape(FCliNodeKind.Number, Name);
+            if (Value.kind == CXTypeKind.CXType_LongDouble)
+                return UnsupportedShape(Name, $"unsupported CLI type '{Name}'");
+            if (Value.kind == CXTypeKind.CXType_Record)
+            {
+                string? Qualified = TryQualifiedName(clang.getTypeDeclaration(Value));
+                if (Qualified != null && Structs.Contains(Qualified))
+                    return new FCliShape(FCliNodeKind.Struct, Qualified, true);
+                string Label = Qualified ?? Name;
+                return new FCliShape(FCliNodeKind.Struct, Label, false, Detail: $"unreflected struct '{Label}'");
+            }
+            return UnsupportedShape(Name, $"unsupported CLI type '{Name}'");
         }
     }
 }

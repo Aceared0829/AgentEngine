@@ -27,7 +27,39 @@ namespace AgentEngine.ReflectionCodeGen
             return $"{Module}.{Delegate.TSPath} | (({Parameters}) => {Delegate.ReturnType.TSType})";
         }
 
-        public static string Emit(string Module, FSTypeScriptModule Data)
+
+        private static bool UsesCancellation(FSType Type)
+        {
+            if (Type.Kind == FTSTypeKind.CancellationToken)
+                return true;
+            return (Type.Element != null && UsesCancellation(Type.Element)) ||
+                   (Type.Key != null && UsesCancellation(Type.Key)) ||
+                   (Type.Value != null && UsesCancellation(Type.Value)) ||
+                   (Type.Alternatives != null && Type.Alternatives.Any(UsesCancellation));
+        }
+
+        private static bool UsesCancellation(FSTypeScriptModule Data)
+        {
+            bool ParametersUse(IEnumerable<FSTSParameter> Parameters) =>
+                Parameters.Any(Parameter => UsesCancellation(Parameter.Type));
+            if (Data.Functions.Any(Function => UsesCancellation(Function.ReturnType) || ParametersUse(Function.Parameters)))
+                return true;
+            foreach (var Type in Data.Types)
+            {
+                if (Type.Properties.Any(Property => UsesCancellation(Property.Type)) ||
+                    Type.Methods.Any(Method => UsesCancellation(Method.ReturnType) || ParametersUse(Method.Parameters)) ||
+                    Type.Constructors.Any(Constructor => ParametersUse(Constructor.Parameters)) ||
+                    Type.StaticValues.Any(Value => UsesCancellation(Value.Type)))
+                    return true;
+            }
+            if (Data.StaticValues.Any(Value => UsesCancellation(Value.Type)))
+                return true;
+            return Data.Delegates.Any(Delegate =>
+                UsesCancellation(Delegate.ReturnType) || ParametersUse(Delegate.Parameters));
+        }
+
+        public static string Emit(string Module, FSTypeScriptModule Data,
+            IReadOnlyList<FReflectedType>? Reflected = null)
         {
             var Resolved = TypeScriptModuleResolver.ResolveForMetadata(Data, Module);
             var Types = Resolved.Types
@@ -38,7 +70,17 @@ namespace AgentEngine.ReflectionCodeGen
                     Type.TSPath,
                     Type.IsInterface ? "Interface" : Type.Kind,
                     ReadOnlyPath(Type)))
-                .ToArray();
+                .ToList();
+            if (UsesCancellation(Data))
+            {
+                Types.Add(new FExternalMetadata.MetaType(
+                    "AgentEngine::FCancellationToken",
+                    "CancellationToken",
+                    "CancellationToken",
+                    "Builtin",
+                    null));
+                Types.Sort((Left, Right) => string.CompareOrdinal(Left.NativeName, Right.NativeName));
+            }
             var Delegates = Resolved.Delegates
                 .OrderBy(Delegate => Delegate.NativeName, StringComparer.Ordinal)
                 .Select(Delegate => new FExternalMetadata.MetaDelegate(
@@ -48,7 +90,12 @@ namespace AgentEngine.ReflectionCodeGen
                     Delegate.TSPath,
                     FunctionLiteralType(Module, Delegate)))
                 .ToArray();
-            var Document = new FExternalMetadata.MetaDocument(1, Module, Types, Delegates);
+            var CliTypes = (Reflected ?? [])
+                .Where(Type => Type.Kind is "Struct" or "Enum")
+                .OrderBy(Type => Type.Name, StringComparer.Ordinal)
+                .Select(Type => new FExternalMetadata.MetaCliType(Type.Name, Type.Kind))
+                .ToArray();
+            var Document = new FExternalMetadata.MetaDocument(1, Module, Types.ToArray(), Delegates, CliTypes);
             return JsonSerializer.Serialize(Document, FExternalMetadata.JsonOptions) + "\n";
         }
     }

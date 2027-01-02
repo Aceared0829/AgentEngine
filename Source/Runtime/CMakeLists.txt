@@ -8,6 +8,10 @@ add_library(AgentEngine STATIC
     Core/Memory/ByteBuffer.h
     Core/Serialization/Json.cpp
     Core/Serialization/Json.h
+    Core/Serialization/Base64.cpp
+    Core/Serialization/Base64.h
+    Reflection/Json.cpp
+    Reflection/Json.h
     Core/Version/Version.cpp
     Core/Version/Version.h
     Reflection/Annotations.h
@@ -124,9 +128,9 @@ endif()
 set(include_root "${CMAKE_CURRENT_BINARY_DIR}/include")
 set(agent_forward_headers
     Core/Async/Cancellation.h Core/Async/ThreadPool.h Core/Logging/Log.h Core/Memory/ByteBuffer.h
-    Core/Serialization/Json.h Core/Version/Version.h Reflection/Annotations.h Reflection/Delegate.h
+    Core/Serialization/Json.h Core/Serialization/Base64.h Core/Version/Version.h Reflection/Annotations.h Reflection/Delegate.h
     Reflection/Value.h Reflection/Containers.h Reflection/Bindings.h Reflection/DynamicObject.h
-    Reflection/Types.h CLI/Registry.h Interop/Registry.h Interop/NAPI.h)
+    Reflection/Types.h Reflection/Json.h CLI/Registry.h Interop/Registry.h Interop/NAPI.h)
 if(AGENT_ENABLE_QUICKJS)
     list(APPEND agent_forward_headers Interop/QuickJS/Host.h)
 endif()

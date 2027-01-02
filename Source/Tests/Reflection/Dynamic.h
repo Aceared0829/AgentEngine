@@ -70,7 +70,7 @@ namespace Test
         AGENT_PROPERTY(ReadOnly)
         int Calls = 0;
 
-        int Hidden = 0;
+        [[maybe_unused]] int Hidden = 0;
 
         /** 同时验证私有静态访问、尾部默认实参和写回调用者的引用。 */
         AGENT_FUNCTION()

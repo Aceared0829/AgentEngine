@@ -75,10 +75,14 @@ namespace AgentEngine.ReflectionCodeGen
             return Function;
         }
 
+        private static bool IsCancellationTokenType(string? NativeName, string ValueType) =>
+            NativeName == "AgentEngine::FCancellationToken" || ValueType == "AgentEngine::FCancellationToken";
+
         private static unsafe FSType? ClassifyTSType(CXType Native, bool bParameter, string Origin,
             List<FSTSType> Types, IReadOnlyList<FDelegateModel> Delegates, DiagnosticBag Diagnostics,
             bool bAllowUniquePtr = false, FExternalMetadata? External = null,
-            bool bAllowMonostate = false, IReadOnlyList<FReflectedType>? Reflected = null)
+            bool bAllowMonostate = false, IReadOnlyList<FReflectedType>? Reflected = null,
+            bool bAllowCancellation = false)
         {
             var CanonicalType = clang.getCanonicalType(Native);
             if (Canonical(CanonicalType).Contains("volatile", StringComparison.Ordinal))
@@ -413,6 +417,19 @@ namespace AgentEngine.ReflectionCodeGen
                     (Declaration.Kind == CXCursor_StructDecl &&
                      Reflected?.Any(Type => Type.Name == NativeName && Type.IsInterface) == true);
                 Kind = bClass ? FTSTypeKind.Class : FTSTypeKind.Struct;
+                if (IsCancellationTokenType(NativeName, ValueType))
+                {
+                    if (!bAllowCancellation || bPointer || (bReference && !bReadOnly))
+                    {
+                        return ErrorTypeScript<FSType>(Diagnostics, Origin,
+                            bAllowCancellation
+                                ? $"FCancellationToken parameter '{NativeType}' must be passed by value or const reference"
+                                : $"FCancellationToken cannot be used in '{NativeType}'; only by-value or const-reference parameters are supported",
+                            DiagnosticCodes.InvalidCancellationTokenUse);
+                    }
+                    return new FSType(FTSTypeKind.CancellationToken, NativeType, ValueType, "CancellationToken",
+                        bReference, false, bReadOnly, 0, "AgentEngine::FCancellationToken");
+                }
                 ExternalType = External?.FindType(NativeName);
                 var Export = Types.FirstOrDefault(Type => Type.NativeName == NativeName && Type.Kind == (bClass ? "Class" : "Struct"));
                 if (ExternalType != null)
@@ -448,6 +465,30 @@ namespace AgentEngine.ReflectionCodeGen
                     : null);
         }
 
+
+        private static string[]? ReadTypeScriptDefaults(CXCursor Target, int Count, byte[] Source,
+            IReadOnlyList<FSTSParameter> Parameters)
+        {
+            var Values = new List<string>();
+            int Total = clang.Cursor_getNumArguments(Target);
+            for (int Index = Total - Count; Index < Total; ++Index)
+            {
+                var Range = clang.Cursor_getArgument(Target, (uint)Index).Extent;
+                int Start = (int)GetOffset(Range.Start);
+                string Text = System.Text.Encoding.UTF8.GetString(Source, Start, (int)GetOffset(Range.End) - Start);
+                int Equal = DefaultAssignIndex(Text);
+                string Value = Equal < 0 ? "" : Text[(Equal + 1)..].Trim();
+                bool bLiteral = Equal >= 0 && System.Text.RegularExpressions.Regex.IsMatch(Value,
+                    """^(?:true|false|nullptr|[+-]?[0-9]+(?:[.][0-9]+)?[fFlLuU]*|"[^"\\]*")$""");
+                bool bCancellationDefault = Equal >= 0 && Value == "{}" &&
+                    Index < Parameters.Count && Parameters[Index].Type.Kind == FTSTypeKind.CancellationToken;
+                if (!bLiteral && !bCancellationDefault)
+                    return null;
+                Values.Add(Value);
+            }
+            return Values.ToArray();
+        }
+
         private static List<FSTSParameter>? ReadTSParameters(CXCursor Function, string Origin, List<FSTSType> Types,
             IReadOnlyList<FDelegateModel> Delegates, DiagnosticBag Diagnostics, FExternalMetadata? External = null,
             IReadOnlyList<FReflectedType>? Reflected = null)
@@ -461,7 +502,7 @@ namespace AgentEngine.ReflectionCodeGen
                     Name = "arg" + Index;
                 if (!MacroAttributeParser.IsTSIdentifier(Name))
                     return ErrorTypeScript<List<FSTSParameter>>(Diagnostics, Origin, $"invalid TypeScript parameter name '{Name}'");
-                var Type = ClassifyTSType(clang.getCursorType(Argument), true, Origin, Types, Delegates, Diagnostics, false, External, false, Reflected);
+                var Type = ClassifyTSType(clang.getCursorType(Argument), true, Origin, Types, Delegates, Diagnostics, false, External, false, Reflected, true);
                 if (Type == null)
                     return null;
                 Parameters.Add(new(Name, Type, false));
@@ -473,7 +514,7 @@ namespace AgentEngine.ReflectionCodeGen
             IReadOnlyList<FDelegateModel> Delegates, DiagnosticBag Diagnostics, bool bAllowUniquePtr = true,
             FExternalMetadata? External = null, IReadOnlyList<FReflectedType>? Reflected = null)
         {
-            var Result = clang.getCursorResultType(Function);
+            var Result = clang.getCanonicalType(clang.getCursorResultType(Function));
             string ResultName = Canonical(Result);
             var Expected = Regex.Match(ResultName, @"^std::expected<(.*), std::string>$");
             if (ResultName.StartsWith("std::expected<", StringComparison.Ordinal))

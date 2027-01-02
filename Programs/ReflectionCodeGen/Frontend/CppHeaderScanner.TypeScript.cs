@@ -214,7 +214,7 @@ namespace AgentEngine.ReflectionCodeGen
                         if (ReturnType == null)
                             return null;
                         int Defaults = CountDefaults(Target, Source);
-                        var DefaultValues = Defaults == 0 ? [] : LiteralDefaults(Target, Defaults, Source);
+                        var DefaultValues = Defaults == 0 ? [] : ReadTypeScriptDefaults(Target, Defaults, Source, Parameters);
                         bool bDefaultsLiteral = DefaultValues != null;
                         DefaultValues ??= [];
                         for (int Index = Parameters.Count - Defaults; Index < Parameters.Count; ++Index)
@@ -250,7 +250,7 @@ namespace AgentEngine.ReflectionCodeGen
                         if (Parameters == null)
                             return null;
                         int Defaults = CountDefaults(Target, Source);
-                        string[]? DefaultValues = Defaults == 0 ? [] : LiteralDefaults(Target, Defaults, Source);
+                        string[]? DefaultValues = Defaults == 0 ? [] : ReadTypeScriptDefaults(Target, Defaults, Source, Parameters);
                         bool bDefaultsLiteral = DefaultValues != null;
                         DefaultValues ??= [];
                         for (int Index = Parameters.Count - Defaults; Index < Parameters.Count; ++Index)
@@ -309,7 +309,7 @@ namespace AgentEngine.ReflectionCodeGen
                     if (ReturnType == null)
                         return null;
                     int Defaults = CountDefaults(Function, Source);
-                    var DefaultValues = Defaults == 0 ? [] : LiteralDefaults(Function, Defaults, Source);
+                    var DefaultValues = Defaults == 0 ? [] : ReadTypeScriptDefaults(Function, Defaults, Source, Parameters);
                     bool bDefaultsLiteral = DefaultValues != null;
                     DefaultValues ??= [];
                     for (int Index = Parameters.Count - Defaults; Index < Parameters.Count; ++Index)

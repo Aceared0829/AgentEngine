@@ -23,6 +23,7 @@ namespace AgentEngine
     {
         std::string Name;
         ObjectView (*Upcast)(const ObjectView&);
+        bool bVirtualBase = false;
     };
 
     /** 按声明顺序保存真实枚举常量，别名共用值时优先返回首个名称。 */
@@ -58,6 +59,19 @@ namespace AgentEngine
         std::vector<BaseInfo> Bases;
         std::vector<ConstructorInfo> Constructors;
         std::vector<EnumEntry> EnumEntries;
+        CreationResult (*DefaultConstruct)() = nullptr;
+    };
+
+    /** 最近一次成功注册覆盖同 typeid，供强类型 JSON 在没有调用方注册表时取字段描述。 */
+    void PublishJsonType(const TypeInfo& Type);
+
+    struct FDynamicInspection
+    {
+        const TypeInfo* Type = nullptr;
+        ObjectView View;
+
+        FDynamicInspection(const TypeInfo* InType, ObjectView InView)
+            : Type(InType), View(InView) {}
     };
 
     /** 宿主持有的类型描述集合。注册完成后允许多个调用方同时读取。 */
@@ -74,6 +88,7 @@ namespace AgentEngine
                 return std::unexpected("Duplicate reflected type " + Entry->first);
             if (Entry->second.NativeType != typeid(void))
                 NativeNames.emplace(Entry->second.NativeType, Entry->first);
+            PublishJsonType(Entry->second);
             return {};
         }
 
@@ -99,6 +114,13 @@ namespace AgentEngine
         {
             auto It = Types.find(Name);
             return It == Types.end() ? nullptr : &It->second;
+        }
+
+        /** 按原生 type_index 查找，供 JSON 编解码按 C++ 类型取回调用方注册表记录。 */
+        const TypeInfo* Find(std::type_index Native) const
+        {
+            auto It = NativeNames.find(Native);
+            return It == NativeNames.end() ? nullptr : Find(It->second);
         }
 
         /** 运行时按枚举限定名和枚举项名称取回真实的原生枚举值。 */
@@ -210,6 +232,43 @@ namespace AgentEngine
             if (!Type)
                 return std::unexpected(ReflectionError::UnknownType);
             return Dispatch(Type->NativeType, ObjectView{}, true, false, Name, Args, Signature);
+        }
+
+        [[nodiscard]] FDynamicInspection Inspect(const DynamicObject& Object) const
+        {
+            if (!Object.Instance)
+                return FDynamicInspection{nullptr, EmptyView()};
+            auto Found = NativeNames.find(Object.NativeType);
+            if (Found == NativeNames.end())
+                return FDynamicInspection{nullptr, EmptyView()};
+            const TypeInfo* Type = Find(Found->second);
+            if (!Type)
+                return FDynamicInspection{nullptr, EmptyView()};
+            return FDynamicInspection{Type, Object.Borrow(Object.Instance.get(), true)};
+        }
+
+        [[nodiscard]] FDynamicInspection Inspect(DynamicObject& Object) const
+        {
+            if (!Object.Instance)
+                return FDynamicInspection{nullptr, EmptyView()};
+            auto Found = NativeNames.find(Object.NativeType);
+            if (Found == NativeNames.end())
+                return FDynamicInspection{nullptr, EmptyView()};
+            const TypeInfo* Type = Find(Found->second);
+            if (!Type)
+                return FDynamicInspection{nullptr, EmptyView()};
+            return FDynamicInspection{Type, Object.Borrow(Object.Instance.get(), false)};
+        }
+
+        /** JSON 只有类型擦除后的地址，不能走带具体类型的公开 ObjectView 构造。 */
+        [[nodiscard]] static ObjectView MakeView(const void* Address, std::type_index Type, bool bMutable)
+        {
+            return ObjectView(Address, Type, bMutable);
+        }
+
+        [[nodiscard]] static ObjectView EmptyView()
+        {
+            return ObjectView();
         }
 
     private:

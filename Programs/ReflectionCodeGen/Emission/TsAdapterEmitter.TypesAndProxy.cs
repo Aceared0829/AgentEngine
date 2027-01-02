@@ -57,10 +57,11 @@ namespace AgentEngine.ReflectionCodeGen
                 Result.AppendLine($"        Entry.OwnerType = {Literal(Function.OwnerTSPath ?? "")};");
             Result.AppendLine($"        Entry.Parameters = {{{string.Join(", ", Function.Parameters.Select(Parameter => TypeIndex(Parameter.Type)))}}};");
             Result.AppendLine($"        Entry.ParameterNames = {{{string.Join(", ", Function.Parameters.Select(Parameter => Literal(Parameter.Name)))}}};");
-            Result.AppendLine($"        Entry.RequiredArguments = {(Function.Defaults > 0 ? Function.Parameters.Length - Function.Defaults : "TI::Function::FullArguments")};");
+            int RequiredArguments = RequiredArgumentCount(Function.Parameters, Function.Defaults, Function.Async);
+            Result.AppendLine($"        Entry.RequiredArguments = {(RequiredArguments == Function.Parameters.Length ? "TI::Function::FullArguments" : RequiredArguments.ToString())};");
             Result.AppendLine("        Entry.Invoke = [](std::span<const std::any> Args) -> std::any");
             Result.AppendLine("        {");
-            int Required = Function.Parameters.Length - Function.Defaults;
+            int Required = RequiredArgumentCount(Function.Parameters, Function.Defaults, Function.Async);
             Result.AppendLine("            std::size_t Supplied = 0;");
             Result.AppendLine("            while (Supplied < Args.size() && Args[Supplied].has_value()) ++Supplied;");
             Result.AppendLine($"            if ({SuppliedCheck(Required, Function.Parameters.Length)})");
@@ -75,6 +76,11 @@ namespace AgentEngine.ReflectionCodeGen
                     var Parameter = Function.Parameters[Index];
                     if (Parameter.Type.Kind == FTSTypeKind.Class)
                         Arguments.Add(GenerateFunctionObjectArgument(Parameter.Type, Index, Parameter.Name, Result, "                "));
+                    else if (Parameter.Type.Kind == FTSTypeKind.CancellationToken)
+                    {
+                        Result.AppendLine($"                auto Value{Index} = TSArgument<::AgentEngine::FCancellationToken>(Args, {Index});");
+                        Arguments.Add($"Value{Index}");
+                    }
                     else
                     {
                         Result.AppendLine($"                auto Value{Index} = TSArgument<{Parameter.Type.NativeType}>(Args, {Index});");
@@ -85,7 +91,17 @@ namespace AgentEngine.ReflectionCodeGen
                     $"static_cast<{FunctionPointer(Function)}>(&::{Function.NativeName})";
                 var CallArguments = Arguments.ToList();
                 if (Count < Function.Parameters.Length)
-                    CallArguments.AddRange(Function.DefaultValues.TakeLast(Function.Parameters.Length - Count));
+                {
+                    int DefaultFrom = Function.Parameters.Length - Function.Defaults;
+                    for (int Missing = Count; Missing < Function.Parameters.Length; ++Missing)
+                    {
+                        int DefaultIndex = Missing - DefaultFrom;
+                        if (DefaultIndex >= 0 && DefaultIndex < Function.DefaultValues.Length)
+                            CallArguments.Add(Function.DefaultValues[DefaultIndex]);
+                        else if (Function.Parameters[Missing].Type.Kind == FTSTypeKind.CancellationToken)
+                            CallArguments.Add("::AgentEngine::FCancellationToken{}");
+                    }
+                }
                 string Call = $"{Target}({string.Join(", ", CallArguments)})";
                 bool bClassReference = Function.ReturnType.Kind == FTSTypeKind.Class && Function.ReturnType.IsReference;
                 Result.AppendLine($"                return TSInvoke<{Bool(bClassReference)}>([&]() -> decltype(auto) {{ return {Call}; }});");
